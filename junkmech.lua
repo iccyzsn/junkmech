@@ -1,10 +1,7 @@
 -- [[ Junk Mechanics | Auto-Farm Suite ]]
 -- Target: [UPD] Junk Mechanics / PlaceId 70435795041539
--- Executor: Delta (works on others that expose require/game:GetService)
 -- Flow: buy -> travel mechanic -> travel paint (rims) -> travel sell -> accept -> repeat
 -- Toggle menu with RightShift
-
-if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players        = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -12,8 +9,6 @@ local CollectionService = game:GetService("CollectionService")
 local UserInputService = game:GetService("UserInputService")
 local RunService     = game:GetService("RunService")
 local Workspace      = game:GetService("Workspace")
-local TweenService   = game:GetService("TweenService")
-local VirtualUser    = game:GetService("VirtualUser")
 local CoreGui        = game:GetService("CoreGui")
 
 local LP   = Players.LocalPlayer
@@ -22,6 +17,7 @@ local CS   = CollectionService
 local UIS  = UserInputService
 local WS   = Workspace
 
+local UI = {}
 local function try(fn) local ok, e = pcall(fn); return ok, e end
 
 -- ---------- MODULE RESOLUTION ----------
@@ -52,12 +48,11 @@ local State = {
     autoSell       = false,
     autoNegotiate  = false,
     autoRims       = false,
-    autoCarPaint   = false,    -- best-effort; needs paint remote open
     rimsColor      = Color3.fromRGB(255, 60, 60),
     walkSpeed      = 16,
     jumpPower      = 50,
     loopDelay      = 1.0,
-    negotiateFirst = true,
+    negotiateFirst = false,
 }
 local SellDeals = {}
 local Status    = "idle"
@@ -86,8 +81,11 @@ local function junkCars()
     local list, vehiclesFolder = {}, WS:FindFirstChild("Vehicles")
     local tag = JunkConstants and JunkConstants.JunkVehicleTag
     if tag then
-        for _, v in CS:GetTagged(tag) do
-            if v:IsA("Model") and v.Parent ~= vehiclesFolder then table.insert(list, v) end
+        local ok, tagged = pcall(function() return CS:GetTagged(tag) end)
+        if ok and type(tagged) == "table" then
+            for _, v in tagged do
+                if v:IsA("Model") and v.Parent ~= vehiclesFolder then table.insert(list, v) end
+            end
         end
     end
     if #list == 0 then
@@ -104,10 +102,13 @@ local function nearestByTag(tag)
     local char = LP.Character
     local origin = (char and char:FindFirstChild("HumanoidRootPart")) and char.HumanoidRootPart.Position or Vector3.zero
     local best, bestDist = nil, math.huge
-    for _, v in CS:GetTagged(tag) do
-        if v:IsA("BasePart") and v:IsDescendantOf(WS) then
-            local d = (v.Position - origin).Magnitude
-            if d < bestDist then best, bestDist = v, d end
+    local ok, tagged = pcall(function() return CS:GetTagged(tag) end)
+    if ok and type(tagged) == "table" then
+        for _, v in tagged do
+            if v:IsA("BasePart") and v:IsDescendantOf(WS) then
+                local d = (v.Position - origin).Magnitude
+                if d < bestDist then best, bestDist = v, d end
+            end
         end
     end
     return best
@@ -214,22 +215,16 @@ local function stepFarm(dt)
         local any = false
         for id in pairs(SellDeals) do
             any = true
-            if State.negotiateFirst then
-                fireNegotiate(id); task.wait(0.4)
-            end
+            if State.negotiateFirst then fireNegotiate(id) end
             fireAccept(id)
             break
         end
-        if any then
-            Status = "sold"
-        else
-            Status = "no offer arrived"
-        end
+        if any then Status = "sold" else Status = "no offer arrived" end
         Farm.phase, Farm.timer = "idle", State.loopDelay
     end
 end
 
-RunService.Heartbeat:Connect(function(dt) stepFarm(dt) end)
+RunService.Heartbeat:Connect(function(dt) pcall(stepFarm, dt) end)
 
 -- ---------- STANDALONE TOGGLES ----------
 local function tickAutoBuy()
@@ -248,15 +243,15 @@ end
 task.spawn(function()
     while true do
         task.wait(1)
-        tickAutoBuy()
-        tickAutoSell()
+        pcall(tickAutoBuy)
+        pcall(tickAutoSell)
     end
 end)
 
 -- ---------- COMMAND BAR ----------
 local Commands = {}
 local function cmd(desc, fn) table.insert(Commands, {desc=desc, fn=fn}) end
-local function out(msg) if UI and UI.console then UI.log(msg) else print("[JunkFarm] "..msg) end end
+local function out(msg) if UI and UI.log then UI.log(msg) else print("[JunkFarm] "..msg) end end
 
 cmd("help", function() for _, c in Commands do print("  "..c.desc) end end)
 cmd("tp junk",     function() local c = junkCars()[1]; if c then local p = c.PrimaryPart or c:FindFirstChildWhichIsA("BasePart", true); if p then tpTo(p.Position) end end end)
@@ -295,7 +290,6 @@ local function parseCommand(text)
 end
 
 -- ---------- UI ----------
-local UI = {}
 local palette = {
     bg     = Color3.fromRGB(18, 18, 22),
     panel  = Color3.fromRGB(26, 26, 32),
@@ -530,8 +524,8 @@ end
 row(pMain, "Auto-Farm (full loop)", function(v) State.autoFarm = v end)
 row(pMain, "Auto-Buy (independent)", function(v) State.autoBuy = v end)
 row(pMain, "Auto-Sell (independent)", function(v) State.autoSell = v end)
-row(pMain, "Negotiate Before Accept", function(v) State.negotiateFirst = v); State.negotiateFirst = false
-row(pMain, "Auto Rims Paint", function(v) State.autoRims = v end)
+local negBtn = row(pMain, "Negotiate Before Accept", function(v) State.negotiateFirst = v end)
+negBtn.Text = "OFF"
 slider(pMain, "Loop Delay (s)", 1, 10, 1, function(v) State.loopDelay = v end)
 
 -- Teleport
@@ -621,7 +615,9 @@ task.spawn(function()
         task.wait(0.25)
         if status then
             local any = State.autoFarm or State.autoBuy or State.autoSell
-            status.Text = "status: "..(any and Status or "idle").."   |   deals: "..#(function() local t={} for k in pairs(SellDeals) do t[#t+1]=k end return t end)()
+            local dealCount = 0
+            for _ in pairs(SellDeals) do dealCount = dealCount + 1 end
+            status.Text = "status: "..(any and Status or "idle").."   |   deals: "..dealCount
         end
     end
 end)
