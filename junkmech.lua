@@ -1,77 +1,112 @@
--- language: Luau, file: auction_predict.lua, runtime: Roblox client (Delta)
--- Reads Workspace.VehicleViews for IsGarageDisplayVehicle=true models.
--- Maps each to nearest GaragePrompt-tagged garage. Shows exact reward.
+-- language: Luau, file: auction_reveal_v3.lua, runtime: Roblox client (Delta)
+-- Reads exact contents from VehicleViews (cars) AND inside the Garage model (money/XP).
 
 local Players            = game:GetService("Players")
-local CollectionService  = game:GetService("CollectionService")
 local ReplicatedStorage  = game:GetService("ReplicatedStorage")
+local CollectionService  = game:GetService("CollectionService")
 local Workspace          = game:GetService("Workspace")
 
-local Shared = ReplicatedStorage:WaitForChild("Shared")
-local Data   = Shared:WaitForChild("Data")
+local Shared    = ReplicatedStorage:WaitForChild("Shared")
+local Data      = Shared:WaitForChild("Data")
+local Auctions  = Data:WaitForChild("Auctions")
+local Config    = require(Auctions:WaitForChild("Config"))
 local VehiclesData = require(Data:WaitForChild("Vehicles"):WaitForChild("Data"))
 
-local PROMPT_TAG       = "GaragePrompt"
-local GARAGE_NAME      = "Garage"
-local DISPLAY_ATTR     = "IsGarageDisplayVehicle"
-local MAX_MATCH_DIST   = 200
+local PROMPT_TAG    = Config.World.PromptTag
+local GARAGE_NAME   = Config.World.GarageName
+local MODELS_FOLDER = Config.Display.ModelsFolderName
+local REWARD_ATT_NAMES = Config.World.RewardAttachmentNames
 
-local byKey = {}
-for key, vd in VehiclesData do byKey[key] = vd end
+-- Build lookup for vehicles
+local byKey, byDisplay = {}, {}
+for key, vd in VehiclesData do
+    local rec = { key = key, display = vd.DisplayName or key, tier = vd.Tier or 0, price = vd.Price or 0 }
+    byKey[key] = rec
+    if vd.DisplayName then byDisplay[vd.DisplayName:lower()] = rec end
+end
+
+local function matchVehicle(name)
+    if not name then return nil end
+    local low = name:lower()
+    if byKey[low] then return byKey[low] end
+    if byDisplay[low] then return byDisplay[low] end
+    for k, rec in byKey do
+        if #k >= 4 and low:find(k, 1, true) then return rec end
+    end
+    return nil
+end
 
 -- ============================================================
-local function findGarages()
-    local out = {}
-    for _, prompt in CollectionService:GetTagged(PROMPT_TAG) do
-        local garage = prompt:FindFirstAncestor(GARAGE_NAME) or prompt:FindFirstAncestorOfClass("Model")
-        if garage and garage.Parent then out[garage] = true end
-    end
-    return out
-end
-
-local function collectCars()
-    local out = {}
+-- READ CONTENTS
+-- ============================================================
+local function readGarageContents(garage)
+    -- 1. Check Workspace.VehicleViews for nearest display car (predicts car rewards)
     local vv = Workspace:FindFirstChild("VehicleViews")
-    if not vv then return out end
-    for _, m in vv:GetChildren() do
-        if m:IsA("Model") and m:GetAttribute(DISPLAY_ATTR) == true then
-            local name = m:GetAttribute("VehicleName") or m.Name
-            local spawnCF = m:GetAttribute("JunkSpawnCFrame")
-            local pos = (typeof(spawnCF) == "CFrame" and spawnCF.Position)
-                or (m.PrimaryPart and m.PrimaryPart.Position)
-                or m:GetPivot().Position
-            out[#out+1] = {
-                model    = m,
-                name     = name,
-                price    = m:GetAttribute("JunkPrice") or m:GetAttribute("ForSalePrice") or 0,
-                grade    = m:GetAttribute("Grade") or 0,
-                tier     = m:GetAttribute("JunkTier") or 0,
-                spawnId  = m:GetAttribute("JunkSpawnId") or "?",
-                chance   = m:GetAttribute("JunkChance") or 0,
-                pos      = pos,
-            }
+    if vv then
+        local anchor = garage.PrimaryPart or garage:FindFirstChildWhichIsA("BasePart", true)
+        if anchor then
+            local best, bestD
+            for _, m in vv:GetChildren() do
+                if m:IsA("Model") and m:GetAttribute("IsGarageDisplayVehicle") == true then
+                    local pos = m:GetAttribute("JunkSpawnCFrame")
+                    pos = (typeof(pos) == "CFrame" and pos.Position) or (m.PrimaryPart and m.PrimaryPart.Position) or m:GetPivot().Position
+                    local d = (pos - anchor.Position).Magnitude
+                    if d <= 200 and (not bestD or d < bestD) then
+                        bestD, best = d, m
+                    end
+                end
+            end
+            if best then
+                local name = best:GetAttribute("VehicleName") or best.Name
+                local v = matchVehicle(name)
+                if v then
+                    return {
+                        kind = "Vehicle",
+                        display = v.display,
+                        tier = best:GetAttribute("JunkTier") or v.tier,
+                        price = best:GetAttribute("JunkPrice") or v.price,
+                        grade = best:GetAttribute("Grade") or 0,
+                        source = "VehicleViews preview"
+                    }
+                end
+            end
         end
     end
-    return out
-end
 
-local function garagePos(g)
-    local p = g.PrimaryPart or g:FindFirstChildWhichIsA("BasePart", true)
-    if p then return p.Position end
-    return g:GetPivot().Position
-end
-
-local function nearestCar(g, cars)
-    local gp = garagePos(g)
-    local best, bestD
-    for _, c in cars do
-        local d = (c.pos - gp).Magnitude
-        if d < MAX_MATCH_DIST and (not bestD or d < bestD) then bestD, best = d, c end
+    -- 2. Check inside the garage for Money, XP, or REWARD_ATT models
+    local models = garage:FindFirstChild(MODELS_FOLDER, true)
+    if models then
+        for _, c in models:GetDescendants() do
+            if c.Name == "Money" then return { kind = "Money", display = "Money", source = "Models folder" } end
+            if c.Name == "XP"    then return { kind = "XP", display = "XP", source = "Models folder" } end
+            local v = matchVehicle(c.Name)
+            if v then return { kind = "Vehicle", display = v.display, tier = v.tier, price = v.price, source = "Models folder" } end
+        end
     end
-    if best then best.distance = bestD end
-    return best
+
+    -- 3. Check REWARD_ATT attachments
+    for _, d in garage:GetDescendants() do
+        if REWARD_ATT_NAMES[d.Name] then
+            for _, c in d:GetDescendants() do
+                if c.Name == "Money" then return { kind = "Money", display = "Money", source = "REWARD_ATT" } end
+                if c.Name == "XP"    then return { kind = "XP", display = "XP", source = "REWARD_ATT" } end
+                local v = matchVehicle(c.Name)
+                if v then return { kind = "Vehicle", display = v.display, tier = v.tier, price = v.price, source = "REWARD_ATT" } end
+            end
+        end
+    end
+
+    -- 4. Fallback: any descendant named Money/XP
+    for _, d in garage:GetDescendants() do
+        if d.Name == "Money" then return { kind = "Money", display = "Money", source = "descendant" } end
+        if d.Name == "XP"    then return { kind = "XP", display = "XP", source = "descendant" } end
+    end
+
+    return nil
 end
 
+-- ============================================================
+-- OVERLAY
 -- ============================================================
 local function tierColor(t)
     if t >= 4 then return Color3.fromRGB(255, 90, 90) end
@@ -80,19 +115,13 @@ local function tierColor(t)
     return Color3.fromRGB(150, 150, 160)
 end
 
-local function gradeLabel(g)
-    if g == 3 then return "G3 · clean" end
-    if g == 2 then return "G2 · used" end
-    if g == 1 then return "G1 · junk" end
-    return "G?"
-end
-
-local function render(g, car)
+local function render(g, reward)
     local anchor = g.PrimaryPart or g:FindFirstChildWhichIsA("BasePart", true)
     if not anchor then return nil end
+
     local bb = Instance.new("BillboardGui")
-    bb.Name = "DD_AuctionPredict"
-    bb.Size = UDim2.new(0, 270, 0, car and 90 or 40)
+    bb.Name = "DD_AuctionReveal"
+    bb.Size = UDim2.new(0, 260, 0, reward and 76 or 50)
     bb.StudsOffset = Vector3.new(0, 10, 0)
     bb.AlwaysOnTop = true
     bb.MaxDistance = 500
@@ -105,7 +134,7 @@ local function render(g, car)
     f.BorderSizePixel = 0
     Instance.new("UICorner", f).CornerRadius = UDim.new(0, 8)
     local st = Instance.new("UIStroke", f)
-    st.Color = car and tierColor(car.tier) or Color3.fromRGB(90, 90, 100)
+    st.Color = reward and tierColor(reward.tier or 0) or Color3.fromRGB(90, 90, 100)
     st.Thickness = 2
     local pad = Instance.new("UIPadding", f)
     pad.PaddingTop = UDim.new(0, 6); pad.PaddingBottom = UDim.new(0, 6)
@@ -127,28 +156,29 @@ local function render(g, car)
         l.LayoutOrder = order
     end
 
-    if car then
-        local vd = byKey[car.name]
-        local display = (vd and vd.DisplayName) or car.name
-        row("INSIDE:  " .. display:sub(1, 22), 16, tierColor(car.tier), true)
-        row(("$%s  ·  %s  ·  Tier %d"):format(
-            tostring(math.floor(car.price)),
-            gradeLabel(car.grade),
-            car.tier
-        ), 10, Color3.fromRGB(190, 190, 200))
-        row(("spawn %s  ·  %d studs"):format(
-            car.spawnId,
-            math.floor((car.distance or 0) + 0.5)
-        ), 9, Color3.fromRGB(120, 120, 130))
+    if reward then
+        if reward.kind == "Money" then
+            row("INSIDE:  MONEY", 16, Color3.fromRGB(120, 230, 120), true)
+            row("read via: " .. (reward.source or "?"), 9, Color3.fromRGB(110, 110, 120))
+        elseif reward.kind == "XP" then
+            row("INSIDE:  XP", 16, Color3.fromRGB(140, 180, 255), true)
+            row("read via: " .. (reward.source or "?"), 9, Color3.fromRGB(110, 110, 120))
+        elseif reward.kind == "Vehicle" then
+            row("INSIDE:  " .. reward.display:sub(1, 22), 16, tierColor(reward.tier), true)
+            row(("$%s  ·  G%d  ·  Tier %d"):format(tostring(math.floor(reward.price)), reward.grade, reward.tier), 10, Color3.fromRGB(190, 190, 200))
+            row("read via: " .. (reward.source or "?"), 9, Color3.fromRGB(110, 110, 120))
+        end
     else
-        row("INSIDE:  loading…", 13, Color3.fromRGB(200, 200, 100), true)
-        row("walk closer to stream the preview car", 9, Color3.fromRGB(150, 150, 160))
+        row("INSIDE:  unknown", 13, Color3.fromRGB(200, 200, 100), true)
+        row("no reward replicated yet", 9, Color3.fromRGB(150, 150, 160))
     end
 
     bb.Parent = anchor
     return bb
 end
 
+-- ============================================================
+-- LOOP
 -- ============================================================
 local overlays = {}
 local refreshing = {}
@@ -165,24 +195,23 @@ local function refresh(g)
     refreshing[g] = true
     pcall(function()
         clear(g)
-        local cars = collectCars()
-        local car = nearestCar(g, cars)
-        overlays[g] = render(g, car)
+        local reward = readGarageContents(g)
+        overlays[g] = render(g, reward)
     end)
     refreshing[g] = nil
 end
 
 local function scan()
-    local garages = findGarages()
-    local cars = collectCars()
-    for g in garages do
-        if not overlays[g] then
-            local car = nearestCar(g, cars)
-            overlays[g] = render(g, car)
+    local seen = {}
+    for _, prompt in CollectionService:GetTagged(PROMPT_TAG) do
+        local g = prompt:FindFirstAncestor(GARAGE_NAME) or prompt:FindFirstAncestorOfClass("Model")
+        if g and g.Parent then
+            seen[g] = true
+            refresh(g)
         end
     end
     for g in overlays do
-        if not garages[g] or not g.Parent then clear(g) end
+        if not seen[g] or not g.Parent then clear(g) end
     end
 end
 
@@ -191,25 +220,29 @@ scan()
 
 task.spawn(function()
     while true do
-        task.wait(3)
+        task.wait(2)
         pcall(scan)
     end
 end)
 
-local vv = Workspace:FindFirstChild("VehicleViews")
-if vv then
-    vv.DescendantAdded:Connect(function(inst)
-        if inst:IsA("Model") and inst:GetAttribute(DISPLAY_ATTR) == true then
-            task.wait(0.4)
-            pcall(scan)
-        end
-    end)
-    vv.DescendantRemoving:Connect(function(inst)
-        if inst:IsA("Model") and inst.Parent == vv then
-            task.wait(0.4)
-            pcall(scan)
-        end
-    end)
+-- Update when a garage opens (new contents land in Models / REWARD_ATT)
+CollectionService:GetInstanceAddedSignal(PROMPT_TAG):Connect(function(obj)
+    task.wait(0.5)
+    pcall(scan)
+end)
+
+for _, prompt in CollectionService:GetTagged(PROMPT_TAG) do
+    if prompt:IsA("ProximityPrompt") then
+        prompt.Triggered:Connect(function()
+            local g = prompt:FindFirstAncestor(GARAGE_NAME) or prompt:FindFirstAncestorOfClass("Model")
+            if g then
+                for i = 0, 8 do
+                    task.wait(0.1)
+                    pcall(refresh, g)
+                end
+            end
+        end)
+    end
 end
 
-print("[DD auction predict] armed. walk up to garages to load previews.")
+print("[DD auction reveal v3] armed. cars AND money.")
