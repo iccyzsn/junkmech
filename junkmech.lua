@@ -1,513 +1,412 @@
--- language: Luau
--- Auction Reveal V6 Fixed (Pre-buy detection active)
+-- language: Luau, file: auction_reveal_v3.lua, runtime: Roblox client (Delta)
+-- Reads exact contents from VehicleViews (cars) AND inside the Garage model (money/XP).
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local CollectionService = game:GetService("CollectionService")
-local Workspace = game:GetService("Workspace")
-local HttpService = game:GetService("HttpService")
+local Players            = game:GetService("Players")
+local ReplicatedStorage  = game:GetService("ReplicatedStorage")
+local CollectionService  = game:GetService("CollectionService")
+local TweenService       = game:GetService("TweenService")
+local Workspace          = game:GetService("Workspace")
 
-local Shared = ReplicatedStorage:WaitForChild("Shared")
-local Data = Shared:WaitForChild("Data")
-local Auctions = Data:WaitForChild("Auctions")
-
-local Config = require(Auctions:WaitForChild("Config"))
+local Shared    = ReplicatedStorage:WaitForChild("Shared")
+local Data      = Shared:WaitForChild("Data")
+local Auctions  = Data:WaitForChild("Auctions")
+local Config    = require(Auctions:WaitForChild("Config"))
 local VehiclesData = require(Data:WaitForChild("Vehicles"):WaitForChild("Data"))
 
-local PROMPT_TAG = Config.World.PromptTag
+local PROMPT_TAG    = Config.World.PromptTag
+local GARAGE_NAME   = Config.World.GarageName
 local MODELS_FOLDER = Config.Display.ModelsFolderName
 local REWARD_ATT_NAMES = Config.World.RewardAttachmentNames
 
---============================================================
--- VEHICLE INDEX
---============================================================
-
-local byKey = {}
-for key, vehicleData in pairs(VehiclesData) do
-    byKey[string.lower(tostring(key))] = vehicleData
+-- Build lookup for vehicles
+local byKey, byDisplay = {}, {}
+for key, vd in VehiclesData do
+    local rec = { key = key, display = vd.DisplayName or key, tier = vd.Tier or 0, price = vd.Price or 0 }
+    byKey[key] = rec
+    if vd.DisplayName then byDisplay[vd.DisplayName:lower()] = rec end
 end
 
 local function matchVehicle(name)
-    if type(name) ~= "string" then return nil end
-    local low = string.lower(name)
+    if not name then return nil end
+    local low = name:lower()
     if byKey[low] then return byKey[low] end
-    for key, vehicleData in pairs(byKey) do
-        if #key >= 4 and string.find(low, key, 1, true) then return vehicleData end
+    if byDisplay[low] then return byDisplay[low] end
+    for k, rec in byKey do
+        if #k >= 4 and low:find(k, 1, true) then return rec end
     end
     return nil
 end
 
---============================================================
--- POSITION HELPERS
---============================================================
-
-local function getPromptPosition(prompt)
-    if not prompt or not prompt.Parent then return nil end
-    local parent = prompt.Parent
-    if parent:IsA("Attachment") then
-        return parent.WorldPosition
-    elseif parent:IsA("BasePart") then
-        return parent.Position
-    elseif parent:IsA("Model") then
-        return parent:GetPivot().Position
-    end
-    local part = parent:FindFirstChildWhichIsA("BasePart", true)
-    return part and part.Position or nil
-end
-
-local function getPromptAnchor(prompt)
-    if not prompt or not prompt.Parent then return nil end
-    local parent = prompt.Parent
-    if parent:IsA("Attachment") or parent:IsA("BasePart") then return parent end
-    if parent:IsA("Model") then return parent.PrimaryPart or parent:FindFirstChildWhichIsA("BasePart", true) end
-    return parent:FindFirstChildWhichIsA("BasePart", true)
-end
-
---============================================================
--- VEHICLE WEAR
---============================================================
-
-local function getAverageWear(model)
-    local partsString = model:GetAttribute("Parts")
-    if type(partsString) ~= "string" then return 0 end
-
-    local success, decoded = pcall(function() return HttpService:JSONDecode(partsString) end)
-    if not success or type(decoded) ~= "table" then return 0 end
-
-    local total, count = 0, 0
-    for _, part in pairs(decoded) do
-        if type(part) == "table" then
-            local wear = tonumber(part.wear)
-            if wear then
-                total += wear
-                count += 1
-            end
-        end
-    end
-    return count > 0 and (total / count) or 0
-end
-
---============================================================
+-- ============================================================
 -- READ CONTENTS
---============================================================
-
-local function readContents(prompt)
-    local promptPosition = getPromptPosition(prompt)
-    if not promptPosition then return nil end
-
-    local garage = prompt:FindFirstAncestor(Config.World.GarageName) or prompt:FindFirstAncestorWhichIsA("Model")
-
-    -- 1. Look for a replicated garage display vehicle.
-    local vehicleViews = Workspace:FindFirstChild("VehicleViews")
-    if vehicleViews then
-        local bestModel = nil
-        local bestDistance = nil
-
-        for _, model in ipairs(vehicleViews:GetChildren()) do
-            if model:IsA("Model") and model:GetAttribute("IsGarageDisplayVehicle") == true then
-                local spawnCFrame = model:GetAttribute("JunkSpawnCFrame")
-                local vehiclePosition = (typeof(spawnCFrame) == "CFrame" and spawnCFrame.Position) or model:GetPivot().Position
-
-                if vehiclePosition then
-                    local distance = (vehiclePosition - promptPosition).Magnitude
-                    -- Fixed: Increased from 30 to 120 because garage doors are large.
-                    if distance < 120 and (not bestDistance or distance < bestDistance) then
-                        bestDistance = distance
-                        bestModel = model
+-- ============================================================
+local function readGarageContents(garage)
+    local vv = Workspace:FindFirstChild("VehicleViews")
+    if vv then
+        local anchor = garage.PrimaryPart or garage:FindFirstChildWhichIsA("BasePart", true)
+        if anchor then
+            local best, bestD
+            for _, m in vv:GetChildren() do
+                if m:IsA("Model") and m:GetAttribute("IsGarageDisplayVehicle") == true then
+                    local pos = m:GetAttribute("JunkSpawnCFrame")
+                    pos = (typeof(pos) == "CFrame" and pos.Position) or (m.PrimaryPart and m.PrimaryPart.Position) or m:GetPivot().Position
+                    local d = (pos - anchor.Position).Magnitude
+                    if d <= 200 and (not bestD or d < bestD) then
+                        bestD, best = d, m
                     end
                 end
             end
-        end
-
-        if bestModel then
-            local vehicleName = bestModel:GetAttribute("VehicleName") or bestModel.Name
-            local vehicleData = matchVehicle(vehicleName)
-
-            if vehicleData then
-                return {
-                    kind = "Vehicle",
-                    display = vehicleData.DisplayName or vehicleName,
-                    tier = tonumber(bestModel:GetAttribute("JunkTier")) or tonumber(vehicleData.Tier) or 1,
-                    price = tonumber(bestModel:GetAttribute("JunkPrice")) or tonumber(vehicleData.Price) or 0,
-                    grade = tonumber(bestModel:GetAttribute("Grade")) or 1,
-                    wear = getAverageWear(bestModel),
-                }
-            end
-        end
-    end
-
-    -- 2. Check inside the garage for Money/XP (only exists after opening).
-    if garage then
-        local models = garage:FindFirstChild(MODELS_FOLDER, true)
-        if models then
-            for _, child in ipairs(models:GetDescendants()) do
-                if child.Name == "Money" then return { kind = "Money", display = "Cash" } end
-                if child.Name == "XP" then return { kind = "XP", display = "XP" } end
-            end
-        end
-
-        for _, descendant in ipairs(garage:GetDescendants()) do
-            if REWARD_ATT_NAMES[descendant.Name] then
-                for _, child in ipairs(descendant:GetDescendants()) do
-                    if child.Name == "Money" then return { kind = "Money", display = "Cash" } end
-                    if child.Name == "XP" then return { kind = "XP", display = "XP" } end
+            if best then
+                local name = best:GetAttribute("VehicleName") or best.Name
+                local v = matchVehicle(name)
+                if v then
+                    return {
+                        kind = "Vehicle",
+                        display = v.display,
+                        tier = best:GetAttribute("JunkTier") or v.tier,
+                        price = best:GetAttribute("JunkPrice") or v.price,
+                        grade = best:GetAttribute("Grade") or 0,
+                        source = "VehicleViews preview"
+                    }
                 end
             end
         end
     end
 
-    -- 3. Fallback: If there's no car preview, it means the game rolled Cash/XP.
-    -- Show the odds-based hint instead of "NOT LOADED".
-    return {
-        kind = "Money",
-        display = "CASH (ODDS)",
-        tier = 0, price = 0, grade = 0, wear = 0
-    }
+    local models = garage:FindFirstChild(MODELS_FOLDER, true)
+    if models then
+        for _, c in models:GetDescendants() do
+            if c.Name == "Money" then return { kind = "Money", display = "Money", source = "Models folder" } end
+            if c.Name == "XP"    then return { kind = "XP", display = "XP", source = "Models folder" } end
+            local v = matchVehicle(c.Name)
+            if v then return { kind = "Vehicle", display = v.display, tier = v.tier, price = v.price, source = "Models folder" } end
+        end
+    end
+
+    for _, d in garage:GetDescendants() do
+        if REWARD_ATT_NAMES[d.Name] then
+            for _, c in d:GetDescendants() do
+                if c.Name == "Money" then return { kind = "Money", display = "Money", source = "REWARD_ATT" } end
+                if c.Name == "XP"    then return { kind = "XP", display = "XP", source = "REWARD_ATT" } end
+                local v = matchVehicle(c.Name)
+                if v then return { kind = "Vehicle", display = v.display, tier = v.tier, price = v.price, source = "REWARD_ATT" } end
+            end
+        end
+    end
+
+    for _, d in garage:GetDescendants() do
+        if d.Name == "Money" then return { kind = "Money", display = "Money", source = "descendant" } end
+        if d.Name == "XP"    then return { kind = "XP", display = "XP", source = "descendant" } end
+    end
+
+    return nil
 end
 
---============================================================
--- UI HELPERS
---============================================================
+-- ============================================================
+-- PALETTES / HELPERS  (no icons — pure color + type)
+-- ============================================================
+local PALETTES = {
+    Money   = { accent = Color3.fromRGB(90, 220, 130),  dark = Color3.fromRGB(14, 32, 20) },
+    XP      = { accent = Color3.fromRGB(140, 180, 255), dark = Color3.fromRGB(16, 22, 44) },
+    Tier1   = { accent = Color3.fromRGB(160, 170, 185), dark = Color3.fromRGB(20, 22, 28) },
+    Tier2   = { accent = Color3.fromRGB(150, 220, 170), dark = Color3.fromRGB(16, 30, 22) },
+    Tier3   = { accent = Color3.fromRGB(255, 185, 70),  dark = Color3.fromRGB(38, 26, 10) },
+    Tier4   = { accent = Color3.fromRGB(255, 90, 100),  dark = Color3.fromRGB(42, 12, 18) },
+    Unknown = { accent = Color3.fromRGB(210, 195, 90),  dark = Color3.fromRGB(28, 26, 12) },
+}
 
-local function tierColor(tier)
-    tier = tonumber(tier) or 1
-    if tier >= 4 then return Color3.fromRGB(255, 75, 75) end
-    if tier == 3 then return Color3.fromRGB(255, 160, 50) end
-    if tier == 2 then return Color3.fromRGB(100, 220, 100) end
-    return Color3.fromRGB(160, 160, 170)
+local function getPalette(reward)
+    if not reward then return PALETTES.Unknown end
+    if reward.kind == "Money" then return PALETTES.Money end
+    if reward.kind == "XP"    then return PALETTES.XP end
+    local t = reward.tier or 0
+    if t >= 4 then return PALETTES.Tier4 end
+    if t == 3 then return PALETTES.Tier3 end
+    if t == 2 then return PALETTES.Tier2 end
+    return PALETTES.Tier1
 end
 
-local function gradeLabel(grade)
-    grade = tonumber(grade) or 0
-    if grade == 3 then return "MINT" end
-    if grade == 2 then return "USED" end
-    if grade == 1 then return "JUNK" end
-    return "UNKNOWN"
+local function fmt(n)
+    n = math.floor(tonumber(n) or 0)
+    local s = tostring(n)
+    local k
+    repeat s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2") until k == 0
+    return s
 end
 
-local function wearColor(wear)
-    if wear < 0.3 then return Color3.fromRGB(100, 255, 100) end
-    if wear < 0.7 then return Color3.fromRGB(255, 255, 100) end
-    return Color3.fromRGB(255, 100, 100)
-end
-
---============================================================
--- RENDER OVERLAY
---============================================================
-
-local function render(prompt, reward)
-    local anchor = getPromptAnchor(prompt)
+-- ============================================================
+-- OVERLAY (pure UI — no emoji)
+-- ============================================================
+local function render(g, reward)
+    local anchor = g.PrimaryPart or g:FindFirstChildWhichIsA("BasePart", true)
     if not anchor then return nil end
 
-    local billboard = Instance.new("BillboardGui")
-    billboard.Name = "DD_AuctionV6"
-    billboard.Size = UDim2.fromOffset(220, 100)
-    billboard.StudsOffset = Vector3.new(0, 6, 0)
-    billboard.AlwaysOnTop = true
-    billboard.MaxDistance = 300
-    billboard.Adornee = anchor
+    local pal = getPalette(reward)
 
-    -- Shadow
-    local shadow = Instance.new("ImageLabel")
-    shadow.Size = UDim2.new(1, 16, 1, 16)
-    shadow.Position = UDim2.new(0, -8, 0, -8)
-    shadow.BackgroundTransparency = 1
-    shadow.Image = "rbxassetid://1316045217"
-    shadow.ImageColor3 = Color3.new(0, 0, 0)
-    shadow.ImageTransparency = 0.5
-    shadow.ScaleType = Enum.ScaleType.Slice
-    shadow.SliceCenter = Rect.new(10, 10, 118, 118)
-    shadow.ZIndex = 1
-    shadow.Parent = billboard
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "DD_AuctionReveal"
+    bb.Size = UDim2.new(0, 300, 0, 92)
+    bb.StudsOffset = Vector3.new(0, 11, 0)
+    bb.AlwaysOnTop = true
+    bb.MaxDistance = 500
+    bb.Adornee = anchor
+    bb.ResetOnSpawn = false
 
-    -- Main container
-    local main = Instance.new("Frame")
-    main.Size = UDim2.fromScale(1, 1)
-    main.BackgroundColor3 = Color3.fromRGB(16, 16, 22)
-    main.BackgroundTransparency = 0.05
-    main.BorderSizePixel = 0
-    main.ZIndex = 2
-    main.Parent = billboard
-    Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
+    -- Soft outer glow (pulses for tier 4)
+    local glow = Instance.new("Frame", bb)
+    glow.Name = "Glow"
+    glow.AnchorPoint = Vector2.new(0.5, 0.5)
+    glow.Position = UDim2.fromScale(0.5, 0.5)
+    glow.Size = UDim2.fromScale(0.75, 0.75)
+    glow.BackgroundColor3 = pal.accent
+    glow.BackgroundTransparency = 0.78
+    glow.BorderSizePixel = 0
+    glow.ZIndex = 0
+    Instance.new("UICorner", glow).CornerRadius = UDim.new(0, 16)
 
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = reward and tierColor(reward.tier) or Color3.fromRGB(60, 60, 75)
-    stroke.Thickness = 2
-    stroke.Transparency = 0.1
-    stroke.Parent = main
+    -- Main card
+    local card = Instance.new("Frame", bb)
+    card.Name = "Card"
+    card.AnchorPoint = Vector2.new(0.5, 0.5)
+    card.Position = UDim2.fromScale(0.5, 0.5)
+    card.Size = UDim2.fromScale(0.85, 0.85)
+    card.BackgroundColor3 = Color3.fromRGB(12, 13, 18)
+    card.BackgroundTransparency = 1
+    card.BorderSizePixel = 0
+    card.ClipsDescendants = true
+    card.ZIndex = 1
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
 
-    -- Accent bar
-    local accent = Instance.new("Frame")
-    accent.Size = UDim2.new(1, 0, 0, 4)
-    accent.BackgroundColor3 = stroke.Color
-    accent.BorderSizePixel = 0
-    accent.ZIndex = 3
-    accent.Parent = main
-    Instance.new("UICorner", accent).CornerRadius = UDim.new(0, 8)
+    local bgGrad = Instance.new("UIGradient", card)
+    bgGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, pal.dark),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(8, 9, 13)),
+    })
+    bgGrad.Rotation = 90
 
-    -- Content
-    local content = Instance.new("Frame")
-    content.Size = UDim2.new(1, -16, 1, -16)
-    content.Position = UDim2.fromOffset(8, 8)
-    content.BackgroundTransparency = 1
-    content.ZIndex = 3
-    content.Parent = main
+    local stroke = Instance.new("UIStroke", card)
+    stroke.Color = pal.accent
+    stroke.Thickness = 1.5
+    stroke.Transparency = 1
 
-    local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 4)
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Parent = content
+    local pad = Instance.new("UIPadding", card)
+    pad.PaddingTop = UDim.new(0, 10)
+    pad.PaddingBottom = UDim.new(0, 10)
+    pad.PaddingLeft = UDim.new(0, 14)
+    pad.PaddingRight = UDim.new(0, 14)
 
-    local order = 0
+    -- Header: accent dot + "AUCTION REWARD" (+ optional tier badge)
+    local header = Instance.new("Frame", card)
+    header.BackgroundTransparency = 1
+    header.Size = UDim2.new(1, 0, 0, 13)
+    header.ZIndex = 2
 
-    local function addRow(text, height, color, bold)
-        order += 1
-        local label = Instance.new("TextLabel")
-        label.Size = UDim2.new(1, 0, 0, height)
-        label.BackgroundTransparency = 1
-        label.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
-        label.TextSize = height
-        label.TextColor3 = color or Color3.fromRGB(240, 240, 245)
-        label.TextXAlignment = Enum.TextXAlignment.Left
-        label.TextYAlignment = Enum.TextYAlignment.Center
-        label.TextWrapped = true
-        label.Text = tostring(text)
-        label.LayoutOrder = order
-        label.ZIndex = 4
-        label.Parent = content
-        return label
+    local dot = Instance.new("Frame", header)
+    dot.Size = UDim2.new(0, 6, 0, 6)
+    dot.AnchorPoint = Vector2.new(0, 0.5)
+    dot.Position = UDim2.new(0, 0, 0.5, 0)
+    dot.BackgroundColor3 = pal.accent
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 2
+    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+    local headerLabel = Instance.new("TextLabel", header)
+    headerLabel.BackgroundTransparency = 1
+    headerLabel.Position = UDim2.new(0, 12, 0, 0)
+    headerLabel.Size = UDim2.new(0.7, -12, 1, 0)
+    headerLabel.Font = Enum.Font.GothamBold
+    headerLabel.TextSize = 10
+    headerLabel.TextColor3 = pal.accent
+    headerLabel.TextXAlignment = Enum.TextXAlignment.Left
+    headerLabel.Text = "AUCTION REWARD"
+    headerLabel.ZIndex = 2
+
+    if reward and reward.kind == "Vehicle" and (reward.tier or 0) > 0 then
+        local badge = Instance.new("Frame", header)
+        badge.AnchorPoint = Vector2.new(1, 0.5)
+        badge.Position = UDim2.new(1, 0, 0.5, 0)
+        badge.Size = UDim2.new(0, 52, 1, 0)
+        badge.BackgroundColor3 = pal.accent
+        badge.BackgroundTransparency = 0.8
+        badge.BorderSizePixel = 0
+        badge.ZIndex = 2
+        Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 4)
+
+        local badgeStroke = Instance.new("UIStroke", badge)
+        badgeStroke.Color = pal.accent
+        badgeStroke.Thickness = 1
+        badgeStroke.Transparency = 0.4
+
+        local badgeLabel = Instance.new("TextLabel", badge)
+        badgeLabel.BackgroundTransparency = 1
+        badgeLabel.Size = UDim2.fromScale(1, 1)
+        badgeLabel.Font = Enum.Font.GothamBold
+        badgeLabel.TextSize = 10
+        badgeLabel.TextColor3 = pal.accent
+        badgeLabel.Text = "TIER " .. reward.tier
+        badgeLabel.ZIndex = 2
     end
 
-    local function addBadgeRow(rewardData)
-        order += 1
-        local badgeRow = Instance.new("Frame")
-        badgeRow.Size = UDim2.new(1, 0, 0, 20)
-        badgeRow.BackgroundTransparency = 1
-        badgeRow.LayoutOrder = order
-        badgeRow.ZIndex = 4
-        badgeRow.Parent = content
+    -- Divider under header
+    local divider = Instance.new("Frame", card)
+    divider.Position = UDim2.new(0, 0, 0, 16)
+    divider.Size = UDim2.new(1, 0, 0, 1)
+    divider.BackgroundColor3 = pal.accent
+    divider.BackgroundTransparency = 0.7
+    divider.BorderSizePixel = 0
+    divider.ZIndex = 2
 
-        local badgeLayout = Instance.new("UIListLayout")
-        badgeLayout.FillDirection = Enum.FillDirection.Horizontal
-        badgeLayout.Padding = UDim.new(0, 6)
-        badgeLayout.Parent = badgeRow
+    -- Title
+    local title = Instance.new("TextLabel", card)
+    title.Position = UDim2.new(0, 0, 0, 20)
+    title.Size = UDim2.new(1, 0, 0, 24)
+    title.BackgroundTransparency = 1
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 22
+    title.TextColor3 = Color3.fromRGB(245, 245, 250)
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.TextTruncate = Enum.TextTruncate.AtEnd
+    title.ZIndex = 2
 
-        local function makeBadge(text, color)
-            local badge = Instance.new("TextLabel")
-            badge.BackgroundColor3 = color
-            badge.BackgroundTransparency = 0.85
-            badge.Size = UDim2.new(0, 0, 1, 0)
-            badge.AutomaticSize = Enum.AutomaticSize.X
-            badge.Font = Enum.Font.GothamBold
-            badge.TextSize = 10
-            badge.TextColor3 = color
-            badge.Text = " " .. tostring(text) .. " "
-            badge.ZIndex = 5
-            badge.Parent = badgeRow
-            Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 4)
+    -- Meta line
+    local meta = Instance.new("TextLabel", card)
+    meta.Position = UDim2.new(0, 0, 0, 44)
+    meta.Size = UDim2.new(1, 0, 0, 14)
+    meta.BackgroundTransparency = 1
+    meta.Font = Enum.Font.Gotham
+    meta.TextSize = 12
+    meta.TextColor3 = Color3.fromRGB(160, 160, 175)
+    meta.TextXAlignment = Enum.TextXAlignment.Left
+    meta.ZIndex = 2
 
-            local badgeStroke = Instance.new("UIStroke")
-            badgeStroke.Color = color
-            badgeStroke.Thickness = 1
-            badgeStroke.Transparency = 0.5
-            badgeStroke.Parent = badge
-        end
-
-        makeBadge("TIER " .. tostring(rewardData.tier), tierColor(rewardData.tier))
-        makeBadge(gradeLabel(rewardData.grade), Color3.fromRGB(180, 180, 200))
-        makeBadge("$" .. tostring(math.floor(rewardData.price)), Color3.fromRGB(69, 255, 171))
-    end
-
-    local function addWearBar(wear)
-        order += 1
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 14)
-        row.BackgroundTransparency = 1
-        row.LayoutOrder = order
-        row.ZIndex = 4
-        row.Parent = content
-
-        local text = Instance.new("TextLabel")
-        text.Size = UDim2.new(0.4, 0, 1, 0)
-        text.BackgroundTransparency = 1
-        text.Font = Enum.Font.Gotham
-        text.TextSize = 10
-        text.TextColor3 = Color3.fromRGB(160, 160, 170)
-        text.Text = "Engine Wear"
-        text.TextXAlignment = Enum.TextXAlignment.Left
-        text.ZIndex = 5
-        text.Parent = row
-
-        local background = Instance.new("Frame")
-        background.Size = UDim2.new(0.55, 0, 0, 6)
-        background.Position = UDim2.new(0.45, 0, 0.5, -3)
-        background.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
-        background.BorderSizePixel = 0
-        background.ZIndex = 5
-        background.Parent = row
-        Instance.new("UICorner", background).CornerRadius = UDim.new(1, 0)
-
-        local fill = Instance.new("Frame")
-        fill.Size = UDim2.new(math.clamp(wear, 0, 1), 0, 1, 0)
-        fill.BackgroundColor3 = wearColor(wear)
-        fill.BorderSizePixel = 0
-        fill.ZIndex = 6
-        fill.Parent = background
-        Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-    end
-
-    -- Display reward information
     if reward then
-        if reward.kind == "Vehicle" then
-            addRow("AUCTION PREVIEW", 10, Color3.fromRGB(150, 150, 160))
-            addRow(reward.display, 20, tierColor(reward.tier), true)
-            addBadgeRow(reward)
-
-            if reward.wear and reward.wear > 0 then
-                addWearBar(reward.wear)
-            end
-
-        elseif reward.kind == "Money" then
-            addRow("AUCTION PREVIEW", 10, Color3.fromRGB(150, 150, 160))
-            addRow(reward.display == "Cash" and "CASH REWARD" or reward.display, 20, Color3.fromRGB(100, 255, 100), true)
-            if reward.display == "CASH (ODDS)" then
-                addRow("No car preview detected", 11, Color3.fromRGB(180, 180, 190))
-            else
-                addRow("Money pile inside garage", 11, Color3.fromRGB(180, 180, 190))
-            end
-
+        if reward.kind == "Money" then
+            title.Text = "Money"
+            title.TextColor3 = pal.accent
+            meta.Text = "Cash payout"
         elseif reward.kind == "XP" then
-            addRow("AUCTION PREVIEW", 10, Color3.fromRGB(150, 150, 160))
-            addRow("EXPERIENCE", 20, Color3.fromRGB(100, 180, 255), true)
+            title.Text = "Experience"
+            title.TextColor3 = pal.accent
+            meta.Text = "XP reward"
+        elseif reward.kind == "Vehicle" then
+            title.Text = reward.display
+            meta.Text = "$" .. fmt(reward.price) .. "  \u{00B7}  Grade " .. (reward.grade or 0)
         end
+    else
+        title.Text = "Analyzing..."
+        title.TextColor3 = pal.accent
+        meta.Text = "Contents not yet replicated"
     end
 
-    -- Calculate content height
-    local totalHeight = 0
-    local count = 0
-    for _, child in ipairs(content:GetChildren()) do
-        if child:IsA("GuiObject") and child ~= layout then
-            totalHeight += child.Size.Y.Offset
-            count += 1
-        end
+    -- Entrance animation
+    local ti = TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    TweenService:Create(card, ti, {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 0,
+    }):Play()
+    TweenService:Create(glow, ti, { Size = UDim2.fromScale(1, 1) }):Play()
+    TweenService:Create(stroke, TweenInfo.new(0.5), { Transparency = 0.2 }):Play()
+
+    -- Tier 4 pulse
+    if reward and reward.kind == "Vehicle" and (reward.tier or 0) >= 4 then
+        task.spawn(function()
+            while card.Parent do
+                TweenService:Create(glow, TweenInfo.new(0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    { BackgroundTransparency = 0.5 }):Play()
+                task.wait(0.8)
+                if not card.Parent then break end
+                TweenService:Create(glow, TweenInfo.new(0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    { BackgroundTransparency = 0.8 }):Play()
+                task.wait(0.8)
+            end
+        end)
     end
-    totalHeight += count > 1 and (count - 1) * 4 or 0
 
-    billboard.Size = UDim2.fromOffset(220, totalHeight + 16)
-    billboard.Parent = anchor
-
-    return billboard
+    bb.Parent = anchor
+    return bb
 end
 
---============================================================
--- REFRESH / CLEANUP
---============================================================
-
-local overlays = {}
+-- ============================================================
+-- LOOP
+-- ============================================================
+local overlays   = {}
+local lastReward = {}
 local refreshing = {}
 
-local function clear(prompt)
-    local gui = overlays[prompt]
-    if gui then
-        gui:Destroy()
-        overlays[prompt] = nil
+local function clear(g)
+    if overlays[g] then
+        if overlays[g].Parent then overlays[g]:Destroy() end
+        overlays[g] = nil
     end
+    lastReward[g] = nil
 end
 
-local function refresh(prompt)
-    if not prompt or not prompt.Parent then
-        clear(prompt)
-        return
-    end
-    if refreshing[prompt] then return end
-    refreshing[prompt] = true
+local function sameReward(a, b)
+    if a == nil and b == nil then return true end
+    if a == nil or b == nil then return false end
+    return a.kind == b.kind
+       and a.display == b.display
+       and (a.tier or 0) == (b.tier or 0)
+       and (a.price or 0) == (b.price or 0)
+       and (a.grade or 0) == (b.grade or 0)
+end
 
-    local success, err = pcall(function()
-        local reward = readContents(prompt)
-        local newType = "none"
-        if reward then
-            newType = tostring(reward.kind) .. tostring(reward.display or "") .. tostring(reward.tier or "") .. tostring(reward.price or "")
-        end
-
-        local current = overlays[prompt]
-        if current and current.Parent and current:GetAttribute("RewardType") == newType then
+local function refresh(g)
+    if refreshing[g] then return end
+    refreshing[g] = true
+    pcall(function()
+        local reward = readGarageContents(g)
+        if overlays[g] and overlays[g].Parent and sameReward(lastReward[g], reward) then
             return
         end
-
-        clear(prompt)
-        local newGui = render(prompt, reward)
-        if newGui then
-            newGui:SetAttribute("RewardType", newType)
-            overlays[prompt] = newGui
-        end
+        clear(g)
+        lastReward[g] = reward
+        overlays[g] = render(g, reward)
     end)
-
-    if not success then
-        warn("[DD Auction V6] Refresh error:", err)
-    end
-    refreshing[prompt] = nil
+    refreshing[g] = nil
 end
-
---============================================================
--- SCAN
---============================================================
 
 local function scan()
     local seen = {}
-    for _, prompt in ipairs(CollectionService:GetTagged(PROMPT_TAG)) do
-        if prompt:IsA("ProximityPrompt") then
-            seen[prompt] = true
-            refresh(prompt)
+    for _, prompt in CollectionService:GetTagged(PROMPT_TAG) do
+        local g = prompt:FindFirstAncestor(GARAGE_NAME) or prompt:FindFirstAncestorOfClass("Model")
+        if g and g.Parent then
+            seen[g] = true
+            refresh(g)
         end
     end
-    for prompt in pairs(overlays) do
-        if not seen[prompt] or not prompt.Parent then
-            clear(prompt)
-        end
+    for g in overlays do
+        if not seen[g] or not g.Parent then clear(g) end
     end
 end
-
---============================================================
--- START
---============================================================
 
 task.wait(2)
 scan()
 
 task.spawn(function()
-    while task.wait(1.5) do
+    while true do
+        task.wait(2)
         pcall(scan)
     end
 end)
 
-for _, prompt in ipairs(CollectionService:GetTagged(PROMPT_TAG)) do
+CollectionService:GetInstanceAddedSignal(PROMPT_TAG):Connect(function(obj)
+    task.wait(0.5)
+    pcall(scan)
+end)
+
+for _, prompt in CollectionService:GetTagged(PROMPT_TAG) do
     if prompt:IsA("ProximityPrompt") then
         prompt.Triggered:Connect(function()
-            for _ = 1, 8 do
-                task.wait(0.1)
-                if not prompt.Parent then break end
-                refresh(prompt)
+            local g = prompt:FindFirstAncestor(GARAGE_NAME) or prompt:FindFirstAncestorOfClass("Model")
+            if g then
+                for i = 0, 8 do
+                    task.wait(0.1)
+                    pcall(refresh, g)
+                end
             end
         end)
     end
 end
 
-CollectionService:GetInstanceAddedSignal(PROMPT_TAG):Connect(function(instance)
-    if instance:IsA("ProximityPrompt") then
-        task.wait(0.2)
-        refresh(instance)
-        instance.Triggered:Connect(function()
-            for _ = 1, 8 do
-                task.wait(0.1)
-                if not instance.Parent then break end
-                refresh(instance)
-            end
-        end)
-    end
-end)
-
-CollectionService:GetInstanceRemovedSignal(PROMPT_TAG):Connect(function(instance)
-    clear(instance)
-end)
-
-print("[DD Auction V6 Fixed] Pre-buy detection active.")
+print("[DD auction reveal v3] armed. pure UI.")
