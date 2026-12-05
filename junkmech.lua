@@ -1,259 +1,293 @@
 -- language: Lua, target: Roblox / Junk Mechanics
--- purpose: toggleable GUI that shows what's inside the garages
+-- purpose: toggleable GUI that shows car name + cash value inside each garage
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local lp = Players.LocalPlayer
 local pg = lp:WaitForChild("PlayerGui")
 
--- Cleanup old instances
-if pg:FindFirstChild("GarageScannerGui") then
-    pg.GarageScannerGui:Destroy()
+if pg:FindFirstChild("GarageContentsGui") then
+    pg.GarageContentsGui:Destroy()
 end
 
--- 1. GUI Setup
+-- 1. GUI FRAME
 local gui = Instance.new("ScreenGui")
-gui.Name = "GarageScannerGui"
+gui.Name = "GarageContentsGui"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.Parent = pg
 
--- Toggle Button
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Name = "ToggleBtn"
-toggleBtn.Size = UDim2.new(0, 100, 0, 30)
+toggleBtn.Size = UDim2.new(0, 140, 0, 30)
 toggleBtn.Position = UDim2.new(0, 10, 0, 10)
-toggleBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
 toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 toggleBtn.Text = "Garage: OFF"
 toggleBtn.Font = Enum.Font.GothamBold
 toggleBtn.TextSize = 14
 toggleBtn.Parent = gui
 
-local btnCorner = Instance.new("UICorner")
-btnCorner.CornerRadius = UDim.new(0, 6)
-btnCorner.Parent = toggleBtn
-
-local btnStroke = Instance.new("UIStroke")
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
+local btnStroke = Instance.new("UIStroke", toggleBtn)
 btnStroke.Color = Color3.fromRGB(255, 0, 0)
 btnStroke.Thickness = 2
-btnStroke.Parent = toggleBtn
 
--- Main Frame
 local frame = Instance.new("Frame")
-frame.Name = "MainFrame"
-frame.Size = UDim2.new(0, 300, 0, 400)
-frame.Position = UDim2.new(0.5, -150, 0.5, -200)
-frame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-frame.BackgroundTransparency = 0.1
+frame.Size = UDim2.new(0, 360, 0, 420)
+frame.Position = UDim2.new(0.5, -180, 0.5, -210)
+frame.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+frame.BackgroundTransparency = 0.05
 frame.BorderSizePixel = 0
 frame.Visible = false
 frame.Parent = gui
 
-local frameCorner = Instance.new("UICorner")
-frameCorner.CornerRadius = UDim.new(0, 8)
-frameCorner.Parent = frame
-
-local frameStroke = Instance.new("UIStroke")
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+local frameStroke = Instance.new("UIStroke", frame)
 frameStroke.Color = Color3.fromRGB(0, 255, 120)
 frameStroke.Thickness = 2
-frameStroke.Parent = frame
 
--- Title Bar (Draggable)
 local titleBar = Instance.new("Frame")
-titleBar.Name = "TitleBar"
-titleBar.Size = UDim2.new(1, 0, 0, 30)
-titleBar.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+titleBar.Size = UDim2.new(1, 0, 0, 32)
+titleBar.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
 titleBar.BorderSizePixel = 0
 titleBar.Parent = frame
-
-local titleCorner = Instance.new("UICorner")
-titleCorner.CornerRadius = UDim.new(0, 8)
-titleCorner.Parent = titleBar
+Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 8)
 
 local titleText = Instance.new("TextLabel")
-titleText.Size = UDim2.new(1, -10, 1, 0)
-titleText.Position = UDim2.new(0, 10, 0, 0)
+titleText.Size = UDim2.new(1, -12, 1, 0)
+titleText.Position = UDim2.new(0, 12, 0, 0)
 titleText.BackgroundTransparency = 1
-titleText.Text = "Garage Contents"
+titleText.Text = "Garage Contents — Car & Cash"
 titleText.TextColor3 = Color3.fromRGB(0, 255, 120)
 titleText.Font = Enum.Font.GothamBold
-titleText.TextSize = 16
+titleText.TextSize = 15
 titleText.TextXAlignment = Enum.TextXAlignment.Left
 titleText.Parent = titleBar
 
--- Draggable logic
+-- drag
 local dragging, dragStart, startPos
-titleBar.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPos = frame.Position
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                dragging = false
+titleBar.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        dragging, dragStart, startPos = true, i.Position, frame.Position
+        i.Changed:Connect(function()
+            if i.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+UserInputService.InputChanged:Connect(function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+        local d = i.Position - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -20, 1, -50)
+scroll.Position = UDim2.new(0, 10, 0, 40)
+scroll.BackgroundTransparency = 1
+scroll.ScrollBarThickness = 6
+scroll.ScrollBarImageColor3 = Color3.fromRGB(0, 255, 120)
+scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+scroll.Parent = frame
+
+local layout = Instance.new("UIListLayout", scroll)
+layout.Padding = UDim.new(0, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local function clearList()
+    for _, v in ipairs(scroll:GetChildren()) do
+        if v:IsA("Frame") then v:Destroy() end
+    end
+    scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+end
+
+local function addCard(garageName, carName, cashValue, source)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, -6, 0, 56)
+    card.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+    card.BorderSizePixel = 0
+    card.Parent = scroll
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 6)
+
+    local stripe = Instance.new("Frame")
+    stripe.Size = UDim2.new(0, 4, 1, 0)
+    stripe.BackgroundColor3 = source == "remote" and Color3.fromRGB(0, 255, 120) or Color3.fromRGB(100, 200, 255)
+    stripe.BorderSizePixel = 0
+    stripe.Parent = card
+    Instance.new("UICorner", stripe).CornerRadius = UDim.new(0, 6)
+
+    local gLabel = Instance.new("TextLabel")
+    gLabel.Size = UDim2.new(1, -16, 0, 18)
+    gLabel.Position = UDim2.new(0, 12, 0, 4)
+    gLabel.BackgroundTransparency = 1
+    gLabel.Text = garageName
+    gLabel.TextColor3 = Color3.fromRGB(180, 180, 180)
+    gLabel.Font = Enum.Font.Gotham
+    gLabel.TextSize = 12
+    gLabel.TextXAlignment = Enum.TextXAlignment.Left
+    gLabel.Parent = card
+
+    local cLabel = Instance.new("TextLabel")
+    cLabel.Size = UDim2.new(0.65, 0, 0, 22)
+    cLabel.Position = UDim2.new(0, 12, 0, 24)
+    cLabel.BackgroundTransparency = 1
+    cLabel.Text = carName
+    cLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    cLabel.Font = Enum.Font.GothamBold
+    cLabel.TextSize = 15
+    cLabel.TextXAlignment = Enum.TextXAlignment.Left
+    cLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    cLabel.Parent = card
+
+    local mLabel = Instance.new("TextLabel")
+    mLabel.Size = UDim2.new(0.35, -12, 0, 22)
+    mLabel.Position = UDim2.new(0.65, 0, 0, 24)
+    mLabel.BackgroundTransparency = 1
+    mLabel.Text = "$" .. tostring(cashValue)
+    mLabel.TextColor3 = Color3.fromRGB(0, 255, 120)
+    mLabel.Font = Enum.Font.GothamBold
+    mLabel.TextSize = 15
+    mLabel.TextXAlignment = Enum.TextXAlignment.Right
+    mLabel.Parent = card
+
+    scroll.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 10)
+end
+
+-- 2. REMOTE INTERCEPTOR
+-- The GaragePC prompt fires Net.ProximityPromptTriggered. Server replies with a table.
+-- We hook every remote whose name smells like garage/auction/loot and parse tables.
+
+local isOn = false
+local parsedEntries = {}
+
+local function parseTable(tbl, garageName, source)
+    -- Recursively walk table looking for { name = "...", value = N } patterns
+    local foundCar, foundCash
+    for k, v in pairs(tbl) do
+        if type(v) == "string" then
+            local kl = tostring(k):lower()
+            if kl:find("car") or kl:find("name") or kl:find("model") or kl:find("vehicle") then
+                foundCar = v
+            end
+        elseif type(v) == "number" then
+            local kl = tostring(k):lower()
+            if kl:find("value") or kl:find("price") or kl:find("cash") or kl:find("money") or kl:find("worth") or kl:find("bid") then
+                foundCash = v
+            end
+        elseif type(v) == "table" then
+            parseTable(v, garageName, source)
+        end
+    end
+    if foundCar then
+        local key = garageName .. "|" .. foundCar
+        if not parsedEntries[key] then
+            parsedEntries[key] = true
+            addCard(garageName, foundCar, foundCash or "?", source)
+        end
+    end
+end
+
+local function hookRemote(obj)
+    if obj:IsA("RemoteEvent") then
+        obj.OnClientEvent:Connect(function(...)
+            if not isOn then return end
+            local args = {...}
+            for _, v in ipairs(args) do
+                if type(v) == "table" then
+                    parseTable(v, obj.Name, "remote")
+                end
+            end
+        end)
+    end
+end
+
+for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+    local name = obj.Name:lower()
+    if (name:find("garage") or name:find("auction") or name:find("loot") or name:find("bid") or name:find("item")) and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
+        hookRemote(obj)
+    end
+end
+
+-- 3. WORKSPACE FALLBACK — attribute scan
+-- If the server stores car model + price as attributes on the garage model, read them directly.
+
+local function scanWorkspace()
+    for _, v in ipairs(Workspace:GetDescendants()) do
+        if not (v:IsA("Model") or v:IsA("BasePart")) then continue end
+        local p = v.Parent
+        local inGarage = false
+        while p and p ~= Workspace do
+            local pn = p.Name:lower()
+            if pn:find("garage") or pn:find("unit") or pn:find("storage") or pn:find("locker") then
+                inGarage = true
+                break
+            end
+            p = p.Parent
+        end
+        if not inGarage then continue end
+
+        local carAttr = v:GetAttribute("CarName") or v:GetAttribute("VehicleName") or v:GetAttribute("Car") or v:GetAttribute("Model")
+        local cashAttr = v:GetAttribute("Value") or v:GetAttribute("Price") or v:GetAttribute("Cash") or v:GetAttribute("Worth") or v:GetAttribute("Money")
+        if carAttr then
+            local key = v:GetFullName() .. "|" .. tostring(carAttr)
+            if not parsedEntries[key] then
+                parsedEntries[key] = true
+                addCard(v:GetFullName(), tostring(carAttr), cashAttr or "?", "attribute")
+            end
+        end
+    end
+end
+
+-- 4. PROMPT TAP — fires when you walk up to a garage
+-- This triggers the server to send the payload, so the remote hook gets data.
+
+local CollectionService = game:GetService("CollectionService")
+local function hookPromptTag(tag)
+    for _, prompt in ipairs(CollectionService:GetTagged(tag)) do
+        if prompt:IsA("ProximityPrompt") and not prompt:GetAttribute("DDHooked") then
+            prompt:SetAttribute("DDHooked", true)
+            prompt.Triggered:Connect(function()
+                if isOn then
+                    task.wait(0.3)
+                    scanWorkspace()
+                end
+            end)
+        end
+    end
+end
+hookPromptTag("GaragePC")
+CollectionService:GetInstanceAddedSignal("GaragePC"):Connect(function(p)
+    if p:IsA("ProximityPrompt") and not p:GetAttribute("DDHooked") then
+        p:SetAttribute("DDHooked", true)
+        p.Triggered:Connect(function()
+            if isOn then
+                task.wait(0.3)
+                scanWorkspace()
             end
         end)
     end
 end)
 
-UserInputService.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - dragStart
-        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-    end
-end)
-
--- Scrolling List
-local scrollFrame = Instance.new("ScrollingFrame")
-scrollFrame.Name = "ScrollFrame"
-scrollFrame.Size = UDim2.new(1, -20, 1, -50)
-scrollFrame.Position = UDim2.new(0, 10, 0, 40)
-scrollFrame.BackgroundTransparency = 1
-scrollFrame.ScrollBarThickness = 6
-scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(0, 255, 120)
-scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-scrollFrame.Parent = frame
-
-local listLayout = Instance.new("UIListLayout")
-listLayout.Padding = UDim.new(0, 4)
-listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-listLayout.Parent = scrollFrame
-
-local function addItem(text, color)
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, 0, 0, 24)
-    label.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-    label.BackgroundTransparency = 0.5
-    label.Text = text
-    label.TextColor3 = color or Color3.fromRGB(255, 255, 255)
-    label.Font = Enum.Font.Gotham
-    label.TextSize = 14
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = scrollFrame
-    
-    local padding = Instance.new("UIPadding")
-    padding.PaddingLeft = UDim.new(0, 8)
-    padding.Parent = label
-    
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 4)
-    corner.Parent = label
-    
-    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 10)
-    return label
-end
-
-local function clearList()
-    for _, v in ipairs(scrollFrame:GetChildren()) do
-        if v:IsA("TextLabel") then
-            v:Destroy()
-        end
-    end
-    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-end
-
--- 2. Data Scraping Logic
-local isOn = false
-local foundItems = {}
-
-local function scanWorkspace()
-    clearList()
-    foundItems = {}
-    
-    local count = 0
-    for _, v in ipairs(Workspace:GetDescendants()) do
-        if v:IsA("Model") or v:IsA("BasePart") then
-            -- Check if it's inside a garage/storage unit
-            local p = v.Parent
-            local inGarage = false
-            while p and p ~= Workspace do
-                local name = p.Name:lower()
-                if name:find("garage") or name:find("unit") or name:find("storage") or name:find("locker") then
-                    inGarage = true
-                    break
-                end
-                p = p.Parent
-            end
-            
-            if inGarage then
-                local itemName = v.Name
-                -- Skip generic building parts
-                if itemName ~= "Baseplate" and itemName ~= "Part" and itemName ~= "Wedge" and itemName ~= "Cylinder" then
-                    if not foundItems[itemName] then
-                        foundItems[itemName] = true
-                        addItem(itemName, Color3.fromRGB(0, 255, 120))
-                        count = count + 1
-                    end
-                end
-            end
-        end
-    end
-    
-    if count == 0 then
-        addItem("No physical items found in workspace.", Color3.fromRGB(255, 100, 100))
-    end
-end
-
--- 3. Remote Interceptor (for hidden data)
-local remoteData = {}
-
-local function hookRemotes()
-    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-        if obj:IsA("RemoteEvent") then
-            local name = obj.Name:lower()
-            if name:find("garage") or name:find("auction") or name:find("loot") or name:find("item") then
-                obj.OnClientEvent:Connect(function(...)
-                    if not isOn then return end
-                    local args = {...}
-                    for _, v in ipairs(args) do
-                        if type(v) == "table" then
-                            for k, val in pairs(v) do
-                                local text = tostring(k) .. " = " .. tostring(val)
-                                if not remoteData[text] then
-                                    remoteData[text] = true
-                                    addItem(text, Color3.fromRGB(100, 200, 255))
-                                end
-                            end
-                        else
-                            local text = tostring(v)
-                            if not remoteData[text] then
-                                remoteData[text] = true
-                                addItem(text, Color3.fromRGB(255, 200, 100))
-                            end
-                        end
-                    end
-                end)
-            end
-        end
-    end
-end
-hookRemotes()
-
--- 4. Toggle Logic
+-- 5. TOGGLE
 toggleBtn.MouseButton1Click:Connect(function()
     isOn = not isOn
     frame.Visible = isOn
     toggleBtn.Text = isOn and "Garage: ON" or "Garage: OFF"
     btnStroke.Color = isOn and Color3.fromRGB(0, 255, 120) or Color3.fromRGB(255, 0, 0)
-    
     if isOn then
         scanWorkspace()
     else
         clearList()
-        remoteData = {}
+        parsedEntries = {}
     end
 end)
 
--- 5. Auto-Refresh
+-- 6. REFRESH LOOP
 task.spawn(function()
-    while task.wait(3) do
-        if isOn then
-            scanWorkspace()
-        end
+    while task.wait(4) do
+        if isOn then scanWorkspace() end
     end
 end)
