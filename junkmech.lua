@@ -1,6 +1,6 @@
 
 -- AUCTION GARAGE SCANNER
--- Client-side, read-only ESP
+-- Client-side, read-only ESP 
 
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
