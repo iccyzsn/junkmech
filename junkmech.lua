@@ -2,12 +2,14 @@
 -- car_esp_v11.luau
 -- game: [UPD] Junk Mechanics | PlaceId 70435795041539
 --
--- v11 PATCH
---   * Added WindUI shell with mobile sizing, built-in drag and minimize
---   * Added read-only Dashboard, Deals, Garage and Inventory summary
---   * Added guarded analytics module loading and hub-local session Stats
---   * Added junkyard deal suffix to the existing ESP billboard label
---   * Existing tracking, filters, catalog, render loop and config remain based on v10.2
+-- v11.1 PATCH
+--   * Phone-first WindUI sizing: 94% viewport width x 70% safe height
+--   * Dashboard-first navigation, boxed sections, charcoal/ember theme
+--   * ESP labels enlarged, wrapped, padded, outlined and distance-faded
+--   * Tier highlights gain a subtle fill; existing render/tracker flow retained
+--   * Teleport click debounce, seat-up handling and server-rejection feedback
+--   * WindUI loader has a pinned-release + official dist fallback
+--   * Read-only analytics, tracking, filters, catalog and config remain in place
 --
 -- v10.2 PATCH
 --   * Teleport catalog: descending tier, then descending catalog price
@@ -41,6 +43,7 @@ local WS           = game:GetService("Workspace")
 local Lighting     = game:GetService("Lighting")
 local HttpService  = game:GetService("HttpService")
 local ContentProvider = game:GetService("ContentProvider")
+local GuiService = game:GetService("GuiService")
 
 local LP = Players.LocalPlayer
 local PG = LP:WaitForChild("PlayerGui")
@@ -366,7 +369,10 @@ end
 local function hideEntry(e)
     if not e._visible then return end
     e._visible = false
-    if e.hl then e.hl.OutlineTransparency = 1 end
+    if e.hl then
+        e.hl.OutlineTransparency = 1
+        e.hl.FillTransparency = 1
+    end
     if e.bb then e.bb.Enabled = false end
 end
 
@@ -451,26 +457,53 @@ end
 local function ensureLabel(e)
     if e.bb then return end
     local bb = Instance.new("BillboardGui")
-    bb.Size = UDim2.fromOffset(280, 26)
+    bb.Size = UDim2.fromOffset(360, 42)
     bb.AlwaysOnTop = true
     bb.MaxDistance = S.maxDist
     bb.LightInfluence = 0
+    bb.StudsOffset = Vector3.new(0, 3, 0)
     bb.Parent = PG
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.fromScale(1, 1)
-    lbl.BackgroundColor3 = Color3.fromRGB(8, 18, 14)
-    lbl.BackgroundTransparency = 0.35
-    lbl.TextStrokeTransparency = 0.6
+    lbl.BackgroundColor3 = Color3.fromRGB(12, 14, 15)
+    lbl.BackgroundTransparency = 0.20
+    lbl.BorderSizePixel = 0
+    lbl.TextStrokeTransparency = 0.48
     lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
-    lbl.TextTruncate = Enum.TextTruncate.AtEnd
-    lbl.Font = Enum.Font.GothamBold
-    lbl.TextColor3 = COLOR_DIMTEXT
+    lbl.TextTruncate = Enum.TextTruncate.None
+    lbl.TextWrapped = true
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextYAlignment = Enum.TextYAlignment.Center
+    lbl.Font = Enum.Font.GothamSemibold
+    lbl.TextSize = 13
+    lbl.TextColor3 = Color3.fromRGB(246, 248, 247)
     lbl.Parent = bb
 
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 6)
+    c.CornerRadius = UDim.new(0, 9)
     c.Parent = lbl
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0, 10)
+    pad.PaddingRight = UDim.new(0, 10)
+    pad.PaddingTop = UDim.new(0, 3)
+    pad.PaddingBottom = UDim.new(0, 3)
+    pad.Parent = lbl
+
+    local edge = Instance.new("UIStroke")
+    edge.Color = Color3.fromRGB(255, 125, 78)
+    edge.Thickness = 1
+    edge.Transparency = 0.58
+    edge.Parent = lbl
+
+    local bgGradient = Instance.new("UIGradient")
+    bgGradient.Color = ColorSequence.new(
+        Color3.fromRGB(24, 22, 22),
+        Color3.fromRGB(9, 13, 13)
+    )
+    bgGradient.Rotation = 90
+    bgGradient.Parent = lbl
 
     e.bb, e.lbl = bb, lbl
 end
@@ -514,20 +547,20 @@ end
 --════════════════════════════════════════════════════════════════════════
 
 local ACCENTS = {
+    {name = "Ember",   a = Color3.fromRGB(255, 105, 58), b = Color3.fromRGB(190, 62, 34)},
     {name = "Forest",  a = Color3.fromRGB(0, 229, 160), b = Color3.fromRGB(0, 145, 105)},
     {name = "Nebula",  a = Color3.fromRGB(180, 100, 255), b = Color3.fromRGB(255, 100, 200)},
     {name = "Ocean",   a = Color3.fromRGB(60, 180, 255), b = Color3.fromRGB(100, 220, 255)},
     {name = "Emerald", a = Color3.fromRGB(40, 230, 120), b = Color3.fromRGB(160, 220, 40)},
-    {name = "Sunset",  a = Color3.fromRGB(255, 130, 40), b = Color3.fromRGB(255, 200, 50)},
     {name = "Crimson", a = Color3.fromRGB(255, 80, 100), b = Color3.fromRGB(255, 130, 180)},
 }
 
 local DEFAULTS = {
     enabled = true, tierFlags = {true,true,true,true,true}, showUnknown = true,
-    maxDist = 2000, textSize = 12, showName = true, showTier = true,
+    maxDist = 2000, textSize = 13, showName = true, showTier = true,
     showPrice = false, showDist = true, showWeight = false,
     showDealEconomics = true, onlyStationary = true, velocityThreshold = 2,
-    settleTime = 1.5, junkyardBoost = true, maxVisibleLabels = 10,
+    settleTime = 1.5, junkyardBoost = true, maxVisibleLabels = 12,
     labelPos = "Above", nameFilter = "", blurEnabled = false,
     updateRate = 0.1, accentIndex = 1,
     keybindUI = Enum.KeyCode.RightShift, keybindESP = Enum.KeyCode.Delete,
@@ -536,9 +569,24 @@ local DEFAULTS = {
 local camera = WS.CurrentCamera
 local viewX = (camera and camera.ViewportSize.X) or 1280
 local viewY = (camera and camera.ViewportSize.Y) or 720
-local IS_MOBILE = (viewX < 700) or (UIS.TouchEnabled and viewX < 1024)
-local WIN_W = IS_MOBILE and math.clamp(viewX - 18, 320, 520) or 620
-local WIN_H = IS_MOBILE and math.clamp(viewY - 50, 420, 680) or 610
+-- Touch capability is the primary mobile signal; high-density Android displays can
+-- report a viewport wider than 1024 pixels even while still being a phone.
+local IS_MOBILE = UIS.TouchEnabled or viewX < 700
+local insetTopY, insetBottomY = 0, 0
+pcall(function()
+    local topLeft, bottomRight = GuiService:GetGuiInset()
+    insetTopY = topLeft.Y
+    insetBottomY = bottomRight.Y
+end)
+local safeW = math.max(300, viewX - 20)
+local safeH = math.max(320, viewY - insetTopY - insetBottomY - 20)
+local WIN_W = IS_MOBILE
+    and math.min(safeW, math.floor(safeW * 0.94))
+    or math.min(safeW, math.max(620, math.floor(safeW * 0.76)))
+local WIN_H = IS_MOBILE
+    and math.min(safeH, math.max(320, math.floor(safeH * 0.70)))
+    or math.min(safeH, math.max(560, math.floor(safeH * 0.78)))
+local MOBILE_SIDE_W = math.clamp(math.floor(WIN_W * 0.18), 72, 220)
 
 local function findPath(root, path)
     local current = root
@@ -568,10 +616,32 @@ local windOk, windResult = pcall(function()
     if localModule and localModule:IsA("ModuleScript") then
         return require(localModule)
     end
-    local source = game:HttpGet("https://github.com/Footagesus/WindUI/releases/download/1.6.66/main.lua")
+
     local compiler = loadstring
-    assert(type(compiler) == "function", "loadstring is unavailable")
-    return compiler(source)()
+    assert(type(compiler) == "function", "loadstring is unavailable in this runtime")
+    local urls = {
+        "https://github.com/Footagesus/WindUI/releases/download/1.6.66/main.lua",
+        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+    }
+    local lastError = "No WindUI source was returned"
+    for _, url in ipairs(urls) do
+        local httpOk, source = pcall(function() return game:HttpGet(url) end)
+        if httpOk and type(source) == "string" and #source > 1000 then
+            local compileOk, chunk = pcall(compiler, source)
+            if compileOk and type(chunk) == "function" then
+                local runOk, result = pcall(chunk)
+                if runOk and type(result) == "table" then
+                    return result
+                end
+                lastError = tostring(result)
+            else
+                lastError = tostring(chunk)
+            end
+        else
+            lastError = tostring(source)
+        end
+    end
+    error(lastError)
 end)
 if windOk then
     WindUI = windResult
@@ -657,12 +727,436 @@ for _, dependency in pairs(missingDependencies) do
     if dependency == nil then hubStats.Errors += 1 end
 end
 
+local INLINE_ANALYTICS_SOURCE = [====[
+-- Junk Mechanics | Read-only dashboard analytics module
+-- Place this ModuleScript where your parent LocalScript can require it.
+-- IMPORTANT: call Analytics.Init(context) from the parent script because the
+-- original JunkMechanics.lua dependencies (getProfile, Pricing, VehicleData, etc.)
+-- are local to that script and are not automatically visible here.
+
+local Analytics = {}
+local Ctx
+
+local function safeNumber(value, fallback)
+    local n = tonumber(value)
+    if n == nil then return fallback or 0 end
+    return n
+end
+
+local function safeCall(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, result = pcall(fn, ...)
+    if ok then return result end
+    return nil
+end
+
+local function getProfile()
+    if not Ctx or type(Ctx.GetProfile) ~= "function" then return nil end
+    return safeCall(Ctx.GetProfile)
+end
+
+local function displayName(key)
+    local data = Ctx.VehicleData and Ctx.VehicleData[key]
+    if type(data) == "table" then
+        return tostring(data.DisplayName or key)
+    end
+    return tostring(key or "Unknown")
+end
+
+local function storedValue(key, record)
+    local pricing = Ctx.Pricing
+    if type(pricing) == "table" and type(pricing.ComputeStoredValue) == "function" then
+        local value = safeCall(pricing.ComputeStoredValue, key, record)
+        if tonumber(value) then return tonumber(value) end
+    end
+    return nil
+end
+
+local function storedCondition(key, record)
+    local pricing = Ctx.Pricing
+    if type(pricing) == "table" and type(pricing.ComputeStoredCondition) == "function" then
+        local value = safeCall(pricing.ComputeStoredCondition, key, record)
+        if tonumber(value) then return tonumber(value) end
+    end
+    return nil
+end
+
+local function fullSellValue(key)
+    local pricing = Ctx.Pricing
+    if type(pricing) == "table" and type(pricing.ComputeSellPayout) == "function" then
+        local value = safeCall(pricing.ComputeSellPayout, key, 1, 1)
+        if tonumber(value) then return tonumber(value) end
+    end
+    local info = Ctx.VehicleData and Ctx.VehicleData[key]
+    local base = type(info) == "table" and safeNumber(info.Price) or 0
+    local profitRate = type(info) == "table" and safeNumber(info.Profit) or 0
+    return math.floor(base * (1 + math.clamp(profitRate, 0, 0.95)))
+end
+
+local function getGarageCapacity(profile)
+    local general = Ctx.GeneralData
+    local garageData = type(general) == "table" and general.Garages
+    local slotData = type(garageData) == "table" and garageData.Slots
+    if type(slotData) ~= "table" then return nil end
+
+    local function slotCount(name)
+        local info = slotData[name]
+        return type(info) == "table" and safeNumber(info.Slots) or 0
+    end
+
+    local total = slotCount("Default")
+    local garage = profile and profile.Garage
+    local owned = type(garage) == "table" and garage.OwnedGarages
+    if type(owned) == "table" then
+        for key, value in pairs(owned) do
+            local name = type(key) == "string" and key or value
+            if type(name) == "string" and name ~= "Default" and value then
+                total += slotCount(name)
+            end
+        end
+    end
+    return total > 0 and total or nil
+end
+
+local function buildGarage(profile)
+    local garage = profile and profile.Garage
+    local vehicles = type(garage) == "table" and garage.Vehicles
+    local result = {}
+    local count, totalValue, hasStoredValue = 0, 0, false
+
+    if type(vehicles) == "table" then
+        for id, record in pairs(vehicles) do
+            if type(record) == "table" then
+                count += 1
+                local key = record.VehicleName
+                local value = key and storedValue(key, record) or nil
+                local condition = key and storedCondition(key, record) or nil
+                if value then
+                    totalValue += value
+                    hasStoredValue = true
+                end
+
+                local partCount, missingParts, wornParts = 0, 0, 0
+                if type(record.CarParts) == "table" then
+                    for _, part in pairs(record.CarParts) do
+                        if type(part) == "table" then
+                            partCount += 1
+                            if part.Variant == "" or part.Variant == nil then
+                                missingParts += 1
+                            elseif safeNumber(part.Wear) > 0 then
+                                wornParts += 1
+                            end
+                        end
+                    end
+                end
+
+                table.insert(result, {
+                    id = tostring(id),
+                    key = key,
+                    name = displayName(key),
+                    garage = type(record.Garage) == "string" and record.Garage or "Default",
+                    storedValue = value,
+                    condition = condition,
+                    partSlots = partCount,
+                    missingParts = missingParts,
+                    wornParts = wornParts,
+                })
+            end
+        end
+    end
+
+    table.sort(result, function(a, b)
+        return tostring(a.name) < tostring(b.name)
+    end)
+
+    return {
+        count = count,
+        capacity = getGarageCapacity(profile),
+        estimatedStoredValue = hasStoredValue and totalValue or nil,
+        vehicles = result,
+    }
+end
+
+local function buildInventory(profile)
+    local inventory = profile and profile.Inventory
+    local items = type(inventory) == "table" and inventory.CarParts
+    local partData = Ctx.CarPartsData
+    local groupingAvailable = type(partData) == "table" and type(partData.GetVariant) == "function"
+    local result = {
+        available = type(items) == "table",
+        groupingAvailable = groupingAvailable,
+        partCount = 0,
+        partsBySlot = {},
+        items = {},
+        missingCount = 0,
+        wornCount = 0,
+        spareCount = 0,
+    }
+    if type(items) == "table" then
+        for id, item in pairs(items) do
+            if type(item) == "table" then
+                result.partCount += 1
+                local partName = tostring(item.PartName or "Unknown")
+                local slot
+                if groupingAvailable then
+                    local variant = safeCall(partData.GetVariant, partName)
+                    if type(variant) == "table" and type(variant.Group) == "string" then
+                        slot = variant.Group
+                    end
+                    slot = slot or "Other"
+                    result.partsBySlot[slot] = (result.partsBySlot[slot] or 0) + 1
+                else
+                    slot = "Unavailable"
+                end
+                table.insert(result.items, {
+                    id = tostring(id),
+                    partName = partName,
+                    slot = slot,
+                    variant = item.Variant,
+                    wear = tonumber(item.Wear),
+                })
+            end
+        end
+    end
+
+    -- Inventory.CarParts are the hub-visible spare parts. Missing and worn
+    -- counts are derived read-only from each stored garage vehicle record.
+    result.spareCount = result.partCount
+    local garage = profile and profile.Garage
+    local vehicles = type(garage) == "table" and garage.Vehicles
+    if type(vehicles) == "table" then
+        for _, record in pairs(vehicles) do
+            local slots = type(record) == "table" and record.CarParts
+            if type(slots) == "table" then
+                for _, part in pairs(slots) do
+                    if type(part) == "table" then
+                        if part.Variant == "" or part.Variant == nil then
+                            result.missingCount += 1
+                        elseif safeNumber(part.Wear) > 0 then
+                            result.wornCount += 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return result
+end
+
+local function buildJunkyardCandidates()
+    local collection = Ctx.CollectionService
+    local workspace = Ctx.Workspace
+    local constants = Ctx.JunkConstants or {}
+    if not collection or not workspace then
+        return {}, "Junkyard scanner unavailable"
+    end
+    if type(Ctx.Pricing) ~= "table" then
+        return {}, "Pricing module unavailable"
+    end
+    if type(Ctx.VehicleData) ~= "table" then
+        return {}, "VehicleData module unavailable"
+    end
+
+    local tag = constants.JunkVehicleTag or "JunkVehicle"
+    local nameAttribute = constants.VehicleNameAttribute or "VehicleName"
+    local priceAttribute = constants.PriceAttribute or "JunkPrice"
+    local tierAttribute = constants.TierAttribute or "JunkTier"
+    local candidates = {}
+
+    local okTagged, tagged = pcall(collection.GetTagged, collection, tag)
+    if not okTagged or type(tagged) ~= "table" then
+        return {}, "Junkyard tag scan failed"
+    end
+
+    local root
+    if type(Ctx.GetRoot) == "function" then
+        root = safeCall(Ctx.GetRoot)
+    end
+
+    for _, model in ipairs(tagged) do
+        local ok, candidate = pcall(function()
+            if not model:IsA("Model") or not model:IsDescendantOf(workspace)
+                or model:GetAttribute("VehicleSpawnLocked") == true then
+                return nil
+            end
+            local key = model:GetAttribute(nameAttribute)
+            local price = tonumber(model:GetAttribute(priceAttribute))
+            local info = key and Ctx.VehicleData[key]
+            if type(info) ~= "table" or not price or price <= 0 then
+                return nil
+            end
+
+            local sell
+            local pricing = Ctx.Pricing
+            if type(pricing.ComputeSellPayout) == "function" then
+                local value = safeCall(pricing.ComputeSellPayout, key, 1, 1)
+                if tonumber(value) then sell = tonumber(value) end
+            end
+            if not sell then
+                local base = safeNumber(info.Price)
+                local profitRate = math.clamp(safeNumber(info.Profit), 0, 0.95)
+                sell = math.floor(base * (1 + profitRate))
+            end
+
+            local position = model:GetPivot().Position
+            local distance
+            if root and root.Parent and root:IsA("BasePart") then
+                distance = (position - root.Position).Magnitude
+            end
+            local tier = tonumber(model:GetAttribute(tierAttribute)) or safeNumber(info.Tier)
+            local display = tostring(info.DisplayName or key)
+            return {
+                key = key,
+                slug = key,
+                name = display,
+                price = price,
+                tier = tier,
+                estimatedSellValue = sell,
+                estimatedProfit = sell - price,
+                margin = (sell - price) / price,
+                distance = distance,
+                position = position,
+                Model = model,
+                model = model,
+            }
+        end)
+        if ok and candidate then
+            table.insert(candidates, candidate)
+        end
+    end
+
+    table.sort(candidates, function(a, b)
+        if a.estimatedProfit ~= b.estimatedProfit then
+            return a.estimatedProfit > b.estimatedProfit
+        end
+        if a.tier ~= b.tier then
+            return a.tier > b.tier
+        end
+        if a.price ~= b.price then
+            return a.price < b.price
+        end
+        return tostring(a.key) < tostring(b.key)
+    end)
+    return candidates, nil
+end
+
+local function buildStats()
+    local source = Ctx.Stats or {}
+    local keys = {
+        "Bought", "Sold", "Spent", "Earned", "Errors", "Repaired", "Wheels",
+        "WheelSpent", "Painted", "LastCar", "LastProfit", "BestProfit",
+        "Cycles", "CycleTime", "StartMoney", "StartTime",
+    }
+    local result = {}
+    for _, key in ipairs(keys) do
+        result[string.lower(string.sub(key, 1, 1)) .. string.sub(key, 2)] = source[key]
+    end
+    return result
+end
+
+function Analytics.Init(context)
+    assert(type(context) == "table", "Analytics.Init expects a context table")
+    assert(type(context.GetProfile) == "function", "context.GetProfile is required")
+    Ctx = context
+end
+
+function Analytics.GetCapabilities()
+    local ctx = Ctx
+    return {
+        initialized = type(ctx) == "table",
+        profile = type(ctx) == "table" and type(ctx.GetProfile) == "function",
+        vehicleData = type(ctx) == "table" and type(ctx.VehicleData) == "table",
+        pricing = type(ctx) == "table" and type(ctx.Pricing) == "table",
+        networth = type(ctx) == "table" and type(ctx.Networth) == "table"
+            and type(ctx.Networth.Compute) == "function",
+        carPartsData = type(ctx) == "table" and type(ctx.CarPartsData) == "table",
+        generalData = type(ctx) == "table" and type(ctx.GeneralData) == "table",
+        junkyardScanner = type(ctx) == "table" and ctx.CollectionService ~= nil and ctx.Workspace ~= nil,
+    }
+end
+
+function Analytics.GetSnapshot(options)
+    if not Ctx then
+        return {
+            ok = false,
+            error = "Analytics.Init(context) must be called first",
+            player = { money = nil, netWorth = nil },
+            garage = { count = 0, capacity = nil, estimatedStoredValue = nil, vehicles = {} },
+            inventory = { available = false, groupingAvailable = false, partCount = 0, partsBySlot = {}, items = {}, missingCount = 0, wornCount = 0, spareCount = 0 },
+            junkyard = { available = false, error = "Analytics unavailable", candidates = {} },
+            stats = {},
+            updatedAt = os.time(),
+        }
+    end
+
+    local profile = getProfile()
+    if type(profile) ~= "table" then
+        return {
+            ok = false,
+            error = "Profile snapshot unavailable",
+            player = { money = nil, netWorth = nil },
+            garage = { count = 0, capacity = nil, estimatedStoredValue = nil, vehicles = {} },
+            inventory = { available = false, groupingAvailable = false, partCount = 0, partsBySlot = {}, items = {}, missingCount = 0, wornCount = 0, spareCount = 0 },
+            junkyard = { available = false, error = "Profile snapshot unavailable", candidates = {} },
+            stats = buildStats(),
+            updatedAt = os.time(),
+        }
+    end
+
+    local economy = profile.Economy
+    local money = type(economy) == "table" and tonumber(economy.Money) or nil
+    local netWorth
+    if type(Ctx.Networth) == "table" and type(Ctx.Networth.Compute) == "function" then
+        netWorth = tonumber(safeCall(Ctx.Networth.Compute, profile))
+    end
+
+    local includeJunkyard = not (type(options) == "table" and options.includeJunkyard == false)
+    local candidates, candidateError = {}, nil
+    if includeJunkyard then
+        candidates, candidateError = buildJunkyardCandidates()
+    end
+
+    return {
+        ok = true,
+        player = {
+            money = money,
+            netWorth = netWorth,
+        },
+        garage = buildGarage(profile),
+        inventory = buildInventory(profile),
+        junkyard = {
+            available = includeJunkyard and candidateError == nil,
+            error = candidateError,
+            candidates = candidates,
+        },
+        stats = buildStats(),
+        updatedAt = os.time(),
+    }
+end
+
+return Analytics
+
+]====]
+
 local Analytics = nil
 local analyticsModule = script and script.Parent and script.Parent:FindFirstChild("analytics")
 local analyticsRequireOk, analyticsResult = false, nil
 if analyticsModule and analyticsModule:IsA("ModuleScript") then
     analyticsRequireOk, analyticsResult = pcall(require, analyticsModule)
 end
+
+-- Delta/executor fallback: when the main script is run directly there may be no
+-- sibling ModuleScript, so compile the same read-only module source embedded below.
+if not (analyticsRequireOk and type(analyticsResult) == "table") then
+    local compiler = loadstring
+    if type(compiler) == "function" then
+        local compileOk, chunk = pcall(compiler, INLINE_ANALYTICS_SOURCE)
+        if compileOk and type(chunk) == "function" then
+            analyticsRequireOk, analyticsResult = pcall(chunk)
+        end
+    end
+end
+
 if analyticsRequireOk and type(analyticsResult) == "table" then
     Analytics = analyticsResult
 else
@@ -797,16 +1291,16 @@ end
 local function applyTheme()
     if not WindUI then return end
     local accent = ACCENTS[math.clamp(math.floor(S.accentIndex or 1), 1, #ACCENTS)]
-    local themeName = "JM Forest " .. tostring(accent.name)
+    local themeName = "JM " .. tostring(accent.name)
     pcall(function()
         WindUI:AddTheme({
             Name = themeName,
             Accent = accent.a,
-            Background = Color3.fromRGB(8, 18, 14),
+            Background = Color3.fromRGB(13, 13, 15),
             Outline = accent.b,
-            Text = Color3.fromRGB(232, 245, 238),
-            Placeholder = Color3.fromRGB(122, 154, 138),
-            Button = Color3.fromRGB(24, 42, 34),
+            Text = Color3.fromRGB(246, 242, 239),
+            Placeholder = Color3.fromRGB(155, 146, 140),
+            Button = Color3.fromRGB(34, 27, 25),
             Icon = accent.a,
         })
         WindUI:SetTheme(themeName)
@@ -867,7 +1361,12 @@ local function addInput(tabOrSection, title, placeholder, value, callback, gette
 end
 
 local function addSection(tab, title, opened)
-    return tab:Section({Title = title, Opened = opened ~= false})
+    return tab:Section({
+        Title = title,
+        Opened = opened ~= false,
+        Box = true,
+        BoxBorder = true,
+    })
 end
 
 local function isTabVisible(tab)
@@ -916,9 +1415,14 @@ local function resetConfig()
     toast("Settings reset to defaults")
 end
 
--- Reuse the v10.2 teleport routine. The candidate and Teleport-tab buttons call this
--- same function; this v10.2 base still uses its original PivotTo movement operation.
+-- Reuse the existing v10.2 movement path. This guard prevents rapid duplicate
+-- card activations and validates the target; it does not override server position checks.
+local teleportBusy = false
 local function teleportToCar(meta)
+    if teleportBusy then
+        toast("Teleport already in progress")
+        return
+    end
     local char = LP.Character
     if not char then toast("No character yet") return end
     meta = type(meta) == "table" and meta or {}
@@ -950,15 +1454,46 @@ local function teleportToCar(meta)
             end
         end
     end
-    if not best then
+    if not best or not best.Parent then
         toast("Car no longer available in tracked vehicles")
         if refreshTeleport then refreshTeleport() end
         return
     end
     local humanoid = char:FindFirstChildOfClass("Humanoid")
-    if humanoid then humanoid.Sit = false end
-    char:PivotTo(CFrame.new(best.Position + Vector3.new(0, 7, 0)))
-    toast("Teleported: " .. tostring(meta.name or meta.slug))
+    if humanoid then
+        humanoid.Sit = false
+        if humanoid.SeatPart then
+            pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+            task.wait(0.12)
+            char = LP.Character or char
+        end
+    end
+    if not best.Parent then
+        toast("Target disappeared before movement")
+        return
+    end
+
+    local targetPosition = best.Position + Vector3.new(0, 7, 0)
+    teleportBusy = true
+    local moveOk, moveError = pcall(function()
+        char:PivotTo(CFrame.new(targetPosition))
+    end)
+    if not moveOk then
+        teleportBusy = false
+        toast("Move request failed: " .. tostring(moveError))
+        return
+    end
+    toast("Move requested: " .. tostring(meta.name or meta.slug))
+
+    -- Report a server rejection honestly rather than trying to bypass validation.
+    task.delay(1.25, function()
+        teleportBusy = false
+        local liveCharacter = LP.Character
+        local liveRoot = liveCharacter and liveCharacter:FindFirstChild("HumanoidRootPart")
+        if liveRoot and (liveRoot.Position - targetPosition).Magnitude > 28 then
+            toast("Position was not retained by the server. Use an in-game travel option.")
+        end
+    end)
 end
 
 local function paragraphFrame(paragraph)
@@ -1062,29 +1597,29 @@ if WindUI then
     pcall(function() WindUI:SetNotificationLower(true) end)
 
     Window = WindUI:CreateWindow({
-        Title = "Junk Mechanics · Car ESP",
-        Author = "v11 · Read-only analytics",
+        Title = "JUNK MECHANICS",
+        Author = "CAR ESP  /  ANALYTICS  ·  v11.1",
         Icon = "car-front",
         Folder = "JMCarESP_v11",
         Size = UDim2.fromOffset(WIN_W, WIN_H),
-        MinSize = Vector2.new(320, 380),
-        MaxSize = Vector2.new(1100, 900),
+        MinSize = Vector2.new(IS_MOBILE and math.min(300, WIN_W) or 560, IS_MOBILE and math.min(340, WIN_H) or 480),
+        MaxSize = Vector2.new(math.max(1200, WIN_W), math.max(1000, WIN_H)),
         ToggleKey = S.keybindUI,
-        Theme = "JM Forest " .. tostring(ACCENTS[math.clamp(S.accentIndex or 1, 1, #ACCENTS)].name),
-        Transparent = false,
-        Resizable = true,
-        AutoScale = true,
-        SideBarWidth = IS_MOBILE and 102 or 170,
+        Theme = "JM " .. tostring(ACCENTS[math.clamp(S.accentIndex or 1, 1, #ACCENTS)].name),
+        Transparent = true,
+        Resizable = not IS_MOBILE,
+        SideBarWidth = IS_MOBILE and MOBILE_SIDE_W or 190,
         HideSearchBar = true,
         ScrollBarEnabled = true,
-        Topbar = {Height = 44, ButtonsType = "Mac"},
+        Topbar = {Height = IS_MOBILE and 50 or 54, ButtonsType = "Mac"},
         OpenButton = {
             Enabled = true,
             Draggable = true,
             OnlyMobile = false,
-            Title = "JM ESP",
+            Title = "JM HUB",
             CornerRadius = UDim.new(1, 0),
-            StrokeThickness = 1,
+            StrokeThickness = 1.5,
+            Scale = IS_MOBILE and 0.72 or 0.62,
             Color = ColorSequence.new(ACCENTS[1].a, ACCENTS[1].b),
         },
     })
@@ -1099,8 +1634,8 @@ if WindUI then
             blur.Enabled = false
         end)
 
-        local MainTab = Window:Tab({Title = "Main", Icon = "layout-dashboard"})
         DashboardTab = Window:Tab({Title = "Dashboard", Icon = "chart-no-axes-combined"})
+        local MainTab = Window:Tab({Title = "ESP", Icon = "eye"})
         TeleportTab = Window:Tab({Title = "Teleport", Icon = "map-pin"})
         DealsTab = Window:Tab({Title = "Deals", Icon = "badge-dollar-sign"})
         GarageTab = Window:Tab({Title = "Garage", Icon = "warehouse"})
@@ -1113,6 +1648,10 @@ if WindUI then
         addToggle(mainEsp, "Car ESP enabled", S.enabled, function(value) setESP(value) end,
             function() return S.enabled end)
         uiStatus = mainEsp:Paragraph({Title = "LIVE TRACKING", Desc = "Waiting for tracker..."})
+        mainEsp:Paragraph({
+            Title = "ESP DISPLAY",
+            Desc = "Tier-colored vehicle outlines  ·  wrapped deal labels  ·  distance fade",
+        })
         local mainTier = addSection(MainTab, "TIERS", true)
         for tierId = 1, 5 do
             local index = tierId
@@ -1129,9 +1668,13 @@ if WindUI then
         end, function() return S.nameFilter end)
 
         -- DASHBOARD
-        local playerSection = addSection(DashboardTab, "PLAYER", true)
+        DashboardTab:Paragraph({
+            Title = "COMMAND OVERVIEW",
+            Desc = "Live player metrics  ·  garage intelligence  ·  junkyard economics",
+        })
+        local playerSection = addSection(DashboardTab, "PLAYER  /  ASSETS", true)
         local playerBlock = playerSection:Paragraph({Title = "PLAYER OVERVIEW", Desc = "Loading profile snapshot..."})
-        local sessionSection = addSection(DashboardTab, "SESSION", true)
+        local sessionSection = addSection(DashboardTab, "SESSION  /  PERFORMANCE", true)
         local sessionBlock = sessionSection:Paragraph({Title = "SESSION OVERVIEW", Desc = "Initializing hub session..."})
         sessionSection:Paragraph({Title = "SESSION NOTICE", Desc = "Sessions reset on re-execute."})
         local inventorySection = addSection(DashboardTab, "INVENTORY SUMMARY", false)
@@ -1765,6 +2308,8 @@ task.spawn(function()
             ensureHighlight(e)
             local wantColor = e._buyable and e.color or COLOR_INACTIVE
             if e.hl.OutlineColor ~= wantColor then e.hl.OutlineColor = wantColor end
+            if e.hl.FillColor ~= wantColor then e.hl.FillColor = wantColor end
+            e.hl.FillTransparency = 0.94 + ((1 - alpha) * 0.04)
             e.hl.OutlineTransparency = 1 - alpha
 
             if i <= S.maxVisibleLabels then
@@ -1779,9 +2324,14 @@ task.spawn(function()
                     e.lbl.Text = text
                     e.lastText = text
                 end
-                if e.lbl.TextSize ~= S.textSize then e.lbl.TextSize = S.textSize end
+                local labelSize = math.clamp(math.floor(S.textSize), 10, 18)
+                if e.lbl.TextSize ~= labelSize then e.lbl.TextSize = labelSize end
                 local tc = e._buyable and e.color or COLOR_DIMTEXT
                 if e.lbl.TextColor3 ~= tc then e.lbl.TextColor3 = tc end
+                local fade = math.clamp(1 - alpha, 0, 0.85)
+                e.lbl.BackgroundTransparency = 0.20 + (fade * 0.48)
+                e.lbl.TextTransparency = fade * 0.45
+                e.lbl.TextStrokeTransparency = 0.48 + (fade * 0.40)
             else
                 if e.bb and e.bb.Enabled then e.bb.Enabled = false end
             end
