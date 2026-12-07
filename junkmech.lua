@@ -1,8 +1,7 @@
--- car_esp_v2.luau
+-- car_esp_v3.luau
 -- game: [UPD] Junk Mechanics | PlaceId 70435795041539
--- client context — car ESP with control panel
+-- client context — fully mobile-compatible (SelectionBox + BillboardGui)
 -- toggle panel: RIGHT SHIFT   |   toggle ESP: DELETE
--- Drawing-backed boxes, SelectionBox+BillboardGui fallback if Drawing missing
 
 local Players     = game:GetService("Players")
 local RS          = game:GetService("ReplicatedStorage")
@@ -14,9 +13,7 @@ local LP          = Players.LocalPlayer
 local PG          = LP:WaitForChild("PlayerGui")
 local Camera      = WS.CurrentCamera
 
--- ═══════════════════════════════════════════════════════════════════════
 -- catalog
--- ═══════════════════════════════════════════════════════════════════════
 local VehicleData = require(RS.Shared.Data.Vehicles.Data)
 local TierMeta    = require(RS.Shared.Data.Junk.Tiers)
 
@@ -41,9 +38,6 @@ for slug, info in pairs(SlugIndex) do
     NameToSlug[norm(info.name)]  = slug
 end
 
--- ═══════════════════════════════════════════════════════════════════════
--- tier colors — match Junk.Tiers chat colors, boosted for screen
--- ═══════════════════════════════════════════════════════════════════════
 local TIER_COLOR = {
     [1] = Color3.fromRGB(220, 220, 220),
     [2] = Color3.fromRGB(140, 255, 140),
@@ -52,9 +46,6 @@ local TIER_COLOR = {
     [5] = Color3.fromRGB(255, 196,  80),
 }
 
--- ═══════════════════════════════════════════════════════════════════════
--- settings
--- ═══════════════════════════════════════════════════════════════════════
 local S = {
     enabled     = true,
     tierFlags   = { true, true, true, true, true },
@@ -64,41 +55,49 @@ local S = {
     showPrice   = true,
     showDist    = true,
     showEngine  = false,
-    style       = "corners",     -- "corners" | "box"
-    filled      = false,
     textSize    = 14,
     fade        = true,
-    onlyNearest = 0,             -- 0 = off, N>0 = nearest N only
 }
 
--- ═══════════════════════════════════════════════════════════════════════
--- identify
--- ═══════════════════════════════════════════════════════════════════════
+-- Identify: tries Attributes, StringValues, exact Name, and partial Name
 local function identifyFromModel(model)
-    for _, key in { "CarId", "Slug", "Type", "Id", "VehicleId", "Model" } do
+    local attrs = {"CarId", "Slug", "Type", "Id", "VehicleId", "Model", "Car", "Name"}
+    for _, key in ipairs(attrs) do
         local v = model:GetAttribute(key)
         if type(v) == "string" then
             local s = SlugIndex[v] and v or NameToSlug[norm(v)]
             if s then return s end
         end
     end
-    for _, name in { "CarId", "Slug", "Type", "Id", "VehicleId" } do
-        local c = model:FindFirstChild(name)
+    for _, key in ipairs(attrs) do
+        local c = model:FindFirstChild(key, true)
         if c and c:IsA("StringValue") then
             local s = SlugIndex[c.Value] and c.Value or NameToSlug[norm(c.Value)]
             if s then return s end
         end
     end
-    return NameToSlug[norm(model.Name)]
+    local n = norm(model.Name)
+    if NameToSlug[n] then return NameToSlug[n] end
+
+    for slug, info in pairs(SlugIndex) do
+        if n:find(norm(slug)) or n:find(norm(info.name)) then
+            return slug
+        end
+    end
+    return nil
 end
 
+-- Walk up to find a Model containing a Seat/VehicleSeat
 local function resolveAndIdentify(inst)
     if not (inst:IsA("Model") or inst:IsA("BasePart")) then return nil end
     local candidate = inst
     for _ = 1, 6 do
-        if candidate:IsA("Model") and candidate:FindFirstChildWhichIsA("VehicleSeat", true) then
-            local slug = identifyFromModel(candidate)
-            if slug then return candidate, slug end
+        if candidate:IsA("Model") then
+            local hasSeat = candidate:FindFirstChildWhichIsA("VehicleSeat", true) or candidate:FindFirstChildWhichIsA("Seat", true)
+            if hasSeat then
+                local slug = identifyFromModel(candidate)
+                if slug then return candidate, slug end
+            end
         end
         local p = candidate.Parent
         if not p or p == WS then return nil end
@@ -113,119 +112,58 @@ local function isOwnModel(model)
     return model == char or model:IsDescendantOf(char)
 end
 
--- ═══════════════════════════════════════════════════════════════════════
--- backends
--- ═══════════════════════════════════════════════════════════════════════
-local DrawingLib = rawget(getfenv(0), "Drawing") or (getgenv and getgenv().Drawing)
-local USE_DRAWING = DrawingLib ~= nil
-
--- ── Drawing backend ────────────────────────────────────────────────────
-local D = USE_DRAWING and {
-    newSquare = function()
-        local sq = DrawingLib.new("Square")
-        sq.Thickness = 1; sq.Filled = false; sq.Visible = false
-        return sq
-    end,
-    newText = function()
-        local t = DrawingLib.new("Text")
-        t.Center = true; t.Outline = true; t.Font = 2
-        t.OutlineColor = Color3.new(0, 0, 0); t.Visible = false
-        return t
-    end,
-    newLine = function()
-        local l = DrawingLib.new("Line")
-        l.Thickness = 1; l.Visible = false
-        return l
-    end,
-} or nil
-
--- ── Fallback backend (SelectionBox + BillboardGui) ─────────────────────
-local F = not USE_DRAWING and {
-    newEntry = function(model, color, textSize)
-        local part = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
-        if not part then return nil end
-
-        local sel = Instance.new("SelectionBox")
-        sel.Adornee        = model
-        sel.LineThickness  = 2
-        sel.LineColor3     = color
-        sel.SurfaceColor3  = color
-        sel.SurfaceTransparency = 1
-        sel.Transparency   = 1
-        sel.Parent         = PG
-
-        local bb = Instance.new("BillboardGui")
-        bb.Adornee       = part
-        bb.Size          = UDim2.fromOffset(260, 24)
-        bb.StudsOffset   = Vector3.new(0, 3, 0)
-        bb.AlwaysOnTop   = true
-        bb.MaxDistance   = S.maxDist
-        bb.LightInfluence= 0
-
-        local lbl = Instance.new("TextLabel")
-        lbl.Size              = UDim2.fromScale(1, 1)
-        lbl.BackgroundTransparency = 1
-        lbl.TextColor3        = color
-        lbl.TextStrokeTransparency = 0
-        lbl.TextStrokeColor3  = Color3.new(0, 0, 0)
-        lbl.TextScaled        = false
-        lbl.Font              = Enum.Font.Code
-        lbl.TextSize          = textSize
-        lbl.Text              = ""
-        lbl.Parent            = bb
-        bb.Parent = PG
-
-        return { sel = sel, bb = bb, lbl = lbl }
-    end,
-}
-
--- ═══════════════════════════════════════════════════════════════════════
--- tracker
--- ═══════════════════════════════════════════════════════════════════════
-local tracked = {}   -- [model] = entry
-local roots   = {}
+local tracked = {}
 
 local function makeEntry(model, slug)
     local info  = SlugIndex[slug]
     local color = TIER_COLOR[info.tier] or Color3.new(1, 1, 1)
+    local primaryPart = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+    if not primaryPart then return nil end
 
-    if USE_DRAWING then
-        local box  = D.newSquare()
-        local fill = S.filled and D.newSquare() or nil
-        if fill then fill.Filled = true; fill.Transparency = 0.8; fill.Color = color end
+    local entry = { slug = slug, tier = info.tier, color = color, primaryPart = primaryPart }
 
-        local txt = D.newText()
-        txt.Size  = S.textSize
-        txt.Color = color
+    -- Fallback that works on 100% of mobile executors
+    local sel = Instance.new("SelectionBox")
+    sel.Adornee = model
+    sel.LineThickness = 2
+    sel.Color3 = color
+    sel.SurfaceColor3 = color
+    sel.SurfaceTransparency = 1
+    sel.Transparency = 0
+    sel.Parent = PG
+    entry.sel = sel
 
-        local corners = { D.newLine(), D.newLine(), D.newLine(), D.newLine(),
-                          D.newLine(), D.newLine(), D.newLine(), D.newLine() }
+    local bb = Instance.new("BillboardGui")
+    bb.Adornee = primaryPart
+    bb.Size = UDim2.fromOffset(260, 24)
+    bb.StudsOffset = Vector3.new(0, 3, 0)
+    bb.AlwaysOnTop = true
+    bb.MaxDistance = S.maxDist
+    bb.LightInfluence = 0
 
-        return {
-            slug = slug, tier = info.tier, color = color,
-            box = box, fill = fill, txt = txt, corners = corners,
-        }
-    else
-        local fb = F.newEntry(model, color, S.textSize)
-        if not fb then return nil end
-        return { slug = slug, tier = info.tier, color = color, fb = fb }
-    end
-end
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.fromScale(1, 1)
+    lbl.BackgroundTransparency = 1
+    lbl.TextColor3 = color
+    lbl.TextStrokeTransparency = 0
+    lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    lbl.TextScaled = false
+    lbl.Font = Enum.Font.Code
+    lbl.TextSize = S.textSize
+    lbl.Text = ""
+    lbl.Parent = bb
+    bb.Parent = PG
+    entry.bb = bb
+    entry.lbl = lbl
 
-local function destroyEntry(e)
-    if USE_DRAWING then
-        e.box:Remove(); e.txt:Remove()
-        if e.fill then e.fill:Remove() end
-        for _, l in ipairs(e.corners) do l:Remove() end
-    elseif e.fb then
-        e.fb.sel:Destroy(); e.fb.bb:Destroy()
-    end
+    return entry
 end
 
 local function unregister(model)
     local e = tracked[model]
     if not e then return end
-    destroyEntry(e)
+    e.sel:Destroy()
+    e.bb:Destroy()
     tracked[model] = nil
 end
 
@@ -240,14 +178,14 @@ end
 
 local function fullRescan()
     for _, inst in ipairs(WS:GetDescendants()) do
-        if inst:IsA("VehicleSeat") or inst:IsA("Model") then
+        if inst:IsA("VehicleSeat") or inst:IsA("Model") or inst:IsA("Seat") then
             tryRegister(inst)
         end
     end
 end
 
 WS.DescendantAdded:Connect(function(inst)
-    if inst:IsA("VehicleSeat") or inst:IsA("Model") then
+    if inst:IsA("VehicleSeat") or inst:IsA("Model") or inst:IsA("Seat") then
         task.defer(tryRegister, inst)
     end
 end)
@@ -262,7 +200,6 @@ task.spawn(function()
         for model in pairs(tracked) do
             if not model.Parent then unregister(model) end
         end
-        -- light top-level rescan, catches seats spawned under non-firing paths
         for _, inst in ipairs(WS:GetChildren()) do
             if inst:IsA("Model") and not tracked[inst] then tryRegister(inst) end
         end
@@ -271,56 +208,40 @@ end)
 
 fullRescan()
 
--- ═══════════════════════════════════════════════════════════════════════
--- renderer
--- ═══════════════════════════════════════════════════════════════════════
-local function getCharacterRoot()
-    local c = LP.Character
-    if not c then return nil end
-    return c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head")
-end
-
-local function modelCenter(model)
-    local ok, cf, size = pcall(function()
-        local c, s = model:GetBoundingBox()
-        return c, s
-    end)
-    if ok and cf then return cf.Position end
-    return model:GetPivot().Position
-end
-
-local function worldCorners(model)
-    local ok, cf, size = pcall(function()
-        local c, s = model:GetBoundingBox()
-        return c, s
-    end)
-    if not ok or not cf then return nil end
-    local x, y, z = size.X / 2, size.Y / 2, size.Z / 2
-    return {
-        cf * Vector3.new(-x, -y, -z), cf * Vector3.new( x, -y, -z),
-        cf * Vector3.new(-x,  y, -z), cf * Vector3.new( x,  y, -z),
-        cf * Vector3.new(-x, -y,  z), cf * Vector3.new( x, -y,  z),
-        cf * Vector3.new(-x,  y,  z), cf * Vector3.new( x,  y,  z),
-    }
-end
-
-local function screenBounds(model)
-    local corners = worldCorners(model)
-    if not corners then return nil end
-    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
-    local any = false
-    for _, w in ipairs(corners) do
-        local sp, on = Camera:WorldToViewportPoint(w)
-        if on and sp.Z > 0 then
-            any = true
-            if sp.X < minX then minX = sp.X end
-            if sp.Y < minY then minY = sp.Y end
-            if sp.X > maxX then maxX = sp.X end
-            if sp.Y > maxY then maxY = sp.Y end
+-- Diagnostic Tool
+local function debugWorkspace()
+    print("=== [ESP DEBUG] Scanning Workspace ===")
+    local count = 0
+    for _, inst in ipairs(WS:GetDescendants()) do
+        if inst:IsA("Model") then
+            local hasSeat = inst:FindFirstChildWhichIsA("VehicleSeat", true) or inst:FindFirstChildWhichIsA("Seat", true)
+            if hasSeat then
+                count = count + 1
+                print(string.format("Model: %s", inst:GetFullName()))
+                local attrs = inst:GetAttributes()
+                local hasAttrs = false
+                for k, v in pairs(attrs) do
+                    if not hasAttrs then print("  Attributes:") hasAttrs = true end
+                    print("   ", k, v)
+                end
+                local slug = identifyFromModel(inst)
+                if slug then
+                    print("  -> Matched to slug:", slug)
+                else
+                    print("  -> FAILED TO MATCH (check Name/Attributes)")
+                end
+            end
         end
     end
-    if not any then return nil end
-    return minX, minY, maxX, maxY
+    print("Total vehicle models found:", count)
+    print("=====================================")
+end
+
+-- Renderer
+local function modelCenter(model)
+    local ok, cf = pcall(function() return model:GetBoundingBox() end)
+    if ok and cf then return cf.Position end
+    return model:GetPivot().Position
 end
 
 local function fmtDist(d)
@@ -328,150 +249,50 @@ local function fmtDist(d)
     return ("%dm"):format(math.floor(d))
 end
 
-local function buildLabelText(info, tier)
-    local parts = {}
-    if S.showName  then table.insert(parts, info.name) end
-    if S.showTier  then table.insert(parts, "[T" .. tier .. "]") end
-    if S.showPrice then table.insert(parts, "$" .. tostring(info.price)) end
-    if S.showEngine and info.engine ~= "?" then table.insert(parts, info.engine) end
-    return table.concat(parts, " ")
-end
-
-local function applyStyleToggle()
-    if not USE_DRAWING then return end
-    for _, e in pairs(tracked) do
-        local useCorners = S.style == "corners"
-        e.box.Visible = false
-        if e.fill then e.fill.Visible = false end
-        for _, l in ipairs(e.corners) do l.Visible = false end
-    end
-end
-
-local renderConn = RunService.RenderStepped:Connect(function()
+RunService.RenderStepped:Connect(function()
     local char = LP.Character
-    local myPos = char and char:FindFirstChild("HumanoidRootPart")
-                  and char.HumanoidRootPart.Position or nil
-
-    -- nearest-N filter prep
-    local visibleModels = {}
-    if S.enabled then
-        for model, e in pairs(tracked) do
-            if model.Parent and S.tierFlags[e.tier] then
-                local dist = myPos and (modelCenter(model) - myPos).Magnitude or 0
-                if dist <= S.maxDist then
-                    table.insert(visibleModels, { model = model, e = e, dist = dist })
-                end
-            end
-        end
-        if S.onlyNearest > 0 then
-            table.sort(visibleModels, function(a, b) return a.dist < b.dist end)
-            for i = S.onlyNearest + 1, #visibleModels do
-                visibleModels[i] = nil
-            end
-        end
-    end
-
-    local shown = {}
-    for _, item in ipairs(visibleModels) do shown[item.model] = item end
+    local myPos = char and char:FindFirstChild("HumanoidRootPart") and char.HumanoidRootPart.Position or nil
 
     for model, e in pairs(tracked) do
         local info = SlugIndex[e.slug]
-        local item = shown[model]
-        local visible = item ~= nil and model.Parent ~= nil
+        local visible = false
+        local dist = 0
+        
+        if S.enabled and model.Parent and S.tierFlags[e.tier] then
+            dist = myPos and (modelCenter(model) - myPos).Magnitude or 0
+            if dist <= S.maxDist then
+                visible = true
+            end
+        end
 
         if not visible then
-            if USE_DRAWING then
-                e.box.Visible = false; e.txt.Visible = false
-                if e.fill then e.fill.Visible = false end
-                for _, l in ipairs(e.corners) do l.Visible = false end
-            else
-                e.fb.sel.Transparency = 1; e.fb.bb.Enabled = false
-            end
+            e.sel.Transparency = 1
+            e.bb.Enabled = false
             continue
         end
 
         local alpha = 1
         if S.fade and S.maxDist > 0 then
-            alpha = math.clamp(1 - (item.dist / S.maxDist), 0.15, 1)
+            alpha = math.clamp(1 - (dist / S.maxDist), 0.15, 1)
         end
 
-        local text  = buildLabelText(info, e.tier)
-        if S.showDist then text = text .. " | " .. fmtDist(item.dist) end
+        local parts = {}
+        if S.showName then table.insert(parts, info.name) end
+        if S.showTier then table.insert(parts, "[T" .. e.tier .. "]") end
+        if S.showPrice then table.insert(parts, "$" .. tostring(info.price)) end
+        if S.showEngine and info.engine ~= "?" then table.insert(parts, info.engine) end
+        local text = table.concat(parts, " ")
+        if S.showDist then text = text .. " | " .. fmtDist(dist) end
 
-        if USE_DRAWING then
-            local x1, y1, x2, y2 = screenBounds(model)
-            if not x1 then
-                e.box.Visible = false; e.txt.Visible = false
-                if e.fill then e.fill.Visible = false end
-                for _, l in ipairs(e.corners) do l.Visible = false end
-            else
-                local col = e.color
-                local transp = 1 - alpha
-
-                if S.style == "box" then
-                    e.box.Visible = true
-                    e.box.From = Vector2.new(x1, y1)
-                    e.box.To   = Vector2.new(x2, y2)
-                    e.box.Color = col
-                    e.box.Transparency = transp
-                    for _, l in ipairs(e.corners) do l.Visible = false end
-                    if e.fill then
-                        e.fill.Visible = S.filled
-                        if S.filled then
-                            e.fill.From = Vector2.new(x1, y1)
-                            e.fill.To   = Vector2.new(x2, y2)
-                            e.fill.Color = col
-                            e.fill.Transparency = math.max(0.75, transp)
-                        end
-                    end
-                else -- corners
-                    e.box.Visible = false
-                    if e.fill then e.fill.Visible = false end
-                    local w  = x2 - x1
-                    local h  = y2 - y1
-                    local cl = math.min(w, h) * 0.25
-                    local seg = {
-                        -- tl
-                        { x1, y1, x1 + cl, y1 }, { x1, y1, x1, y1 + cl },
-                        -- tr
-                        { x2 - cl, y1, x2, y1 }, { x2, y1, x2, y1 + cl },
-                        -- bl
-                        { x1, y2, x1 + cl, y2 }, { x1, y2 - cl, x1, y2 },
-                        -- br
-                        { x2 - cl, y2, x2, y2 }, { x2, y2 - cl, x2, y2 },
-                    }
-                    for i, s in ipairs(seg) do
-                        local l = e.corners[i]
-                        l.Visible = true
-                        l.From = Vector2.new(s[1], s[2])
-                        l.To   = Vector2.new(s[3], s[4])
-                        l.Color = col
-                        l.Thickness = 1.5
-                        l.Transparency = transp
-                    end
-                end
-
-                e.txt.Visible = true
-                e.txt.Text = text
-                e.txt.Position = Vector2.new((x1 + x2) / 2, y1 - S.textSize - 2)
-                e.txt.Size = S.textSize
-                e.txt.Color = col
-                e.txt.Transparency = transp
-            end
-        else
-            e.fb.sel.Transparency = 1 - alpha
-            e.fb.bb.Enabled = true
-            e.fb.lbl.Text = text
-            e.fb.lbl.TextSize = S.textSize
-            e.fb.lbl.TextColor3 = e.color
-            e.fb.bb.MaxDistance = S.maxDist
-        end
+        e.sel.Transparency = 1 - alpha
+        e.bb.Enabled = true
+        e.lbl.Text = text
+        e.lbl.TextSize = S.textSize
+        e.lbl.TextColor3 = e.color
     end
 end)
 
--- ═══════════════════════════════════════════════════════════════════════
 -- GUI
--- ═══════════════════════════════════════════════════════════════════════
 local gui = Instance.new("ScreenGui")
 gui.Name = "JMCarESP"
 gui.ResetOnSpawn = false
@@ -494,15 +315,6 @@ local function stroke(inst, col, th)
     s.Parent = inst
 end
 
-local function pad(inst, n)
-    local p = Instance.new("UIPadding")
-    p.PaddingTop = UDim.new(0, n)
-    p.PaddingBottom = UDim.new(0, n)
-    p.PaddingLeft = UDim.new(0, n)
-    p.PaddingRight = UDim.new(0, n)
-    p.Parent = inst
-end
-
 local BG_DARK    = Color3.fromRGB(18, 18, 22)
 local BG_MID     = Color3.fromRGB(28, 28, 34)
 local BG_LIGHT   = Color3.fromRGB(38, 38, 46)
@@ -512,7 +324,7 @@ local ACCENT     = Color3.fromRGB(120, 200, 255)
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(280, 480)
+panel.Size = UDim2.fromOffset(280, 520)
 panel.Position = UDim2.fromOffset(20, 60)
 panel.BackgroundColor3 = BG_DARK
 panel.BackgroundTransparency = 0.05
@@ -532,7 +344,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -70, 1, 0)
 title.Position = UDim2.fromOffset(10, 0)
 title.BackgroundTransparency = 1
-title.Text = "Junk Mech · Car ESP"
+title.Text = "Junk Mech · Car ESP (0)"
 title.TextColor3 = TXT_MAIN
 title.TextSize = 13
 title.Font = Enum.Font.Code
@@ -599,7 +411,6 @@ padB.PaddingRight = UDim.new(0, 10)
 padB.PaddingBottom = UDim.new(0, 8)
 padB.Parent = body
 
--- ── widget helpers ──────────────────────────────────────────────────────
 local function sectionLabel(text, order)
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, 0, 0, 18)
@@ -785,7 +596,6 @@ local function sliderRow(label, order, min, max, getter, setter, isFloat)
     return row
 end
 
--- ── build panel ─────────────────────────────────────────────────────────
 sectionLabel("TIERS", 1)
 tierRow(2)
 
@@ -797,12 +607,6 @@ toggleRow("Distance",14, function() return S.showDist   end, function(v) S.showD
 toggleRow("Engine",  15, function() return S.showEngine end, function(v) S.showEngine = v end)
 
 sectionLabel("STYLE", 20)
-toggleRow("Corners (vs box)", 21,
-    function() return S.style == "corners" end,
-    function(v) S.style = v and "corners" or "box" end)
-toggleRow("Filled box", 22,
-    function() return S.filled end,
-    function(v) S.filled = v end)
 toggleRow("Distance fade", 23,
     function() return S.fade end,
     function(v) S.fade = v end)
@@ -810,49 +614,37 @@ toggleRow("Distance fade", 23,
 sectionLabel("RANGE", 30)
 sliderRow("Max distance", 31, 50, 5000, function() return S.maxDist end, function(v) S.maxDist = v end, false)
 sliderRow("Text size",    32, 8, 28,   function() return S.textSize end, function(v) S.textSize = v end, false)
-sliderRow("Only nearest N", 33, 0, 20, function() return S.onlyNearest end, function(v) S.onlyNearest = v end, false)
 
-sectionLabel("NEAREST CARS", 40)
-local nearestFrame = Instance.new("Frame")
-nearestFrame.Size = UDim2.new(1, 0, 0, 130)
-nearestFrame.BackgroundColor3 = BG_MID
-nearestFrame.BorderSizePixel = 0
-nearestFrame.LayoutOrder = 41
-nearestFrame.Parent = body
-corner(nearestFrame, 4)
-pad(nearestFrame, 6)
+sectionLabel("DEBUG", 40)
+local debugBtn = Instance.new("TextButton")
+debugBtn.Size = UDim2.new(1, 0, 0, 26)
+debugBtn.BackgroundColor3 = Color3.fromRGB(160, 60, 60)
+debugBtn.Text = "Print Workspace Models to Console"
+debugBtn.TextColor3 = Color3.new(1, 1, 1)
+debugBtn.TextSize = 11
+debugBtn.Font = Enum.Font.Code
+debugBtn.BorderSizePixel = 0
+debugBtn.AutoButtonColor = false
+debugBtn.LayoutOrder = 41
+debugBtn.Parent = body
+corner(debugBtn, 4)
 
-local nearestList = Instance.new("Frame")
-nearestList.Size = UDim2.fromScale(1, 1)
-nearestList.BackgroundTransparency = 1
-nearestList.Parent = nearestFrame
-
-local nlLayout = Instance.new("UIListLayout")
-nlLayout.Padding = UDim.new(0, 2)
-nlLayout.Parent = nearestList
+debugBtn.MouseButton1Click:Connect(debugWorkspace)
 
 local function setPanelState(open)
-    local target = open and UDim2.fromOffset(280, 480) or UDim2.fromOffset(280, 34)
+    local target = open and UDim2.fromOffset(280, 520) or UDim2.fromOffset(280, 34)
     panel:TweenSize(target, Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.2, true)
     body.Visible = open
 end
 
-minimizeBtn.MouseButton1Click:Connect(function()
-    setPanelState(not body.Visible)
-end)
-
-closeBtn.MouseButton1Click:Connect(function()
-    gui.Enabled = false
-end)
-
+minimizeBtn.MouseButton1Click:Connect(function() setPanelState(not body.Visible) end)
+closeBtn.MouseButton1Click:Connect(function() gui.Enabled = false end)
 toggleESP.MouseButton1Click:Connect(function()
     S.enabled = not S.enabled
     toggleESP.Text = S.enabled and "ON" or "OFF"
-    toggleESP.BackgroundColor3 = S.enabled and Color3.fromRGB(50, 130, 80)
-                                 or Color3.fromRGB(120, 50, 50)
+    toggleESP.BackgroundColor3 = S.enabled and Color3.fromRGB(50, 130, 80) or Color3.fromRGB(120, 50, 50)
 end)
 
--- drag panel by header
 do
     local dragging, dragStart, startPos
     header.InputBegan:Connect(function(i)
@@ -863,9 +655,7 @@ do
     UIS.InputChanged:Connect(function(i)
         if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
             local d = i.Position - dragStart
-            panel.Position = UDim2.fromOffset(
-                math.max(0, startPos.X.Offset + d.X),
-                math.max(0, startPos.Y.Offset + d.Y))
+            panel.Position = UDim2.fromOffset(math.max(0, startPos.X.Offset + d.X), math.max(0, startPos.Y.Offset + d.Y))
         end
     end)
     UIS.InputEnded:Connect(function(i)
@@ -875,56 +665,16 @@ do
     end)
 end
 
--- nearest list refresher
+-- update counter
 task.spawn(function()
-    local items = {}
-    for i = 1, 5 do
-        local f = Instance.new("TextLabel")
-        f.Size = UDim2.new(1, 0, 0, 18)
-        f.BackgroundTransparency = 1
-        f.TextColor3 = TXT_MAIN
-        f.TextSize = 11
-        f.Font = Enum.Font.Code
-        f.TextXAlignment = Enum.TextXAlignment.Left
-        f.Text = ""
-        f.Parent = nearestList
-        items[i] = f
-    end
-
     while true do
-        task.wait(0.3)
-        local char = LP.Character
-        local myPos = char and char:FindFirstChild("HumanoidRootPart")
-                      and char.HumanoidRootPart.Position
-
-        if not myPos then
-            for _, f in items do f.Text = "" end
-        else
-            local arr = {}
-            for model, e in pairs(tracked) do
-                if model.Parent and S.tierFlags[e.tier] then
-                    local d = (modelCenter(model) - myPos).Magnitude
-                    if d <= S.maxDist then
-                        table.insert(arr, { name = SlugIndex[e.slug].name, tier = e.tier, d = d })
-                    end
-                end
-            end
-            table.sort(arr, function(a, b) return a.d < b.d end)
-            for i = 1, 5 do
-                local f = items[i]
-                local a = arr[i]
-                if a then
-                    f.Text = ("T%d  %s  %s"):format(a.tier, a.name, fmtDist(a.d))
-                    f.TextColor3 = TIER_COLOR[a.tier] or TXT_MAIN
-                else
-                    f.Text = ""
-                end
-            end
-        end
+        task.wait(0.5)
+        local count = 0
+        for _ in pairs(tracked) do count = count + 1 end
+        title.Text = string.format("Junk Mech · Car ESP (%d)", count)
     end
 end)
 
--- panel toggle keybind
 UIS.InputBegan:Connect(function(inp, gp)
     if gp then return end
     if inp.KeyCode == Enum.KeyCode.RightShift then
@@ -932,20 +682,13 @@ UIS.InputBegan:Connect(function(inp, gp)
     elseif inp.KeyCode == Enum.KeyCode.Delete then
         S.enabled = not S.enabled
         toggleESP.Text = S.enabled and "ON" or "OFF"
-        toggleESP.BackgroundColor3 = S.enabled and Color3.fromRGB(50, 130, 80)
-                                     or Color3.fromRGB(120, 50, 50)
+        toggleESP.BackgroundColor3 = S.enabled and Color3.fromRGB(50, 130, 80) or Color3.fromRGB(120, 50, 50)
     end
 end)
 
--- ═══════════════════════════════════════════════════════════════════════
--- public
--- ═══════════════════════════════════════════════════════════════════════
 return {
-    settings  = S,
-    tracked   = tracked,
-    gui       = gui,
-    backend   = USE_DRAWING and "drawing" or "fallback",
-    rescan    = fullRescan,
-    setTier   = function(t, on) S.tierFlags[t] = on end,
-    setMaxDist= function(d) S.maxDist = d end,
+    settings = S,
+    tracked = tracked,
+    rescan = fullRescan,
+    debug = debugWorkspace
 }
