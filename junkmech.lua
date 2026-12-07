@@ -1,16 +1,25 @@
 --════════════════════════════════════════════════════════════════════════
--- car_esp_v9.luau
+-- car_esp_v10.luau
 -- game: [UPD] Junk Mechanics | PlaceId 70435795041539
 --
--- v9 CHANGELOG
---   UI      : Hub-style window with 4 tabs (Main / Filters / Display / Settings),
---             gradient header, animated tab indicator, hover effects,
---             animated open/close + fade, minimize, draggable header.
---   CONTROLS: Master toggle, tier chips, toggles, sliders (with decimals),
---             dropdown (label position), text input (name search),
---             rebindable keybinds (UI + ESP toggles).
---   SETTINGS: Accent theme picker (5 palettes), config Save / Load / Reset
---             (persists to file when the executor provides a file API).
+-- v10 CHANGELOG (on top of v9)
+--   TELEPORT : New sidebar tab. Every car tracked in the world gets a live 3D
+--              thumbnail card (ViewportFrame of the actual model) with name,
+--              price, tier and live distance. Click a card to teleport to the
+--              nearest instance of that car. Cards appear/disappear as cars
+--              spawn/despawn; models that cannot be cloned fall back to a
+--              tier-colored plate so the grid always works.
+--   UI       : LITTLEBEE-style layout - left sidebar navigation + content
+--              pane on the right, dark-green fintech palette by default
+--              (new "Forest" accent, 6 palettes now). All v9 tabs kept.
+--   MOBILE   : Auto-detects phones/tablets (small viewport and/or touch).
+--              Window becomes compact and screen-centered, sidebar narrows,
+--              teleport grid stays 2-column with the same look. Dragging is
+--              clamped to the screen on both axes (mouse + touch).
+--   CATALOG  : Verified against the full 74-vehicle list (names, tiers,
+--              prices all match).
+--
+-- v9 NOTES
 --   PERF    : - Highlight + Billboard are created LAZILY (only for cars that
 --               actually become visible). Unknown/off-screen cars cost ~0.
 --             - Bounding-box scan removed from the render loop; the root part
@@ -173,7 +182,7 @@ local S = {
     keybindESP        = Enum.KeyCode.Delete,
 }
 
-local CONFIG_DIR  = "JMCarESP_v9"
+local CONFIG_DIR  = "JMCarESP_v10"
 local CONFIG_FILE = CONFIG_DIR .. "/config.json"
 local HAS_FS = (writefile ~= nil) and (readfile ~= nil) and (isfolder ~= nil) and (makefolder ~= nil)
 
@@ -475,12 +484,12 @@ end
 -- UI STATE SHARED WITH THE RENDER LOOP
 --════════════════════════════════════════════════════════════════════════
 local uiStatus = nil      -- "Tracked: N" label in the Main tab
-local uiTitle  = nil      -- window title
 
 --════════════════════════════════════════════════════════════════════════
--- UI LIBRARY  (modern soft: gradient header, rounded cards, animated)
+-- UI LIBRARY  (LITTLEBEE-style: left sidebar nav + content pane, dark green)
 --════════════════════════════════════════════════════════════════════════
 local ACCENTS = {
+    {name = "Forest",  a = Color3.fromRGB(22, 199, 132), b = Color3.fromRGB(13, 148, 106)},
     {name = "Nebula",  a = Color3.fromRGB(168, 85, 247), b = Color3.fromRGB(236, 72, 153)},
     {name = "Ocean",   a = Color3.fromRGB(59, 130, 246), b = Color3.fromRGB(34, 211, 238)},
     {name = "Emerald", a = Color3.fromRGB(16, 185, 129), b = Color3.fromRGB(132, 204, 22)},
@@ -489,15 +498,15 @@ local ACCENTS = {
 }
 
 local THEME = {
-    accent  = Color3.fromRGB(168, 85, 247),
-    accent2 = Color3.fromRGB(236, 72, 153),
-    bg      = Color3.fromRGB(17, 17, 23),
-    card    = Color3.fromRGB(30, 30, 40),
-    cardHi  = Color3.fromRGB(42, 42, 56),
-    text    = Color3.fromRGB(240, 240, 246),
-    dim     = Color3.fromRGB(140, 140, 158),
+    accent  = Color3.fromRGB(22, 199, 132),
+    accent2 = Color3.fromRGB(13, 148, 106),
+    bg      = Color3.fromRGB(10, 21, 17),
+    card    = Color3.fromRGB(18, 33, 27),
+    cardHi  = Color3.fromRGB(26, 46, 38),
+    text    = Color3.fromRGB(235, 245, 240),
+    dim     = Color3.fromRGB(132, 155, 146),
     stroke  = Color3.fromRGB(255, 255, 255),
-    off     = Color3.fromRGB(88, 88, 104),
+    off     = Color3.fromRGB(66, 92, 80),
 }
 
 local DEFAULTS = {
@@ -510,13 +519,27 @@ local DEFAULTS = {
     keybindUI = Enum.KeyCode.RightShift, keybindESP = Enum.KeyCode.Delete,
 }
 
+-- device scaling (phones / tablets get a compact, centered window) ----------
+local camera = WS.CurrentCamera
+local viewX  = (camera and camera.ViewportSize.X) or 1280
+local IS_MOBILE = (viewX < 700) or (UIS.TouchEnabled and viewX < 1024)
+
+local SIDE_W    = IS_MOBILE and 62  or 110
+local WIN_W     = IS_MOBILE and 320 or 470
+local WIN_H     = IS_MOBILE and 380 or 420
+local HDR_H     = 40
+local CELL_H    = IS_MOBILE and 96  or 108
+
+local OPEN_SIZE = UDim2.fromOffset(WIN_W, WIN_H)
+local MIN_SIZE  = UDim2.fromOffset(WIN_W, 46)
+
 local blur = Instance.new("BlurEffect")
 blur.Size = 18
 blur.Enabled = false
 blur.Parent = Lighting
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "JMCarESP_v9"
+gui.Name = "JMCarESP_v10"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 100
@@ -591,12 +614,13 @@ local function toast(msg)
 end
 
 -- window chrome ---------------------------------------------------------------
-local OPEN_SIZE = UDim2.fromOffset(300, 540)
-local MIN_SIZE  = UDim2.fromOffset(300, 46)
-
 local win = Instance.new("CanvasGroup")
 win.Size = OPEN_SIZE
-win.Position = UDim2.fromOffset(20, 60)
+if IS_MOBILE then
+    win.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
+else
+    win.Position = UDim2.fromOffset(20, 60)
+end
 win.BackgroundColor3 = THEME.bg
 win.BackgroundTransparency = 0.06
 win.BorderSizePixel = 0
@@ -606,29 +630,103 @@ win.Parent = gui
 corner(win, 14)
 stroke(win, THEME.stroke, 1.5, 0.85)
 
-local header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 46)
-header.BackgroundColor3 = Color3.new(1, 1, 1)
-header.BackgroundTransparency = 0.82
-header.BorderSizePixel = 0
-header.Parent = win
-corner(header, 14)
+-- forward declarations
+local currentTab = 1
+local selectTab
+local refreshTeleport
+local applyTheme
 
-local hg = Instance.new("UIGradient")
-hg.Name = "HeaderGradient"
-hg.Color = ColorSequence.new(THEME.accent, THEME.accent2)
-hg.Parent = header
+-- left sidebar -----------------------------------------------------------------
+local side = Instance.new("Frame")
+side.Size = UDim2.new(0, SIDE_W, 1, 0)
+side.BackgroundColor3 = THEME.card
+side.BackgroundTransparency = 0.4
+side.BorderSizePixel = 0
+side.Parent = win
+corner(side, 14)
 
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -120, 1, 0)
-title.Position = UDim2.fromOffset(14, 0)
-title.BackgroundTransparency = 1
-title.Text = "CAR ESP"
-title.TextColor3 = THEME.text
-title.TextSize = 15
-title.Font = Enum.Font.GothamBold
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = header
+local logo = Instance.new("TextLabel")
+logo.Size = UDim2.new(1, -16, 0, 36)
+logo.Position = UDim2.fromOffset(10, 8)
+logo.BackgroundTransparency = 1
+logo.Text = IS_MOBILE and "ESP" or "CAR ESP"
+logo.TextColor3 = THEME.accent
+logo.TextSize = IS_MOBILE and 13 or 15
+logo.Font = Enum.Font.GothamBold
+logo.TextXAlignment = Enum.TextXAlignment.Left
+logo.Parent = side
+
+local navList = Instance.new("Frame")
+navList.Size = UDim2.new(1, -12, 1, -60)
+navList.Position = UDim2.fromOffset(6, 50)
+navList.BackgroundTransparency = 1
+navList.Parent = side
+local nl = Instance.new("UIListLayout")
+nl.Padding = UDim.new(0, 6)
+nl.Parent = navList
+
+local NAV = {"Main", "Teleport", "Filters", "Display", "Settings"}
+local navButtons = {}
+
+for i, name in ipairs(NAV) do
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, IS_MOBILE and 32 or 34)
+    b.BackgroundColor3 = THEME.card
+    b.BackgroundTransparency = 0.25
+    b.Text = IS_MOBILE and name:sub(1, 4):upper() or name:upper()
+    b.TextColor3 = THEME.dim
+    b.TextSize = IS_MOBILE and 10 or 12
+    b.Font = Enum.Font.GothamBold
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = false
+    b.Parent = navList
+    corner(b, 8)
+    navButtons[i] = b
+
+    b.MouseButton1Click:Connect(function()
+        if selectTab then selectTab(i) end
+    end)
+    b.MouseEnter:Connect(function()
+        if i ~= currentTab then b.TextColor3 = shade(THEME.dim, 1.35) end
+    end)
+    b.MouseLeave:Connect(function()
+        if i ~= currentTab then b.TextColor3 = THEME.dim end
+    end)
+end
+
+local verTag = Instance.new("TextLabel")
+verTag.Size = UDim2.new(1, -16, 0, 14)
+verTag.Position = UDim2.new(0, 10, 1, -20)
+verTag.BackgroundTransparency = 1
+verTag.Text = "v10"
+verTag.TextColor3 = THEME.dim
+verTag.TextSize = 10
+verTag.Font = Enum.Font.GothamBold
+verTag.TextXAlignment = Enum.TextXAlignment.Left
+verTag.Parent = side
+
+-- content area + header strip ----------------------------------------------------
+local mainArea = Instance.new("Frame")
+mainArea.Size = UDim2.new(1, -SIDE_W, 1, 0)
+mainArea.Position = UDim2.fromOffset(SIDE_W, 0)
+mainArea.BackgroundTransparency = 1
+mainArea.Parent = win
+
+local hdr = Instance.new("Frame")
+hdr.Size = UDim2.new(1, 0, 0, HDR_H)
+hdr.BackgroundTransparency = 1
+hdr.Parent = mainArea
+
+local hdrTitle = Instance.new("TextLabel")
+hdrTitle.Size = UDim2.new(1, -130, 1, 0)
+hdrTitle.Position = UDim2.fromOffset(12, 0)
+hdrTitle.BackgroundTransparency = 1
+hdrTitle.Text = "MAIN"
+hdrTitle.TextColor3 = THEME.text
+hdrTitle.TextSize = 14
+hdrTitle.Font = Enum.Font.GothamBold
+hdrTitle.TextXAlignment = Enum.TextXAlignment.Left
+hdrTitle.Parent = hdr
 
 local espPill = Instance.new("TextButton")
 espPill.Size = UDim2.fromOffset(52, 24)
@@ -640,7 +738,7 @@ espPill.TextSize = 12
 espPill.Font = Enum.Font.GothamBold
 espPill.BorderSizePixel = 0
 espPill.AutoButtonColor = false
-espPill.Parent = header
+espPill.Parent = hdr
 corner(espPill, 12)
 
 local minBtn = Instance.new("TextButton")
@@ -653,7 +751,7 @@ minBtn.TextSize = 16
 minBtn.Font = Enum.Font.GothamBold
 minBtn.BorderSizePixel = 0
 minBtn.AutoButtonColor = false
-minBtn.Parent = header
+minBtn.Parent = hdr
 corner(minBtn, 8)
 
 local closeBtn = Instance.new("TextButton")
@@ -666,7 +764,7 @@ closeBtn.TextSize = 14
 closeBtn.Font = Enum.Font.GothamBold
 closeBtn.BorderSizePixel = 0
 closeBtn.AutoButtonColor = false
-closeBtn.Parent = header
+closeBtn.Parent = hdr
 corner(closeBtn, 8)
 
 local function refreshESP()
@@ -678,42 +776,14 @@ refreshESP()
 THEME_FNS[#THEME_FNS + 1] = refreshESP
 REFRESHERS[#REFRESHERS + 1] = refreshESP
 
--- tab bar ----------------------------------------------------------------------
-local tabBar = Instance.new("Frame")
-tabBar.Size = UDim2.new(1, 0, 0, 34)
-tabBar.Position = UDim2.fromOffset(0, 46)
-tabBar.BackgroundTransparency = 1
-tabBar.Parent = win
+-- tab content frames ---------------------------------------------------------------
+local tabFrames = {}
+local tpGrid = nil   -- teleport tab uses a card grid instead of a list
 
-local tabIndicator = Instance.new("Frame")
-tabIndicator.Size = UDim2.fromOffset(36, 3)
-tabIndicator.AnchorPoint = Vector2.new(0.5, 0)
-tabIndicator.Position = UDim2.new(0.125, 0, 1, -3)
-tabIndicator.BackgroundColor3 = THEME.accent
-tabIndicator.BorderSizePixel = 0
-tabIndicator.Parent = tabBar
-corner(tabIndicator, 2)
-
-local tabFrames, tabButtons = {}, {}
-local currentTab = 1
-local selectTab
-
-for i, name in ipairs({"Main", "Filters", "Display", "Settings"}) do
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0.25, 0, 1, -4)
-    b.BackgroundTransparency = 1
-    b.Text = name:upper()
-    b.TextColor3 = THEME.dim
-    b.TextSize = 12
-    b.Font = Enum.Font.GothamBold
-    b.BorderSizePixel = 0
-    b.AutoButtonColor = false
-    b.Parent = tabBar
-    tabButtons[i] = b
-
+for i, name in ipairs(NAV) do
     local sf = Instance.new("ScrollingFrame")
-    sf.Size = UDim2.new(1, 0, 1, -80)
-    sf.Position = UDim2.fromOffset(0, 80)
+    sf.Size = UDim2.new(1, 0, 1, -HDR_H)
+    sf.Position = UDim2.fromOffset(0, HDR_H)
     sf.BackgroundTransparency = 1
     sf.BorderSizePixel = 0
     sf.ScrollBarThickness = 3
@@ -721,42 +791,52 @@ for i, name in ipairs({"Main", "Filters", "Display", "Settings"}) do
     sf.CanvasSize = UDim2.new()
     sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
     sf.Visible = (i == 1)
-    sf.Parent = win
-    tabFrames[i] = sf
 
-    local l = Instance.new("UIListLayout")
-    l.Padding = UDim.new(0, 8)
-    l.Parent = sf
+    if name == "Teleport" then
+        tpGrid = sf
+        local grid = Instance.new("UIGridLayout")
+        grid.CellSize = UDim2.new(0.5, -6, 0, CELL_H)
+        grid.CellPadding = UDim2.new(0, 6, 0, 6)
+        grid.HorizontalAlignment = Enum.HorizontalAlignment.Center
+        grid.SortOrder = Enum.SortOrder.LayoutOrder
+        grid.Parent = sf
+    else
+        local l = Instance.new("UIListLayout")
+        l.Padding = UDim.new(0, 8)
+        l.Parent = sf
+    end
+
     local p = Instance.new("UIPadding")
     p.PaddingTop = UDim.new(0, 6)
     p.PaddingLeft = UDim.new(0, 12)
     p.PaddingRight = UDim.new(0, 12)
     p.PaddingBottom = UDim.new(0, 12)
     p.Parent = sf
+
+    sf.Parent = mainArea
+    tabFrames[i] = sf
 end
 
 selectTab = function(idx)
     currentTab = idx
-    for i = 1, 4 do
+    for i = 1, #NAV do
         tabFrames[i].Visible = (i == idx)
-        tabButtons[i].TextColor3 = (i == idx) and THEME.text or THEME.dim
+        navButtons[i].BackgroundColor3 = (i == idx) and THEME.accent or THEME.card
+        navButtons[i].BackgroundTransparency = (i == idx) and 0.12 or 0.25
+        navButtons[i].TextColor3 = (i == idx) and Color3.new(1, 1, 1) or THEME.dim
     end
-    TweenService:Create(tabIndicator, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-        {Position = UDim2.new(0.125 + (idx - 1) * 0.25, 0, 1, -3)}):Play()
+    hdrTitle.Text = NAV[idx]:upper()
+    if idx == 2 and refreshTeleport then
+        task.spawn(refreshTeleport)   -- instant refresh when opening Teleport
+    end
 end
 
-for i = 1, 4 do
-    tabButtons[i].MouseButton1Click:Connect(function() selectTab(i) end)
-    tabButtons[i].MouseEnter:Connect(function()
-        if i ~= currentTab then tabButtons[i].TextColor3 = shade(THEME.dim, 1.35) end
-    end)
-    tabButtons[i].MouseLeave:Connect(function()
-        if i ~= currentTab then tabButtons[i].TextColor3 = THEME.dim end
-    end)
+-- sidebar repaints with the accent theme
+THEME_FNS[#THEME_FNS + 1] = function()
+    logo.TextColor3 = THEME.accent
+    verTag.TextColor3 = THEME.dim
+    if selectTab then selectTab(currentTab) end
 end
-
--- forward declaration: theme applier (used by the accent swatches)
-local applyTheme
 
 -- widget builders ----------------------------------------------------------------
 local function mkSection(parent, text)
@@ -1211,8 +1291,6 @@ end
 applyTheme = function()
     local th = ACCENTS[S.accentIndex] or ACCENTS[1]
     THEME.accent, THEME.accent2 = th.a, th.b
-    hg.Color = ColorSequence.new(th.a, th.b)
-    tabIndicator.BackgroundColor3 = th.a
     for _, fn in ipairs(THEME_FNS) do fn() end
 end
 
@@ -1240,14 +1318,25 @@ local function setESP(on)
     runRefreshers()
 end
 
-local function setMinimized(m)
-    if m == minimized then return end
+local function applyMinimized(m)
     minimized = m
-    tabBar.Visible = not m
-    for i = 1, 4 do
+    side.Visible = not m
+    if m then
+        mainArea.Position = UDim2.fromOffset(0, 0)
+        mainArea.Size = UDim2.new(1, 0, 1, 0)
+    else
+        mainArea.Position = UDim2.fromOffset(SIDE_W, 0)
+        mainArea.Size = UDim2.new(1, -SIDE_W, 1, 0)
+    end
+    for i = 1, #NAV do
         tabFrames[i].Visible = (not m) and (i == currentTab)
     end
     minBtn.Text = m and "+" or "-"
+end
+
+local function setMinimized(m)
+    if m == minimized then return end
+    applyMinimized(m)
     TweenService:Create(win, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
         {Size = m and MIN_SIZE or OPEN_SIZE}):Play()
 end
@@ -1268,9 +1357,15 @@ end
 local function openPanel()
     panelOpen = true
     gui.Enabled = true
-    tabBar.Visible = not minimized
-    for i = 1, 4 do
-        tabFrames[i].Visible = (not minimized) and (i == currentTab)
+    side.Visible = true
+    if minimized then
+        applyMinimized(true)
+    else
+        mainArea.Position = UDim2.fromOffset(SIDE_W, 0)
+        mainArea.Size = UDim2.new(1, -SIDE_W, 1, 0)
+        for i = 1, #NAV do
+            tabFrames[i].Visible = (i == currentTab)
+        end
     end
     win.Size = MIN_SIZE
     win.GroupTransparency = 1
@@ -1288,9 +1383,210 @@ local function togglePanel()
 end
 
 --════════════════════════════════════════════════════════════════════════
+-- TELEPORT  (live 3D thumbnail cards, click = teleport to nearest instance)
+--════════════════════════════════════════════════════════════════════════
+local tpCards = {}   -- slug -> {frame = card, dist = distance label}
+
+local function cloneForViewport(model)
+    local ok, clone = pcall(function()
+        local was = model.Archivable
+        model.Archivable = true
+        local c = model:Clone()
+        model.Archivable = was
+        return c
+    end)
+    if not ok or not clone then return nil end
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("LuaSourceContainer") or d:IsA("Sound") then
+            d:Destroy()
+        end
+    end
+    return clone
+end
+
+local function teleportToCar(meta)
+    local char = LP.Character
+    if not char then toast("No character yet") return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local best, bestDist = nil, nil
+    for m, ent in pairs(tracked) do
+        if ent.slug == meta.slug and m.Parent and ent.root and ent.root.Parent then
+            local d = 0
+            if hrp then d = (ent.root.Position - hrp.Position).Magnitude end
+            if not bestDist or d < bestDist then
+                best, bestDist = ent.root, d
+            end
+        end
+    end
+    if not best then
+        toast("Car no longer available")
+        refreshTeleport()
+        return
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.Sit = false end
+    char:PivotTo(CFrame.new(best.Position + Vector3.new(0, 7, 0)))
+    toast("Teleported: " .. meta.name)
+end
+
+local function makeCard(slug, ent, d)
+    local card = Instance.new("TextButton")
+    card.Size = UDim2.new(0.5, -6, 0, CELL_H)
+    card.BackgroundColor3 = THEME.card
+    card.BackgroundTransparency = 0.25
+    card.Text = ""
+    card.BorderSizePixel = 0
+    card.AutoButtonColor = false
+    card.LayoutOrder = (ent.tier or 0) * 10000000 + (ent.price or 0)
+    corner(card, 10)
+
+    local meta = {slug = slug, name = ent.name}
+
+    -- live 3D thumbnail of the actual model
+    local thumbOk = false
+    local ok, clone = pcall(cloneForViewport, ent.model)
+    local parts = 0
+    if ok and clone then parts = #clone:GetDescendants() end
+
+    if ok and clone and parts > 0 and parts <= 500 then
+        local vp = Instance.new("ViewportFrame")
+        vp.Size = UDim2.new(1, 0, 1, -32)
+        vp.BackgroundTransparency = 1
+        vp.Ambient = Color3.fromRGB(150, 150, 150)
+        vp.LightColor = Color3.fromRGB(240, 240, 240)
+        vp.Parent = card
+
+        local world = Instance.new("WorldModel")
+        world.Parent = vp
+        clone.Parent = world
+
+        local camOk = pcall(function()
+            local cf, sz = clone:GetBoundingBox()
+            local mag = math.max(sz.X, sz.Y, sz.Z) * 1.15 + 2
+            local cam = Instance.new("Camera")
+            cam.CFrame = CFrame.new(
+                cf.Position + Vector3.new(mag * 0.85, mag * 0.5, mag * 0.85),
+                cf.Position)
+            cam.Parent = vp
+            vp.CurrentCamera = cam
+        end)
+
+        if camOk then
+            thumbOk = true
+        else
+            vp:Destroy()
+            world:Destroy()
+        end
+    elseif clone then
+        clone:Destroy()
+    end
+
+    if not thumbOk then
+        -- fallback: tier-colored plate with the car's initials
+        local plate = Instance.new("TextLabel")
+        plate.Size = UDim2.new(1, 0, 1, -32)
+        plate.BackgroundColor3 = ent.color
+        plate.BackgroundTransparency = 0.8
+        plate.Text = string.sub(ent.name, 1, 2):upper()
+        plate.TextColor3 = ent.color
+        plate.TextSize = 20
+        plate.Font = Enum.Font.GothamBold
+        plate.Parent = card
+        corner(plate, 8)
+    end
+
+    local nm = Instance.new("TextLabel")
+    nm.Size = UDim2.new(1, -16, 0, 14)
+    nm.Position = UDim2.fromOffset(8, CELL_H - 26)
+    nm.BackgroundTransparency = 1
+    nm.Text = ent.name
+    nm.TextColor3 = THEME.text
+    nm.TextSize = IS_MOBILE and 10 or 11
+    nm.Font = Enum.Font.GothamBold
+    nm.TextXAlignment = Enum.TextXAlignment.Left
+    nm.TextTruncate = Enum.TextTruncate.AtEnd
+    nm.Parent = card
+
+    local pr = Instance.new("TextLabel")
+    pr.Size = UDim2.new(1, -60, 0, 12)
+    pr.Position = UDim2.fromOffset(8, CELL_H - 13)
+    pr.BackgroundTransparency = 1
+    pr.Text = fmtPrice(ent.price)
+    pr.TextColor3 = THEME.accent
+    pr.TextSize = 10
+    pr.Font = Enum.Font.Gotham
+    pr.TextXAlignment = Enum.TextXAlignment.Left
+    pr.Parent = card
+
+    local dist = Instance.new("TextLabel")
+    dist.Size = UDim2.fromOffset(56, 12)
+    dist.Position = UDim2.new(1, -60, 0, CELL_H - 13)
+    dist.BackgroundTransparency = 1
+    dist.Text = fmtDist(d or 0)
+    dist.TextColor3 = THEME.dim
+    dist.TextSize = 10
+    dist.Font = Enum.Font.Gotham
+    dist.TextXAlignment = Enum.TextXAlignment.Right
+    dist.Parent = card
+
+    card.MouseButton1Click:Connect(function()
+        teleportToCar(meta)
+    end)
+    hover(card)
+
+    card.Parent = tpGrid
+    return {frame = card, dist = dist}
+end
+
+refreshTeleport = function()
+    if not tpGrid then return end
+    -- nearest live instance per slug
+    local wantedEnt, wantedDist = {}, {}
+    for m, ent in pairs(tracked) do
+        if m.Parent and ent.root and ent.root.Parent then
+            local d = ent._dist or 0
+            if wantedEnt[ent.slug] == nil or d < wantedDist[ent.slug] then
+                wantedEnt[ent.slug] = ent
+                wantedDist[ent.slug] = d
+            end
+        end
+    end
+
+    -- remove cards whose car despawned / update live distances
+    for slug, c in pairs(tpCards) do
+        if not wantedEnt[slug] then
+            c.frame:Destroy()
+            tpCards[slug] = nil
+        else
+            c.dist.Text = fmtDist(wantedDist[slug])
+        end
+    end
+
+    -- add cards for newly available cars
+    for slug, ent in pairs(wantedEnt) do
+        if not tpCards[slug] then
+            local ok, card = pcall(makeCard, slug, ent, wantedDist[slug])
+            if ok and card then
+                tpCards[slug] = card
+            end
+        end
+    end
+end
+
+-- background refresh: only runs while the Teleport tab is actually open
+task.spawn(function()
+    while true do
+        task.wait(2)
+        if panelOpen and (not minimized) and currentTab == 2 then
+            refreshTeleport()
+        end
+    end
+end)
+
+--════════════════════════════════════════════════════════════════════════
 -- BUILD TABS
 --════════════════════════════════════════════════════════════════════════
-do  -- MAIN -----------------------------------------------------------------
+do  -- MAIN (tab 1) ----------------------------------------------------------
     local t = tabFrames[1]
 
     mkSection(t, "ESP")
@@ -1365,8 +1661,8 @@ do  -- MAIN -----------------------------------------------------------------
         function(v) S.nameFilter = v end)
 end
 
-do  -- FILTERS ----------------------------------------------------------------
-    local t = tabFrames[2]
+do  -- FILTERS (tab 3) ---------------------------------------------------------
+    local t = tabFrames[3]
 
     mkSection(t, "AVAILABILITY")
     mkToggle(t, "Buyable only",
@@ -1391,8 +1687,8 @@ do  -- FILTERS ----------------------------------------------------------------
         function(v) S.maxVisibleLabels = math.floor(v) end)
 end
 
-do  -- DISPLAY ----------------------------------------------------------------
-    local t = tabFrames[3]
+do  -- DISPLAY (tab 4) ---------------------------------------------------------
+    local t = tabFrames[4]
 
     mkSection(t, "LABELS")
     mkSlider(t, "Text size", 8, 24, 0,
@@ -1410,8 +1706,8 @@ do  -- DISPLAY ----------------------------------------------------------------
     mkToggle(t, "Distance", function() return S.showDist end, function(v) S.showDist  = v end)
 end
 
-do  -- SETTINGS ----------------------------------------------------------------
-    local t = tabFrames[4]
+do  -- SETTINGS (tab 5) --------------------------------------------------------
+    local t = tabFrames[5]
 
     mkSection(t, "THEME")
     mkAccentRow(t)
@@ -1455,21 +1751,26 @@ espPill.MouseButton1Click:Connect(function() setESP(not S.enabled) end)
 minBtn.MouseButton1Click:Connect(function() setMinimized(not minimized) end)
 closeBtn.MouseButton1Click:Connect(function() closePanel() end)
 
-do  -- draggable header
+do  -- drag via sidebar or header, clamped to the screen (mouse + touch)
     local dragging, dragStart, startPos
-    header.InputBegan:Connect(function(i)
+    local function beginDrag(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
             dragging = true
             dragStart = i.Position
             startPos = win.Position
         end
-    end)
+    end
+    side.InputBegan:Connect(beginDrag)
+    hdr.InputBegan:Connect(beginDrag)
     UIS.InputChanged:Connect(function(i)
         if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
             local d = i.Position - dragStart
+            local cam = WS.CurrentCamera
+            local vw = (cam and cam.ViewportSize.X) or 1280
+            local vh = (cam and cam.ViewportSize.Y) or 720
             win.Position = UDim2.fromOffset(
-                math.max(0, startPos.X.Offset + d.X),
-                math.max(0, startPos.Y.Offset + d.Y))
+                math.clamp(startPos.X.Offset + d.X, 0, math.max(0, vw - win.Size.X.Offset)),
+                math.clamp(startPos.Y.Offset + d.Y, 0, math.max(0, vh - win.Size.Y.Offset)))
         end
     end)
     UIS.InputEnded:Connect(function(i)
