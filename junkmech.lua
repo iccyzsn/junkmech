@@ -1,6 +1,6 @@
--- car_esp_v7.luau
+-- car_esp_v8.luau
 -- game: [UPD] Junk Mechanics | PlaceId 70435795041539
--- Apple-style glassmorphism UI. Buyable-only filter intact.
+-- Optimized for FPS. Native Highlight boxes. Nearest-10 text limit.
 -- toggle panel: RIGHT SHIFT   |   toggle ESP: DELETE
 
 local Players     = game:GetService("Players")
@@ -125,19 +125,21 @@ local S = {
     tierFlags     = {true,true,true,true,true},
     showUnknown   = true,
     maxDist       = 2000,
-    textSize      = 14,
+    textSize      = 12,     -- Smaller text
     showName      = true,
     showTier      = true,
-    showPrice     = true,
+    showPrice     = false,  -- Off by default to stop text spam
     showDist      = true,
+    showWeight    = false,  -- Off by default to stop text spam
     onlyStationary    = true,
     velocityThreshold = 2,
     settleTime        = 1.5,
     junkyardBoost     = true,
+    maxVisibleLabels  = 10, -- NEW: Stops overlapping text!
 }
 
 -- ═══════════════════════════════════════════════════════════════════════
--- IDENTIFY & TRACK (Same logic as v6)
+-- IDENTIFY
 -- ═══════════════════════════════════════════════════════════════════════
 local function identifyVehicle(model)
     for _, key in ipairs({"CarId","Slug","Type","Id","VehicleId","Model","Car","Name","Vehicle"}) do
@@ -151,11 +153,8 @@ local function identifyVehicle(model)
         if desc:IsA("StringValue") or desc:IsA("ObjectValue") then
             local val = desc.Value
             local s
-            if type(val) == "string" then
-                s = SlugIndex[val] and val or NameToSlug[norm(val)]
-            elseif typeof(val) == "Instance" then
-                s = SlugIndex[val.Name] and val.Name or NameToSlug[norm(val.Name)]
-            end
+            if type(val) == "string" then s = SlugIndex[val] and val or NameToSlug[norm(val)]
+            elseif typeof(val) == "Instance" then s = SlugIndex[val.Name] and val.Name or NameToSlug[norm(val.Name)] end
             if s then return s end
         end
     end
@@ -194,7 +193,6 @@ local function isPlayerCharacter(model)
 end
 
 local JUNKYARD_KEYS = {"yard","junkyard","spawn","lot","dealer","stock","inventory","forsale","auction"}
-
 local function isInJunkyard(model)
     if not S.junkyardBoost then return false end
     local p, steps = model.Parent, 0
@@ -223,6 +221,9 @@ local function getRootPart(model)
     return model.PrimaryPart or model:FindFirstChild("DriveSeat") or model:FindFirstChildWhichIsA("BasePart", true)
 end
 
+-- ═══════════════════════════════════════════════════════════════════════
+-- TRACKER (Removed SelectionBox, Added Highlight)
+-- ═══════════════════════════════════════════════════════════════════════
 local tracked = {}
 
 local function makeEntry(model, slug)
@@ -237,18 +238,36 @@ local function makeEntry(model, slug)
 
     local entry = { slug=slug, tier=tier, color=color, name=info.name, price=info.price, weight=WEIGHTS[slug], lastMoveTime=0, lastVelocity=0 }
 
-    local sel = Instance.new("SelectionBox")
-    sel.Adornee = model; sel.LineThickness = 2; sel.Color3 = color; sel.SurfaceColor3 = color; sel.SurfaceTransparency = 1
-    sel.Parent = PG; entry.sel = sel
+    -- 1. NATIVE HIGHLIGHT (Wraps exact mesh, 0 fps hit)
+    local hl = Instance.new("Highlight")
+    hl.Adornee = model
+    hl.FillTransparency = 1
+    hl.OutlineColor = color
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = PG
+    entry.hl = hl
 
+    -- 2. BILLBOARD TEXT (Thinner, cleaner)
     local bb = Instance.new("BillboardGui")
-    bb.Adornee = model; bb.Size = UDim2.fromOffset(300, 26); bb.StudsOffset = Vector3.new(0, 4, 0)
-    bb.AlwaysOnTop = true; bb.MaxDistance = S.maxDist; bb.LightInfluence = 0
+    bb.Adornee = model
+    bb.Size = UDim2.fromOffset(200, 22)
+    bb.StudsOffset = Vector3.new(0, 3, 0)
+    bb.AlwaysOnTop = true
+    bb.MaxDistance = S.maxDist
+    bb.LightInfluence = 0
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.fromScale(1, 1); lbl.BackgroundTransparency = 1; lbl.TextColor3 = color
-    lbl.TextStrokeTransparency = 0.5; lbl.Font = Enum.Font.GothamBold; lbl.TextSize = S.textSize
-    lbl.Parent = bb; bb.Parent = PG; entry.bb = bb; entry.lbl = lbl
+    lbl.Size = UDim2.fromScale(1, 1)
+    lbl.BackgroundTransparency = 1
+    lbl.TextColor3 = color
+    lbl.TextStrokeTransparency = 0.8 -- Thinner shadow, less clutter
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = S.textSize
+    lbl.Parent = bb
+    bb.Parent = PG
+    entry.bb = bb
+    entry.lbl = lbl
 
     return entry
 end
@@ -256,7 +275,7 @@ end
 local function unregister(model)
     local e = tracked[model]
     if e then
-        if e.sel then e.sel:Destroy() end
+        if e.hl then e.hl:Destroy() end
         if e.bb then e.bb:Destroy() end
         tracked[model] = nil
     end
@@ -269,29 +288,20 @@ local function tryRegister(inst)
     if e then tracked[model] = e end
 end
 
-local function fullRescan()
-    for _, inst in ipairs(WS:GetDescendants()) do
-        if inst:IsA("Model") or inst:IsA("Seat") or inst:IsA("VehicleSeat") then tryRegister(inst) end
-    end
+-- Initial scan (Runs ONCE to save massive FPS)
+for _, inst in ipairs(WS:GetDescendants()) do
+    if inst:IsA("Model") or inst:IsA("Seat") or inst:IsA("VehicleSeat") then tryRegister(inst) end
 end
 
+-- Live listeners (No more heavy while loops)
 WS.DescendantAdded:Connect(function(inst)
     if inst:IsA("Model") or inst:IsA("Seat") or inst:IsA("VehicleSeat") then task.defer(tryRegister, inst) end
 end)
 WS.DescendantRemoving:Connect(function(inst) if tracked[inst] then unregister(inst) end end)
 
-task.spawn(function()
-    while true do
-        task.wait(2)
-        for model in pairs(tracked) do if not model.Parent then unregister(model) end end
-        for _, inst in ipairs(WS:GetDescendants()) do
-            if (inst:IsA("Model") or inst:IsA("Seat") or inst:IsA("VehicleSeat")) and not tracked[inst] then tryRegister(inst) end
-        end
-    end
-end)
-
-fullRescan()
-
+-- ═══════════════════════════════════════════════════════════════════════
+-- BUYABLE TEST
+-- ═══════════════════════════════════════════════════════════════════════
 local function isBuyable(model, e, now)
     if isInJunkyard(model) then return true, "yard", 0, nil end
     local occ = getOccupant(model)
@@ -306,7 +316,7 @@ local function isBuyable(model, e, now)
 end
 
 -- ═══════════════════════════════════════════════════════════════════════
--- RENDER
+-- RENDER (Optimized to 10Hz, max 10 labels)
 -- ═══════════════════════════════════════════════════════════════════════
 local function modelCenter(model)
     local ok, cf = pcall(function() return model:GetBoundingBox() end)
@@ -319,46 +329,73 @@ local function fmtDist(d)
     return ("%dm"):format(math.floor(d))
 end
 
-RunService.RenderStepped:Connect(function()
-    local now = tick()
-    local char = LP.Character
-    local myPos = char and char:FindFirstChild("HumanoidRootPart") and char.HumanoidRootPart.Position or nil
-
-    for model, e in pairs(tracked) do
-        local visible, dist = false, 0
-        local tierOk = S.tierFlags[e.tier]
-        if e.tier == 0 and not S.showUnknown then tierOk = false end
-
-        if S.enabled and model.Parent and tierOk then
-            dist = myPos and (modelCenter(model) - myPos).Magnitude or 0
-            if dist <= S.maxDist then
-                local buyable, reason, vel, occupantName = isBuyable(model, e, now)
-                if S.onlyStationary and not buyable then
-                    e.sel.Transparency = 1; e.bb.Enabled = false
-                else
-                    local alpha = 1
-                    if dist > 0 then alpha = math.clamp(1 - (dist / S.maxDist), 0.15, 1) end
-                    local parts = {}
-                    if S.showName then table.insert(parts, e.name) end
-                    if S.showTier then table.insert(parts, e.tier > 0 and ("[T" .. e.tier .. "]") or "[?]") end
-                    if S.showPrice and e.price > 0 then table.insert(parts, "$" .. tostring(e.price)) end
-                    if e.weight then table.insert(parts, string.format("W:%.3f", e.weight)) end
-                    if not buyable then table.insert(parts, "(" .. reason .. ")") end
-                    local text = table.concat(parts, " ")
-                    if S.showDist then text = text .. " | " .. fmtDist(dist) end
-
-                    e.sel.Transparency = 1 - alpha
-                    e.sel.Color3 = buyable and e.color or Color3.fromRGB(90,90,90)
-                    e.bb.Enabled = true
-                    e.lbl.Text = text
-                    e.lbl.TextSize = S.textSize
-                    e.lbl.TextColor3 = buyable and e.color or Color3.fromRGB(140,140,140)
-                end
+-- Change from RenderStepped to task.wait loop to save massive FPS
+task.spawn(function()
+    while true do
+        task.wait(0.1) -- 10 FPS update, 90% less CPU
+        local now = tick()
+        local char = LP.Character
+        local myPos = char and char:FindFirstChild("HumanoidRootPart") and char.HumanoidRootPart.Position or nil
+        
+        -- 1. Gather visible cars
+        local visibleList = {}
+        for model, e in pairs(tracked) do
+            if not model.Parent then
+                unregister(model)
             else
-                e.sel.Transparency = 1; e.bb.Enabled = false
+                local tierOk = S.tierFlags[e.tier]
+                if e.tier == 0 and not S.showUnknown then tierOk = false end
+                if S.enabled and tierOk then
+                    local dist = myPos and (modelCenter(model) - myPos).Magnitude or 0
+                    if dist <= S.maxDist then
+                        local buyable, reason = isBuyable(model, e, now)
+                        if not S.onlyStationary or buyable then
+                            table.insert(visibleList, { model=model, e=e, dist=dist, buyable=buyable, reason=reason })
+                        else
+                            e.hl.OutlineTransparency = 1
+                            e.bb.Enabled = false
+                        end
+                    else
+                        e.hl.OutlineTransparency = 1
+                        e.bb.Enabled = false
+                    end
+                else
+                    e.hl.OutlineTransparency = 1
+                    e.bb.Enabled = false
+                end
             end
-        else
-            e.sel.Transparency = 1; e.bb.Enabled = false
+        end
+        
+        -- 2. Sort by distance (Nearest first)
+        table.sort(visibleList, function(a, b) return a.dist < b.dist end)
+        
+        -- 3. Render limit (Stops text overlap)
+        for i, v in ipairs(visibleList) do
+            local e = v.e
+            local alpha = math.clamp(1 - (v.dist / S.maxDist), 0.15, 1)
+            
+            -- Always show highlight
+            e.hl.OutlineColor = v.buyable and e.color or Color3.fromRGB(90,90,90)
+            e.hl.OutlineTransparency = 1 - alpha
+            
+            -- Only show text for the nearest X cars
+            if i <= S.maxVisibleLabels then
+                local parts = {}
+                if S.showName then table.insert(parts, e.name) end
+                if S.showTier then table.insert(parts, e.tier > 0 and ("[T" .. e.tier .. "]") or "[?]") end
+                if S.showPrice and e.price > 0 then table.insert(parts, "$" .. tostring(e.price)) end
+                if S.showWeight and e.weight then table.insert(parts, string.format("W:%.3f", e.weight)) end
+                if not v.buyable then table.insert(parts, "(" .. v.reason .. ")") end
+                local text = table.concat(parts, " ")
+                if S.showDist then text = text .. " | " .. fmtDist(v.dist) end
+
+                e.bb.Enabled = true
+                e.lbl.Text = text
+                e.lbl.TextSize = S.textSize
+                e.lbl.TextColor3 = v.buyable and e.color or Color3.fromRGB(140,140,140)
+            else
+                e.bb.Enabled = false -- Hide text if car is too far down the list
+            end
         end
     end
 end)
@@ -367,208 +404,93 @@ end)
 -- APPLE GLASS UI
 -- ═══════════════════════════════════════════════════════════════════════
 local blur = Instance.new("BlurEffect")
-blur.Size = 15
-blur.Enabled = false
-blur.Parent = Lighting
+blur.Size = 15; blur.Enabled = false; blur.Parent = Lighting
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "JMCarESP_v7"
-gui.ResetOnSpawn = false
-gui.IgnoreGuiInset = true
-gui.DisplayOrder = 100
-gui.Parent = PG
+gui.Name = "JMCarESP_v8"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true; gui.DisplayOrder = 100; gui.Parent = PG
 
-local function corner(inst, r)
-    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r or 12); c.Parent = inst
-end
+local function corner(inst, r) local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r or 12); c.Parent = inst end
+local function stroke(inst, col, th, trans) local s = Instance.new("UIStroke"); s.Color = col or Color3.fromRGB(255,255,255); s.Thickness = th or 1; s.Transparency = trans or 0.8; s.Parent = inst end
 
-local function stroke(inst, col, th, trans)
-    local s = Instance.new("UIStroke"); s.Color = col or Color3.fromRGB(255,255,255); s.Thickness = th or 1; s.Transparency = trans or 0.8; s.Parent = inst
-end
-
--- Apple Palette
-local BG_GLASS = Color3.fromRGB(28, 28, 30)
-local BG_ELEMENT = Color3.fromRGB(44, 44, 46)
-local TXT_MAIN = Color3.fromRGB(255, 255, 255)
-local TXT_DIM = Color3.fromRGB(152, 152, 157)
-local ACCENT_GREEN = Color3.fromRGB(52, 199, 89)
-local ACCENT_BLUE = Color3.fromRGB(10, 132, 255)
-local SWITCH_OFF = Color3.fromRGB(120, 120, 128)
+local BG_GLASS, BG_ELEMENT = Color3.fromRGB(28, 28, 30), Color3.fromRGB(44, 44, 46)
+local TXT_MAIN, TXT_DIM = Color3.fromRGB(255, 255, 255), Color3.fromRGB(152, 152, 157)
+local ACCENT_GREEN, ACCENT_BLUE, SWITCH_OFF = Color3.fromRGB(52, 199, 89), Color3.fromRGB(10, 132, 255), Color3.fromRGB(120, 120, 128)
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(280, 580)
-panel.Position = UDim2.fromOffset(20, 60)
-panel.BackgroundColor3 = BG_GLASS
-panel.BackgroundTransparency = 0.3
-panel.BorderSizePixel = 0
-panel.ClipsDescendants = true
-panel.Parent = gui
+panel.Size = UDim2.fromOffset(280, 580); panel.Position = UDim2.fromOffset(20, 60)
+panel.BackgroundColor3 = BG_GLASS; panel.BackgroundTransparency = 0.3; panel.BorderSizePixel = 0; panel.ClipsDescendants = true; panel.Parent = gui
 corner(panel, 16); stroke(panel, Color3.fromRGB(255,255,255), 1.5, 0.85)
 
-local header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 44)
-header.BackgroundTransparency = 1
-header.Parent = panel
+local header = Instance.new("Frame"); header.Size = UDim2.new(1, 0, 0, 44); header.BackgroundTransparency = 1; header.Parent = panel
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -100, 1, 0)
-title.Position = UDim2.fromOffset(16, 0)
-title.BackgroundTransparency = 1
-title.Text = "Car ESP (0 / 0)"
-title.TextColor3 = TXT_MAIN
-title.TextSize = 16
-title.Font = Enum.Font.GothamBold
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = header
+title.Size = UDim2.new(1, -100, 1, 0); title.Position = UDim2.fromOffset(16, 0)
+title.BackgroundTransparency = 1; title.Text = "Car ESP (0 / 0)"; title.TextColor3 = TXT_MAIN; title.TextSize = 16; title.Font = Enum.Font.GothamBold; title.TextXAlignment = Enum.TextXAlignment.Left; title.Parent = header
 
 local toggleESP = Instance.new("TextButton")
-toggleESP.Size = UDim2.fromOffset(54, 24)
-toggleESP.Position = UDim2.new(1, -120, 0.5, -12)
-toggleESP.BackgroundColor3 = ACCENT_GREEN
-toggleESP.Text = "ON"
-toggleESP.TextColor3 = TXT_MAIN
-toggleESP.TextSize = 12
-toggleESP.Font = Enum.Font.GothamBold
-toggleESP.BorderSizePixel = 0
-toggleESP.AutoButtonColor = false
-toggleESP.Parent = header
+toggleESP.Size = UDim2.fromOffset(54, 24); toggleESP.Position = UDim2.new(1, -120, 0.5, -12)
+toggleESP.BackgroundColor3 = ACCENT_GREEN; toggleESP.Text = "ON"; toggleESP.TextColor3 = TXT_MAIN; toggleESP.TextSize = 12; toggleESP.Font = Enum.Font.GothamBold; toggleESP.BorderSizePixel = 0; toggleESP.AutoButtonColor = false; toggleESP.Parent = header
 corner(toggleESP, 8)
 
 local minimizeBtn = Instance.new("TextButton")
-minimizeBtn.Size = UDim2.fromOffset(24, 24)
-minimizeBtn.Position = UDim2.new(1, -60, 0.5, -12)
-minimizeBtn.BackgroundColor3 = BG_ELEMENT
-minimizeBtn.Text = "–"
-minimizeBtn.TextColor3 = TXT_MAIN
-minimizeBtn.TextSize = 16
-minimizeBtn.Font = Enum.Font.GothamBold
-minimizeBtn.BorderSizePixel = 0
-minimizeBtn.Parent = header
+minimizeBtn.Size = UDim2.fromOffset(24, 24); minimizeBtn.Position = UDim2.new(1, -60, 0.5, -12)
+minimizeBtn.BackgroundColor3 = BG_ELEMENT; minimizeBtn.Text = "–"; minimizeBtn.TextColor3 = TXT_MAIN; minimizeBtn.TextSize = 16; minimizeBtn.Font = Enum.Font.GothamBold; minimizeBtn.BorderSizePixel = 0; minimizeBtn.Parent = header
 corner(minimizeBtn, 8)
 
 local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.fromOffset(24, 24)
-closeBtn.Position = UDim2.new(1, -32, 0.5, -12)
-closeBtn.BackgroundColor3 = BG_ELEMENT
-closeBtn.Text = "×"
-closeBtn.TextColor3 = TXT_MAIN
-closeBtn.TextSize = 16
-closeBtn.Font = Enum.Font.GothamBold
-closeBtn.BorderSizePixel = 0
-closeBtn.Parent = header
+closeBtn.Size = UDim2.fromOffset(24, 24); closeBtn.Position = UDim2.new(1, -32, 0.5, -12)
+closeBtn.BackgroundColor3 = BG_ELEMENT; closeBtn.Text = "×"; closeBtn.TextColor3 = TXT_MAIN; closeBtn.TextSize = 16; closeBtn.Font = Enum.Font.GothamBold; closeBtn.BorderSizePixel = 0; closeBtn.Parent = header
 corner(closeBtn, 8)
 
 local body = Instance.new("ScrollingFrame")
-body.Size = UDim2.new(1, 0, 1, -44)
-body.Position = UDim2.fromOffset(0, 44)
-body.BackgroundTransparency = 1
-body.BorderSizePixel = 0
-body.ScrollBarThickness = 0
-body.AutomaticCanvasSize = Enum.AutomaticSize.Y
-body.Parent = panel
+body.Size = UDim2.new(1, 0, 1, -44); body.Position = UDim2.fromOffset(0, 44)
+body.BackgroundTransparency = 1; body.BorderSizePixel = 0; body.ScrollBarThickness = 0; body.AutomaticCanvasSize = Enum.AutomaticSize.Y; body.Parent = panel
 
-local list = Instance.new("UIListLayout")
-list.Padding = UDim.new(0, 12)
-list.SortOrder = Enum.SortOrder.LayoutOrder
-list.Parent = body
-
-local padB = Instance.new("UIPadding")
-padB.PaddingTop = UDim.new(0, 4); padB.PaddingLeft = UDim.new(0, 16); padB.PaddingRight = UDim.new(0, 16); padB.PaddingBottom = UDim.new(0, 16)
-padB.Parent = body
+local list = Instance.new("UIListLayout"); list.Padding = UDim.new(0, 12); list.Parent = body
+local padB = Instance.new("UIPadding"); padB.PaddingTop = UDim.new(0, 4); padB.PaddingLeft = UDim.new(0, 16); padB.PaddingRight = UDim.new(0, 16); padB.PaddingBottom = UDim.new(0, 16); padB.Parent = body
 
 local function sectionLabel(text)
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, 0, 0, 16)
-    lbl.BackgroundTransparency = 1
-    lbl.Text = text
-    lbl.TextColor3 = TXT_DIM
-    lbl.TextSize = 12
-    lbl.Font = Enum.Font.GothamBold
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Parent = body
+    lbl.Size = UDim2.new(1, 0, 0, 16); lbl.BackgroundTransparency = 1
+    lbl.Text = text; lbl.TextColor3 = TXT_DIM; lbl.TextSize = 12; lbl.Font = Enum.Font.GothamBold; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = body
 end
 
 local function tierRow()
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 32)
-    row.BackgroundColor3 = BG_ELEMENT
-    row.BackgroundTransparency = 0.5
-    row.BorderSizePixel = 0
-    row.Parent = body
+    row.Size = UDim2.new(1, 0, 0, 32); row.BackgroundColor3 = BG_ELEMENT; row.BackgroundTransparency = 0.5; row.BorderSizePixel = 0; row.Parent = body
     corner(row, 8)
-    
-    local layout = Instance.new("UIListLayout")
-    layout.FillDirection = Enum.FillDirection.Horizontal
-    layout.Padding = UDim.new(0, 4)
-    layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    layout.VerticalAlignment = Enum.VerticalAlignment.Center
-    layout.Parent = row
+    local layout = Instance.new("UIListLayout"); layout.FillDirection = Enum.FillDirection.Horizontal; layout.Padding = UDim.new(0, 4); layout.HorizontalAlignment = Enum.HorizontalAlignment.Center; layout.VerticalAlignment = Enum.VerticalAlignment.Center; layout.Parent = row
 
     for tierId = 1, 5 do
         local b = Instance.new("TextButton")
-        b.Size = UDim2.fromOffset(44, 24)
-        b.BackgroundColor3 = TIER_COLOR[tierId]
-        b.BackgroundTransparency = 1
-        b.Text = "T" .. tierId
-        b.TextColor3 = Color3.new(1, 1, 1)
-        b.TextSize = 12
-        b.Font = Enum.Font.GothamBold
-        b.BorderSizePixel = 0
-        b.AutoButtonColor = false
-        b.Parent = row
-        corner(b, 6)
-        stroke(b, TIER_COLOR[tierId], 1, 0.5)
-
+        b.Size = UDim2.fromOffset(44, 24); b.BackgroundColor3 = TIER_COLOR[tierId]; b.BackgroundTransparency = 1
+        b.Text = "T" .. tierId; b.TextColor3 = Color3.new(1, 1, 1); b.TextSize = 12; b.Font = Enum.Font.GothamBold; b.BorderSizePixel = 0; b.AutoButtonColor = false; b.Parent = row
+        corner(b, 6); stroke(b, TIER_COLOR[tierId], 1, 0.5)
         local function refresh()
             local on = S.tierFlags[tierId]
             b.BackgroundTransparency = on and 0.2 or 1
             b.TextColor3 = on and Color3.new(1, 1, 1) or TXT_DIM
         end
         refresh()
-
-        b.MouseButton1Click:Connect(function()
-            S.tierFlags[tierId] = not S.tierFlags[tierId]
-            refresh()
-        end)
+        b.MouseButton1Click:Connect(function() S.tierFlags[tierId] = not S.tierFlags[tierId]; refresh() end)
     end
 end
 
 local function toggleRow(label, getter, setter)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 36)
-    btn.BackgroundColor3 = BG_ELEMENT
-    btn.BackgroundTransparency = 0.4
-    btn.Text = ""
-    btn.BorderSizePixel = 0
-    btn.AutoButtonColor = false
-    btn.Parent = body
+    btn.Size = UDim2.new(1, 0, 0, 36); btn.BackgroundColor3 = BG_ELEMENT; btn.BackgroundTransparency = 0.4; btn.Text = ""; btn.BorderSizePixel = 0; btn.AutoButtonColor = false; btn.Parent = body
     corner(btn, 10)
 
     local txt = Instance.new("TextLabel")
-    txt.Size = UDim2.new(1, -60, 1, 0)
-    txt.Position = UDim2.fromOffset(12, 0)
-    txt.BackgroundTransparency = 1
-    txt.Text = label
-    txt.TextColor3 = TXT_MAIN
-    txt.TextSize = 14
-    txt.Font = Enum.Font.Gotham
-    txt.TextXAlignment = Enum.TextXAlignment.Left
-    txt.Parent = btn
+    txt.Size = UDim2.new(1, -60, 1, 0); txt.Position = UDim2.fromOffset(12, 0); txt.BackgroundTransparency = 1
+    txt.Text = label; txt.TextColor3 = TXT_MAIN; txt.TextSize = 13; txt.Font = Enum.Font.Gotham; txt.TextXAlignment = Enum.TextXAlignment.Left; txt.Parent = btn
 
     local ind = Instance.new("Frame")
-    ind.Size = UDim2.fromOffset(40, 22)
-    ind.Position = UDim2.new(1, -52, 0.5, -11)
-    ind.BackgroundColor3 = SWITCH_OFF
-    ind.BorderSizePixel = 0
-    ind.Parent = btn
+    ind.Size = UDim2.fromOffset(40, 22); ind.Position = UDim2.new(1, -52, 0.5, -11); ind.BackgroundColor3 = SWITCH_OFF; ind.BorderSizePixel = 0; ind.Parent = btn
     corner(ind, 11)
 
     local knob = Instance.new("Frame")
-    knob.Size = UDim2.fromOffset(18, 18)
-    knob.Position = UDim2.fromOffset(2, 2)
-    knob.BackgroundColor3 = Color3.new(1, 1, 1)
-    knob.BorderSizePixel = 0
-    knob.Parent = ind
+    knob.Size = UDim2.fromOffset(18, 18); knob.Position = UDim2.fromOffset(2, 2); knob.BackgroundColor3 = Color3.new(1, 1, 1); knob.BorderSizePixel = 0; knob.Parent = ind
     corner(knob, 9)
 
     local function refresh()
@@ -580,53 +502,29 @@ local function toggleRow(label, getter, setter)
     end
     refresh()
 
-    btn.MouseButton1Click:Connect(function()
-        setter(not getter())
-        refresh()
-    end)
+    btn.MouseButton1Click:Connect(function() setter(not getter()); refresh() end)
 end
 
 local function sliderRow(label, min, max, getter, setter)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 46)
-    row.BackgroundColor3 = BG_ELEMENT
-    row.BackgroundTransparency = 0.4
-    row.BorderSizePixel = 0
-    row.Parent = body
+    row.Size = UDim2.new(1, 0, 0, 46); row.BackgroundColor3 = BG_ELEMENT; row.BackgroundTransparency = 0.4; row.BorderSizePixel = 0; row.Parent = body
     corner(row, 10)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -24, 0, 16)
-    lbl.Position = UDim2.fromOffset(12, 6)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3 = TXT_MAIN
-    lbl.TextSize = 13
-    lbl.Font = Enum.Font.Gotham
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Parent = row
+    lbl.Size = UDim2.new(1, -24, 0, 16); lbl.Position = UDim2.fromOffset(12, 6); lbl.BackgroundTransparency = 1
+    lbl.TextColor3 = TXT_MAIN; lbl.TextSize = 13; lbl.Font = Enum.Font.Gotham; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
 
     local track = Instance.new("Frame")
-    track.Size = UDim2.new(1, -24, 0, 4)
-    track.Position = UDim2.new(0, 12, 1, -16)
-    track.BackgroundColor3 = SWITCH_OFF
-    track.BorderSizePixel = 0
-    track.Parent = row
+    track.Size = UDim2.new(1, -24, 0, 4); track.Position = UDim2.new(0, 12, 1, -16); track.BackgroundColor3 = SWITCH_OFF; track.BorderSizePixel = 0; track.Parent = row
     corner(track, 2)
 
     local fill = Instance.new("Frame")
-    fill.Size = UDim2.new(0, 0, 1, 0)
-    fill.BackgroundColor3 = ACCENT_BLUE
-    fill.BorderSizePixel = 0
-    fill.Parent = track
+    fill.Size = UDim2.new(0, 0, 1, 0); fill.BackgroundColor3 = ACCENT_BLUE; fill.BorderSizePixel = 0; fill.Parent = track
     corner(fill, 2)
 
     local thumb = Instance.new("Frame")
-    thumb.Size = UDim2.fromOffset(16, 16)
-    thumb.AnchorPoint = Vector2.new(0.5, 0.5)
-    thumb.Position = UDim2.new(0, 0, 0.5, 0)
-    thumb.BackgroundColor3 = Color3.new(1, 1, 1)
-    thumb.BorderSizePixel = 0
-    thumb.Parent = track
+    thumb.Size = UDim2.fromOffset(16, 16); thumb.AnchorPoint = Vector2.new(0.5, 0.5); thumb.Position = UDim2.new(0, 0, 0.5, 0)
+    thumb.BackgroundColor3 = Color3.new(1, 1, 1); thumb.BorderSizePixel = 0; thumb.Parent = track
     corner(thumb, 8)
 
     local function refresh()
@@ -666,22 +564,20 @@ end
 
 sectionLabel("TIERS")
 tierRow()
-toggleRow("Show Unknown Vehicles", function() return S.showUnknown end, function(v) S.showUnknown = v end)
+toggleRow("Show Unknown", function() return S.showUnknown end, function(v) S.showUnknown = v end)
 
 sectionLabel("FILTERS")
-toggleRow("Buyable Only (Stationary)", function() return S.onlyStationary end, function(v) S.onlyStationary = v end)
+toggleRow("Buyable Only", function() return S.onlyStationary end, function(v) S.onlyStationary = v end)
 toggleRow("Junkyard Override", function() return S.junkyardBoost end, function(v) S.junkyardBoost = v end)
-sliderRow("Velocity threshold", 0, 10, function() return S.velocityThreshold end, function(v) S.velocityThreshold = v end)
-sliderRow("Settle time (ms)", 200, 3000, function() return math.floor(S.settleTime * 1000) end, function(v) S.settleTime = v / 1000 end)
+sliderRow("Max Labels (Clutter)", 1, 30, function() return S.maxVisibleLabels end, function(v) S.maxVisibleLabels = v end)
+sliderRow("Max distance", 50, 5000, function() return S.maxDist end, function(v) S.maxDist = v end)
 
 sectionLabel("FIELDS")
 toggleRow("Name", function() return S.showName end, function(v) S.showName = v end)
 toggleRow("Tier", function() return S.showTier end, function(v) S.showTier = v end)
 toggleRow("Price", function() return S.showPrice end, function(v) S.showPrice = v end)
+toggleRow("Weight", function() return S.showWeight end, function(v) S.showWeight = v end)
 toggleRow("Distance", function() return S.showDist end, function(v) S.showDist = v end)
-
-sectionLabel("RANGE")
-sliderRow("Max distance", 50, 5000, function() return S.maxDist end, function(v) S.maxDist = v end)
 
 local function setPanelState(open)
     local target = open and UDim2.fromOffset(280, 580) or UDim2.fromOffset(280, 44)
@@ -721,16 +617,9 @@ end
 task.spawn(function()
     while true do
         task.wait(0.5)
-        local total, buyable = 0, 0
-        local now = tick()
-        for model, e in pairs(tracked) do
-            total = total + 1
-            if model.Parent then
-                local b = isBuyable(model, e, now)
-                if b then buyable = buyable + 1 end
-            end
-        end
-        title.Text = string.format("Car ESP (%d / %d)", buyable, total)
+        local total = 0
+        for _ in pairs(tracked) do total = total + 1 end
+        title.Text = string.format("Car ESP (%d Cars)", total)
     end
 end)
 
@@ -746,4 +635,4 @@ UIS.InputBegan:Connect(function(inp, gp)
     end
 end)
 
-return { settings = S, tracked = tracked, catalog = CATALOG, weights = WEIGHTS, rescan = fullRescan }
+return { settings = S, tracked = tracked, catalog = CATALOG, weights = WEIGHTS }
