@@ -2,7 +2,13 @@
 -- car_esp_v11.luau
 -- game: [UPD] Junk Mechanics | PlaceId 70435795041539
 --
--- v11.1 PATCH
+-- v11.2 PATCH
+--   * Rebranded to ZenX with custom hexagon identity and brighter accent colors
+--   * Compact responsive sizing and reduced topbar/sidebar proportions
+--   * Teleport/deal thumbnails use Fit to show whole vehicles, not cropped bodywork
+--   * Smaller image thumbnail footprint and denser teleport card descriptions
+--   * Settings auto-save on change and migrate older JM config files
+--   * ESP border color follows tier and buyable state
 --   * Phone-first WindUI sizing: 94% viewport width x 70% safe height
 --   * Dashboard-first navigation, boxed sections, charcoal/ember theme
 --   * ESP labels enlarged, wrapped, padded, outlined and distance-faded
@@ -184,9 +190,14 @@ local S = {
     keybindESP        = Enum.KeyCode.Delete,
 }
 
-local CONFIG_DIR  = "JMCarESP_v10"
+local CONFIG_DIR  = "ZenX_CarESP_v11"
 local CONFIG_FILE = CONFIG_DIR .. "/config.json"
-local HAS_FS = (writefile ~= nil) and (readfile ~= nil) and (isfolder ~= nil) and (makefolder ~= nil)
+local LEGACY_CONFIG_FILES = {
+    "JMCarESP_v10/config.json",
+    "JMCarESP_v11/config.json",
+}
+local HAS_FS = (type(writefile) == "function") and (type(readfile) == "function")
+    and (type(makefolder) == "function")
 
 local function keycodeFromName(name)
     if not name then return nil end
@@ -197,10 +208,19 @@ local function keycodeFromName(name)
 end
 
 local function loadConfig()
-    if HAS_FS and isfile and isfile(CONFIG_FILE) then
-        local ok, data = pcall(function()
-            return HttpService:JSONDecode(readfile(CONFIG_FILE))
-        end)
+    if HAS_FS then
+        local ok, data = false, nil
+        local configPaths = {CONFIG_FILE}
+        for _, legacyPath in ipairs(LEGACY_CONFIG_FILES) do
+            table.insert(configPaths, legacyPath)
+        end
+        for _, sourcePath in ipairs(configPaths) do
+            ok, data = pcall(function()
+                return HttpService:JSONDecode(readfile(sourcePath))
+            end)
+            if ok and type(data) == "table" then break end
+            ok, data = false, nil
+        end
         if ok and type(data) == "table" then
             local kcU, kcE = keycodeFromName(data.keybindUI), keycodeFromName(data.keybindESP)
             if kcU then S.keybindUI = kcU end
@@ -224,9 +244,8 @@ local function loadConfig()
 end
 loadConfig()
 
-local function saveConfig()
-    if not HAS_FS then return false end
-    local data = {
+local function configSnapshot()
+    return {
         enabled = S.enabled, tierFlags = S.tierFlags, showUnknown = S.showUnknown,
         maxDist = S.maxDist, textSize = S.textSize, showName = S.showName,
         showTier = S.showTier, showPrice = S.showPrice, showDist = S.showDist,
@@ -237,12 +256,44 @@ local function saveConfig()
         updateRate = S.updateRate, accentIndex = S.accentIndex,
         keybindUI = S.keybindUI.Name, keybindESP = S.keybindESP.Name,
     }
-    local ok = pcall(function()
-        if not isfolder(CONFIG_DIR) then makefolder(CONFIG_DIR) end
-        writefile(CONFIG_FILE, HttpService:JSONEncode(data))
-    end)
-    return ok
 end
+
+local lastSavedConfigFingerprint = nil
+local function saveConfig()
+    if not HAS_FS then return false end
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode(configSnapshot())
+    end)
+    if not ok then return false end
+    local writeOk = pcall(function()
+        local folderReady = false
+        if type(isfolder) == "function" then
+            local folderOk, exists = pcall(isfolder, CONFIG_DIR)
+            folderReady = folderOk and exists == true
+        end
+        if not folderReady then pcall(makefolder, CONFIG_DIR) end
+        writefile(CONFIG_FILE, encoded)
+    end)
+    if writeOk then lastSavedConfigFingerprint = encoded end
+    return writeOk
+end
+
+-- Auto-save changed settings without requiring a manual save after every edit.
+-- This also migrates a loaded legacy JM config into the ZenX folder.
+task.spawn(function()
+    task.wait(2)
+    while true do
+        task.wait(2)
+        if HAS_FS then
+            local ok, encoded = pcall(function()
+                return HttpService:JSONEncode(configSnapshot())
+            end)
+            if ok and encoded ~= lastSavedConfigFingerprint then
+                saveConfig()
+            end
+        end
+    end
+end)
 
 --════════════════════════════════════════════════════════════════════════
 -- IDENTIFY
@@ -457,7 +508,7 @@ end
 local function ensureLabel(e)
     if e.bb then return end
     local bb = Instance.new("BillboardGui")
-    bb.Size = UDim2.fromOffset(360, 42)
+    bb.Size = UDim2.fromOffset(330, 40)
     bb.AlwaysOnTop = true
     bb.MaxDistance = S.maxDist
     bb.LightInfluence = 0
@@ -492,9 +543,9 @@ local function ensureLabel(e)
     pad.Parent = lbl
 
     local edge = Instance.new("UIStroke")
-    edge.Color = Color3.fromRGB(255, 125, 78)
-    edge.Thickness = 1
-    edge.Transparency = 0.58
+    edge.Color = Color3.fromRGB(70, 232, 205)
+    edge.Thickness = 1.15
+    edge.Transparency = 0.42
     edge.Parent = lbl
 
     local bgGradient = Instance.new("UIGradient")
@@ -505,7 +556,7 @@ local function ensureLabel(e)
     bgGradient.Rotation = 90
     bgGradient.Parent = lbl
 
-    e.bb, e.lbl = bb, lbl
+    e.bb, e.lbl, e.labelEdge = bb, lbl, edge
 end
 
 local function ensureHighlight(e)
@@ -547,6 +598,7 @@ end
 --════════════════════════════════════════════════════════════════════════
 
 local ACCENTS = {
+    {name = "ZenX",    a = Color3.fromRGB(70, 232, 205), b = Color3.fromRGB(255, 139, 91)},
     {name = "Ember",   a = Color3.fromRGB(255, 105, 58), b = Color3.fromRGB(190, 62, 34)},
     {name = "Forest",  a = Color3.fromRGB(0, 229, 160), b = Color3.fromRGB(0, 145, 105)},
     {name = "Nebula",  a = Color3.fromRGB(180, 100, 255), b = Color3.fromRGB(255, 100, 200)},
@@ -572,21 +624,23 @@ local viewY = (camera and camera.ViewportSize.Y) or 720
 -- Touch capability is the primary mobile signal; high-density Android displays can
 -- report a viewport wider than 1024 pixels even while still being a phone.
 local IS_MOBILE = UIS.TouchEnabled or viewX < 700
-local insetTopY, insetBottomY = 0, 0
+local insetTopY, insetBottomY, insetLeftX, insetRightX = 0, 0, 0, 0
 pcall(function()
     local topLeft, bottomRight = GuiService:GetGuiInset()
-    insetTopY = topLeft.Y
-    insetBottomY = bottomRight.Y
+    insetTopY, insetBottomY = topLeft.Y, bottomRight.Y
+    insetLeftX, insetRightX = topLeft.X, bottomRight.X
 end)
-local safeW = math.max(300, viewX - 20)
-local safeH = math.max(320, viewY - insetTopY - insetBottomY - 20)
+local safeW = math.max(300, viewX - insetLeftX - insetRightX - 24)
+local safeH = math.max(300, viewY - insetTopY - insetBottomY - 24)
+local MOBILE_PORTRAIT = IS_MOBILE and viewY > viewX
 local WIN_W = IS_MOBILE
-    and math.min(safeW, math.floor(safeW * 0.94))
+    and math.min(safeW, math.floor(safeW * (MOBILE_PORTRAIT and 0.93 or 0.89)))
     or math.min(safeW, math.max(620, math.floor(safeW * 0.76)))
 local WIN_H = IS_MOBILE
-    and math.min(safeH, math.max(320, math.floor(safeH * 0.70)))
-    or math.min(safeH, math.max(560, math.floor(safeH * 0.78)))
-local MOBILE_SIDE_W = math.clamp(math.floor(WIN_W * 0.18), 72, 220)
+    and math.min(safeH, math.max(MOBILE_PORTRAIT and 360 or 270,
+        math.floor(safeH * (MOBILE_PORTRAIT and 0.65 or 0.58))))
+    or math.min(safeH, math.max(520, math.floor(safeH * 0.76)))
+local MOBILE_SIDE_W = math.clamp(math.floor(WIN_W * 0.15), 58, 150)
 
 local function findPath(root, path)
     local current = root
@@ -646,21 +700,21 @@ end)
 if windOk then
     WindUI = windResult
 else
-    warn("JM Car ESP v11: WindUI could not be loaded: " .. tostring(windResult))
+    warn("ZenX: WindUI could not be loaded: " .. tostring(windResult))
 end
 
 local function toast(message)
     if WindUI and type(WindUI.Notify) == "function" then
         pcall(function()
             WindUI:Notify({
-                Title = "Junk Mechanics · Car ESP",
+                Title = "ZenX · Junk Mechanics",
                 Content = tostring(message),
                 Icon = "car-front",
                 Duration = 2.5,
             })
         end)
     else
-        warn("JM Car ESP: " .. tostring(message))
+        warn("ZenX: " .. tostring(message))
     end
 end
 
@@ -1291,7 +1345,7 @@ end
 local function applyTheme()
     if not WindUI then return end
     local accent = ACCENTS[math.clamp(math.floor(S.accentIndex or 1), 1, #ACCENTS)]
-    local themeName = "JM " .. tostring(accent.name)
+    local themeName = "ZenX " .. tostring(accent.name)
     pcall(function()
         WindUI:AddTheme({
             Name = themeName,
@@ -1545,9 +1599,16 @@ local function makeParagraphThumbnail(paragraph, imageId, color)
     local imageLabel = frame:FindFirstChildWhichIsA("ImageLabel", true)
     if not imageLabel then return end
     local fallback = color or TIER_COLOR[0]
-    imageLabel.ScaleType = Enum.ScaleType.Crop
+    imageLabel.ScaleType = Enum.ScaleType.Fit
     imageLabel.BackgroundColor3 = fallback
     imageLabel.BackgroundTransparency = 0
+    imageLabel.ImageTransparency = 0
+    imageLabel.ClipsDescendants = true
+    if not imageLabel:FindFirstChildOfClass("UICorner") then
+        local imageCorner = Instance.new("UICorner")
+        imageCorner.CornerRadius = UDim.new(0, 10)
+        imageCorner.Parent = imageLabel
+    end
 
     if not imageId then
         imageLabel.Image = ""
@@ -1580,7 +1641,7 @@ local function makeParagraph(tab, config, imageId, color)
         hubStats.Errors += 1
         return nil
     end
-    if imageId then makeParagraphThumbnail(paragraph, imageId, color) end
+    if imageId or color then makeParagraphThumbnail(paragraph, imageId, color) end
     return paragraph
 end
 
@@ -1597,34 +1658,38 @@ if WindUI then
     pcall(function() WindUI:SetNotificationLower(true) end)
 
     Window = WindUI:CreateWindow({
-        Title = "JUNK MECHANICS",
-        Author = "CAR ESP  /  ANALYTICS  ·  v11.1",
-        Icon = "car-front",
-        Folder = "JMCarESP_v11",
+        Title = "ZenX",
+        Author = "JUNK MECHANICS  /  VEHICLE INTELLIGENCE  ·  v11.2",
+        Icon = "hexagon",
+        Folder = "ZenX_CarESP_v11",
         Size = UDim2.fromOffset(WIN_W, WIN_H),
-        MinSize = Vector2.new(IS_MOBILE and math.min(300, WIN_W) or 560, IS_MOBILE and math.min(340, WIN_H) or 480),
-        MaxSize = Vector2.new(math.max(1200, WIN_W), math.max(1000, WIN_H)),
+        MinSize = Vector2.new(IS_MOBILE and math.min(260, WIN_W) or 560, IS_MOBILE and math.min(270, WIN_H) or 480),
+        MaxSize = Vector2.new(IS_MOBILE and safeW or math.max(1200, WIN_W), IS_MOBILE and safeH or math.max(1000, WIN_H)),
         ToggleKey = S.keybindUI,
-        Theme = "JM " .. tostring(ACCENTS[math.clamp(S.accentIndex or 1, 1, #ACCENTS)].name),
-        Transparent = true,
+        Theme = "ZenX " .. tostring(ACCENTS[math.clamp(S.accentIndex or 1, 1, #ACCENTS)].name),
+        Transparent = false,
         Resizable = not IS_MOBILE,
         SideBarWidth = IS_MOBILE and MOBILE_SIDE_W or 190,
         HideSearchBar = true,
         ScrollBarEnabled = true,
-        Topbar = {Height = IS_MOBILE and 50 or 54, ButtonsType = "Mac"},
+        Topbar = {Height = IS_MOBILE and 42 or 48, ButtonsType = "Mac"},
         OpenButton = {
             Enabled = true,
             Draggable = true,
             OnlyMobile = false,
-            Title = "JM HUB",
+            Title = "ZenX",
             CornerRadius = UDim.new(1, 0),
             StrokeThickness = 1.5,
-            Scale = IS_MOBILE and 0.72 or 0.62,
+            Scale = IS_MOBILE and 0.66 or 0.62,
             Color = ColorSequence.new(ACCENTS[1].a, ACCENTS[1].b),
         },
     })
 
     if Window then
+        pcall(function()
+            Window:Tag({Title = "ZENX", Color = ACCENTS[1].a})
+            Window:Tag({Title = "v11.2", Color = ACCENTS[1].b})
+        end)
         Window:OnOpen(function()
             panelOpen = true
             blur.Enabled = S.blurEnabled
@@ -1669,8 +1734,8 @@ if WindUI then
 
         -- DASHBOARD
         DashboardTab:Paragraph({
-            Title = "COMMAND OVERVIEW",
-            Desc = "Live player metrics  ·  garage intelligence  ·  junkyard economics",
+            Title = "ZENX COMMAND OVERVIEW",
+            Desc = "Live vehicle intelligence  ·  garage metrics  ·  junkyard economics",
         })
         local playerSection = addSection(DashboardTab, "PLAYER  /  ASSETS", true)
         local playerBlock = playerSection:Paragraph({Title = "PLAYER OVERVIEW", Desc = "Loading profile snapshot..."})
@@ -1777,11 +1842,10 @@ if WindUI then
                 local model, entry = item.model, item.entry
                 wanted[model] = true
                 local card = tpCards[model]
-                local description = string.format("T%d  ·  %s  ·  %s away\n%s",
+                local description = string.format("T%d  ·  %s  ·  %s away",
                     tonumber(entry.tier) or 0,
                     fmtPrice(tonumber(entry.price) or 0),
-                    fmtDist(item.distance),
-                    tostring(entry.slug))
+                    fmtDist(item.distance))
                 if card then
                     pcall(function()
                         setParagraphTitle(card, entry.name)
@@ -1795,7 +1859,7 @@ if WindUI then
                         Title = entry.name,
                         Desc = description,
                         Thumbnail = imageId and ("rbxassetid://" .. tostring(imageId)) or nil,
-                        ThumbnailSize = 78,
+                        ThumbnailSize = 54,
                         Buttons = {{
                             Title = "Teleport",
                             Icon = "navigation",
@@ -1934,7 +1998,7 @@ if WindUI then
                             Title = tostring(candidate.name or candidate.key or "Unknown vehicle"),
                             Desc = description,
                             Thumbnail = imageId and ("rbxassetid://" .. tostring(imageId)) or nil,
-                            ThumbnailSize = 76,
+                            ThumbnailSize = 54,
                             Buttons = {{
                                 Title = "Teleport",
                                 Icon = "navigation",
@@ -2243,7 +2307,7 @@ end)
 if WindUI and Window then
     updateEspStatus()
 else
-    warn("JM Car ESP v11: WindUI unavailable; ESP tracking will continue without a UI shell.")
+    warn("ZenX: WindUI unavailable; ESP tracking will continue without a UI shell.")
 end
 
 --════════════════════════════════════════════════════════════════════════
@@ -2328,6 +2392,10 @@ task.spawn(function()
                 if e.lbl.TextSize ~= labelSize then e.lbl.TextSize = labelSize end
                 local tc = e._buyable and e.color or COLOR_DIMTEXT
                 if e.lbl.TextColor3 ~= tc then e.lbl.TextColor3 = tc end
+                if e.labelEdge then
+                    local edgeColor = e._buyable and e.color or Color3.fromRGB(105, 115, 112)
+                    if e.labelEdge.Color ~= edgeColor then e.labelEdge.Color = edgeColor end
+                end
                 local fade = math.clamp(1 - alpha, 0, 0.85)
                 e.lbl.BackgroundTransparency = 0.20 + (fade * 0.48)
                 e.lbl.TextTransparency = fade * 0.45
@@ -2347,4 +2415,4 @@ end)
 --════════════════════════════════════════════════════════════════════════
 -- STARTUP
 --════════════════════════════════════════════════════════════════════════
-return { settings = S, tracked = tracked, catalog = CATALOG, weights = WEIGHTS, analytics = Analytics, stats = hubStats, window = Window }
+return { settings = S, tracked = tracked, catalog = CATALOG, weights = WEIGHTS, analytics = Analytics, stats = hubStats, window = Window, version = "11.2-ZenX" }
