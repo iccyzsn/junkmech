@@ -1,6 +1,6 @@
--- car_esp_v3.luau
+-- car_esp_v5.luau
 -- game: [UPD] Junk Mechanics | PlaceId 70435795041539
--- client context — fully mobile-compatible (SelectionBox + BillboardGui)
+-- Hardcoded catalog fallback, prompt-detection, junkyard weights, on-screen debug.
 -- toggle panel: RIGHT SHIFT   |   toggle ESP: DELETE
 
 local Players     = game:GetService("Players")
@@ -11,34 +11,116 @@ local TweenService= game:GetService("TweenService")
 local WS          = game:GetService("Workspace")
 local LP          = Players.LocalPlayer
 local PG          = LP:WaitForChild("PlayerGui")
-local Camera      = WS.CurrentCamera
 
--- catalog
-local VehicleData = require(RS.Shared.Data.Vehicles.Data)
-local TierMeta    = require(RS.Shared.Data.Junk.Tiers)
+-- ═══════════════════════════════════════════════════════════════════════
+-- 1. HARDCODED CATALOG (74 Cars from your HTML/PDF dump)
+-- ═══════════════════════════════════════════════════════════════════════
+local CATALOG = {
+    -- T1
+    ["volkswald-bite-classic"] = { name = "Volkswald Bite Classic", tier = 1, price = 8500 },
+    ["chevy"] = { name = "Chevlon Sparc", tier = 1, price = 9000 },
+    ["volkswagen-mk4"] = { name = "Volkswald Vetta MK4", tier = 1, price = 10500 },
+    ["expedition-2003"] = { name = "Falcon Experian", tier = 1, price = 12100 },
+    ["deep-warner"] = { name = "Deep Warner", tier = 1, price = 13500 },
+    ["civic"] = { name = "Hondo Civix", tier = 1, price = 14000 },
+    ["camry"] = { name = "Tonyoda Camrio", tier = 1, price = 16200 },
+    -- T2
+    ["cobalt"] = { name = "Chevlon Cobble", tier = 2, price = 23400 },
+    ["audi"] = { name = "Avanti A4", tier = 2, price = 30500 },
+    ["bmw-320i"] = { name = "Bavari 320i", tier = 2, price = 37700 },
+    ["sabre-900"] = { name = "Sabre 900 Turbo", tier = 2, price = 42000 },
+    ["volkswagen-mk7"] = { name = "Volkswald Golfo GTI MK7", tier = 2, price = 45000 },
+    ["el-paso"] = { name = "Chevlon El Paso SS", tier = 2, price = 47000 },
+    ["civix-rk"] = { name = "Civix RK", tier = 2, price = 48500 },
+    ["cooper-s"] = { name = "Minton Club S", tier = 2, price = 48500 },
+    ["bmw-e36"] = { name = "Bavari 325 E36", tier = 2, price = 52700 },
+    ["mazda-miata-na"] = { name = "Mizdo Miato", tier = 2, price = 52700 },
+    ["rx8"] = { name = "Mizdo XR-8", tier = 2, price = 52700 },
+    ["hondo-integral"] = { name = "Hondo Integral", tier = 2, price = 55700 },
+    ["revolution"] = { name = "Revolution", tier = 2, price = 56500 },
+    -- T3
+    ["subaru"] = { name = "Subari WRX", tier = 3, price = 60600 },
+    ["toyota-gr-corolla"] = { name = "Toyoda GR Corolo", tier = 3, price = 60600 },
+    ["ford"] = { name = "Falcon Foco RS", tier = 3, price = 75500 },
+    ["mustang"] = { name = "Falcon Stallion GT", tier = 3, price = 89000 },
+    ["falcon-f150"] = { name = "Falcon F-150 Thunderbolt", tier = 3, price = 98000 },
+    ["nissan"] = { name = "Nitson 350Z", tier = 3, price = 101800 },
+    ["toyota-supra-mk3"] = { name = "Tonyoda Supro", tier = 3, price = 101800 },
+    ["s2000"] = { name = "Hondo R2000", tier = 3, price = 104000 },
+    ["lexus-is350"] = { name = "Leksoh IZ 350", tier = 3, price = 105000 },
+    ["300-srt8"] = { name = "Crylon 300 S8", tier = 3, price = 113500 },
+    ["gro-juzge"] = { name = "GRO Juzge", tier = 3, price = 118000 },
+    ["camaro"] = { name = "Chevlon Camero SS", tier = 3, price = 125000 },
+    ["cadicol-bts-5"] = { name = "Cadicol BTS-5", tier = 3, price = 129000 },
+    ["dodge-charger"] = { name = "Bull Pursuit SRT 392", tier = 3, price = 135000 },
+    ["bavari-346-je"] = { name = "Bavari 346 Junk Edition", tier = 3, price = 150000 },
+    ["mercer-190i"] = { name = "Mercer 190i", tier = 3, price = 150000 },
+    ["bavaris-w2"] = { name = "Bavari W2", tier = 3, price = 175000 },
+    -- T4
+    ["corbeta-s6"] = { name = "Chevlon Corbeta S6", tier = 4, price = 167500 },
+    ["phoenix-firehawk"] = { name = "Phoenix Firehawk", tier = 4, price = 167500 },
+    ["aston-2018"] = { name = "Anto Marto", tier = 4, price = 196000 },
+    ["cobra-apt"] = { name = "Falcon Stallion Cobra APT", tier = 4, price = 215000 },
+    ["bmw"] = { name = "Bavari W4", tier = 4, price = 250000 },
+    ["pursuit-1970"] = { name = "Bull Pursuit R/T '70", tier = 4, price = 250000 },
+    ["honda-nsx"] = { name = "Hondo NZX", tier = 4, price = 284500 },
+    ["dtx-777"] = { name = "DTX 777", tier = 4, price = 300000 },
+    ["hot-rod"] = { name = "Falcon Deuce Roadster", tier = 4, price = 302000 },
+    ["fury"] = { name = "Plymont Fury", tier = 4, price = 302000 },
+    ["avanti-rz-k8"] = { name = "Avanti RZ K8", tier = 4, price = 320000 },
+    ["mercer-m21"] = { name = "Mercer M21", tier = 4, price = 320000 },
+    ["mercedes-sl650"] = { name = "Mercer SL650", tier = 4, price = 320000 },
+    ["deep-stormclaw"] = { name = "Deep Stormclaw", tier = 4, price = 340700 },
+    ["nissan-gtr"] = { name = "Nitson GR-T", tier = 4, price = 394000 },
+    ["viper-2016"] = { name = "Vipz-16", tier = 4, price = 450000 },
+    ["camero-priest"] = { name = "Chevlon Camero Priest", tier = 4, price = 525000 },
+    -- T5
+    ["mercedes"] = { name = "Mercer AMV TG-S", tier = 5, price = 619800 },
+    ["cobra-rt500"] = { name = "Falcon Stallion Cobra RT500", tier = 5, price = 705000 },
+    ["avanti-r8"] = { name = "Avanti R8", tier = 5, price = 728000 },
+    ["corbeta-sr1"] = { name = "Chevlon Corbeta SR1", tier = 5, price = 867500 },
+    ["bull-pursuit-hellhack"] = { name = "Bull Pursuit Hellhack", tier = 5, price = 920000 },
+    ["monarch-gxl"] = { name = "Mercer Monarch GXL", tier = 5, price = 930000 },
+    ["bullhorn-rt10"] = { name = "Bullhorn RT 10", tier = 5, price = 1000000 },
+    ["mclaren-570s"] = { name = "Loren 570Z", tier = 5, price = 1050000 },
+    ["ford-gt"] = { name = "Falcon TG", tier = 5, price = 1250000 },
+    ["deep-hellhack"] = { name = "Deep Hellhack", tier = 5, price = 1345000 },
+    ["leksoh-lpr"] = { name = "Leksoh LPR", tier = 5, price = 1380000 },
+    ["mclaren-765lt"] = { name = "Loren 765LZ", tier = 5, price = 1450000 },
+    ["cavaretti-512"] = { name = "Cavaretti Pelirogo 512", tier = 5, price = 1700000 },
+    ["ferdinand-119-cs"] = { name = "Ferdinand 119 CS", tier = 5, price = 2500000 },
+    ["ferdinand-119-rsr3"] = { name = "Ferdinand 119 RSR3", tier = 5, price = 2500000 },
+    ["mazda-787b"] = { name = "Mizdo 787B", tier = 5, price = 2500000 },
+    ["mosler-mt900"] = { name = "Mordell MT900", tier = 5, price = 2800000 },
+    ["pegaso-gallante"] = { name = "Pegaso Gallante SL", tier = 5, price = 3428000 },
+    ["pegaso-tornado-gro"] = { name = "Pegaso Tornado GRO", tier = 5, price = 3428000 },
+    ["mercer-tk-lt"] = { name = "Mercer TK-LT", tier = 5, price = 4500000 },
+}
 
-local SlugIndex = {}
-for slug, car in pairs(VehicleData) do
-    SlugIndex[slug] = {
-        tier   = car.Tier,
-        name   = car.DisplayName,
-        price  = car.Price,
-        profit = car.Profit,
-        engine = car.Mechanic and car.Mechanic.Engine or "?",
-    }
-end
+-- Pull live weights if possible, fallback to empty
+local WEIGHTS = {}
+pcall(function()
+    local JD = require(RS.Shared.Data.Junk.Junkyards)
+    for grade, cfg in pairs(JD) do
+        if type(cfg) == "table" and cfg.VehicleWeights then
+            for vId, weight in pairs(cfg.VehicleWeights) do
+                WEIGHTS[vId] = weight
+            end
+        end
+    end
+end)
 
-local function norm(s)
-    return (tostring(s):lower():gsub("[%s%-_%.]", ""))
-end
-
-local NameToSlug = {}
-for slug, info in pairs(SlugIndex) do
-    NameToSlug[norm(slug)]       = slug
-    NameToSlug[norm(info.name)]  = slug
+-- Normalizer
+local function norm(s) return (tostring(s):lower():gsub("[%s%-_%.]", "")) end
+local SlugIndex, NameToSlug = {}, {}
+for slug, info in pairs(CATALOG) do
+    SlugIndex[slug] = info
+    NameToSlug[norm(slug)] = slug
+    NameToSlug[norm(info.name)] = slug
 end
 
 local TIER_COLOR = {
+    [0] = Color3.fromRGB(160, 160, 160),
     [1] = Color3.fromRGB(220, 220, 220),
     [2] = Color3.fromRGB(140, 255, 140),
     [3] = Color3.fromRGB(120, 220, 255),
@@ -47,82 +129,95 @@ local TIER_COLOR = {
 }
 
 local S = {
-    enabled     = true,
-    tierFlags   = { true, true, true, true, true },
-    maxDist     = 2000,
-    showName    = true,
-    showTier    = true,
-    showPrice   = true,
-    showDist    = true,
-    showEngine  = false,
-    textSize    = 14,
-    fade        = true,
+    enabled = true, tierFlags = { true, true, true, true, true },
+    showUnknown = true, maxDist = 2000, textSize = 14,
+    showName = true, showTier = true, showPrice = true, showDist = true,
 }
 
--- Identify: tries Attributes, StringValues, exact Name, and partial Name
-local function identifyFromModel(model)
-    local attrs = {"CarId", "Slug", "Type", "Id", "VehicleId", "Model", "Car", "Name"}
-    for _, key in ipairs(attrs) do
+-- ═══════════════════════════════════════════════════════════════════════
+-- 2. IDENTIFICATION & SCANNING
+-- ═══════════════════════════════════════════════════════════════════════
+local function identifyVehicle(model)
+    -- Attr check
+    for _, key in ipairs({"CarId", "Slug", "Type", "Id", "VehicleId", "Model", "Car", "Name", "Vehicle"}) do
         local v = model:GetAttribute(key)
         if type(v) == "string" then
             local s = SlugIndex[v] and v or NameToSlug[norm(v)]
             if s then return s end
         end
     end
-    for _, key in ipairs(attrs) do
-        local c = model:FindFirstChild(key, true)
-        if c and c:IsA("StringValue") then
-            local s = SlugIndex[c.Value] and c.Value or NameToSlug[norm(c.Value)]
+    -- Value object check
+    for _, desc in ipairs(model:GetDescendants()) do
+        if desc:IsA("StringValue") or desc:IsA("ObjectValue") then
+            local val = desc.Value
+            local s = nil
+            if type(val) == "string" then
+                s = SlugIndex[val] and val or NameToSlug[norm(val)]
+            elseif typeof(val) == "Instance" then
+                s = SlugIndex[val.Name] and val.Name or NameToSlug[norm(val.Name)]
+            end
             if s then return s end
         end
     end
+    -- Name check
     local n = norm(model.Name)
     if NameToSlug[n] then return NameToSlug[n] end
-
     for slug, info in pairs(SlugIndex) do
-        if n:find(norm(slug)) or n:find(norm(info.name)) then
-            return slug
+        if n:find(norm(slug)) or n:find(norm(info.name)) then return slug end
+    end
+    return nil
+end
+
+local function getVehicleModel(inst)
+    if inst:IsA("VehicleSeat") or inst:IsA("Seat") then
+        local p = inst.Parent
+        while p and p ~= WS do
+            if p:IsA("Model") then return p end
+            p = p.Parent
+        end
+    end
+    if inst:IsA("Model") then
+        -- Has a seat
+        if inst:FindFirstChildWhichIsA("VehicleSeat", true) or inst:FindFirstChildWhichIsA("Seat", true) then
+            return inst
+        end
+        -- Has a prompt (like "Drive")
+        local pr = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+        if pr and (pr.ActionText:lower():find("drive") or pr.ActionText:lower():find("enter")) then
+            return inst
+        end
+        -- Name matches catalog
+        local n = norm(inst.Name)
+        if NameToSlug[n] then return inst end
+        for slug, info in pairs(SlugIndex) do
+            if n:find(norm(slug)) or n:find(norm(info.name)) then return inst end
         end
     end
     return nil
 end
 
--- Walk up to find a Model containing a Seat/VehicleSeat
-local function resolveAndIdentify(inst)
-    if not (inst:IsA("Model") or inst:IsA("BasePart")) then return nil end
-    local candidate = inst
-    for _ = 1, 6 do
-        if candidate:IsA("Model") then
-            local hasSeat = candidate:FindFirstChildWhichIsA("VehicleSeat", true) or candidate:FindFirstChildWhichIsA("Seat", true)
-            if hasSeat then
-                local slug = identifyFromModel(candidate)
-                if slug then return candidate, slug end
-            end
-        end
-        local p = candidate.Parent
-        if not p or p == WS then return nil end
-        candidate = p
-    end
-    return nil
+local function isPlayerCharacter(model)
+    if model == LP.Character then return true end
+    return Players:GetPlayerFromCharacter(model) ~= nil
 end
 
-local function isOwnModel(model)
-    local char = LP.Character
-    if not char then return false end
-    return model == char or model:IsDescendantOf(char)
-end
-
+-- ═══════════════════════════════════════════════════════════════════════
+-- 3. TRACKER & DRAWING (SelectionBox)
+-- ═══════════════════════════════════════════════════════════════════════
 local tracked = {}
 
 local function makeEntry(model, slug)
-    local info  = SlugIndex[slug]
-    local color = TIER_COLOR[info.tier] or Color3.new(1, 1, 1)
-    local primaryPart = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
-    if not primaryPart then return nil end
+    local info, color, tier
+    if slug then
+        info, tier = SlugIndex[slug], SlugIndex[slug].tier
+        color = TIER_COLOR[tier] or TIER_COLOR[0]
+    else
+        info, tier = { name = "Unknown Car", price = 0 }, 0
+        color = TIER_COLOR[0]
+    end
 
-    local entry = { slug = slug, tier = info.tier, color = color, primaryPart = primaryPart }
+    local entry = { slug = slug, tier = tier, color = color, name = info.name, price = info.price, weight = WEIGHTS[slug] }
 
-    -- Fallback that works on 100% of mobile executors
     local sel = Instance.new("SelectionBox")
     sel.Adornee = model
     sel.LineThickness = 2
@@ -134,9 +229,9 @@ local function makeEntry(model, slug)
     entry.sel = sel
 
     local bb = Instance.new("BillboardGui")
-    bb.Adornee = primaryPart
-    bb.Size = UDim2.fromOffset(260, 24)
-    bb.StudsOffset = Vector3.new(0, 3, 0)
+    bb.Adornee = model
+    bb.Size = UDim2.fromOffset(280, 26)
+    bb.StudsOffset = Vector3.new(0, 4, 0)
     bb.AlwaysOnTop = true
     bb.MaxDistance = S.maxDist
     bb.LightInfluence = 0
@@ -146,11 +241,8 @@ local function makeEntry(model, slug)
     lbl.BackgroundTransparency = 1
     lbl.TextColor3 = color
     lbl.TextStrokeTransparency = 0
-    lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
-    lbl.TextScaled = false
     lbl.Font = Enum.Font.Code
     lbl.TextSize = S.textSize
-    lbl.Text = ""
     lbl.Parent = bb
     bb.Parent = PG
     entry.bb = bb
@@ -162,30 +254,29 @@ end
 local function unregister(model)
     local e = tracked[model]
     if not e then return end
-    e.sel:Destroy()
-    e.bb:Destroy()
+    if e.sel then e.sel:Destroy() end
+    if e.bb then e.bb:Destroy() end
     tracked[model] = nil
 end
 
 local function tryRegister(inst)
-    if inst:IsA("Model") and tracked[inst] then return end
-    local model, slug = resolveAndIdentify(inst)
-    if not model or not slug or tracked[model] then return end
-    if isOwnModel(model) then return end
+    local model = getVehicleModel(inst)
+    if not model or tracked[model] or isPlayerCharacter(model) then return end
+    local slug = identifyVehicle(model)
     local e = makeEntry(model, slug)
     if e then tracked[model] = e end
 end
 
 local function fullRescan()
     for _, inst in ipairs(WS:GetDescendants()) do
-        if inst:IsA("VehicleSeat") or inst:IsA("Model") or inst:IsA("Seat") then
+        if inst:IsA("Model") or inst:IsA("Seat") or inst:IsA("VehicleSeat") then
             tryRegister(inst)
         end
     end
 end
 
 WS.DescendantAdded:Connect(function(inst)
-    if inst:IsA("VehicleSeat") or inst:IsA("Model") or inst:IsA("Seat") then
+    if inst:IsA("Model") or inst:IsA("Seat") or inst:IsA("VehicleSeat") then
         task.defer(tryRegister, inst)
     end
 end)
@@ -200,44 +291,19 @@ task.spawn(function()
         for model in pairs(tracked) do
             if not model.Parent then unregister(model) end
         end
-        for _, inst in ipairs(WS:GetChildren()) do
-            if inst:IsA("Model") and not tracked[inst] then tryRegister(inst) end
+        for _, inst in ipairs(WS:GetDescendants()) do
+            if (inst:IsA("Model") or inst:IsA("Seat") or inst:IsA("VehicleSeat")) and not tracked[inst] then
+                tryRegister(inst)
+            end
         end
     end
 end)
 
 fullRescan()
 
--- Diagnostic Tool
-local function debugWorkspace()
-    print("=== [ESP DEBUG] Scanning Workspace ===")
-    local count = 0
-    for _, inst in ipairs(WS:GetDescendants()) do
-        if inst:IsA("Model") then
-            local hasSeat = inst:FindFirstChildWhichIsA("VehicleSeat", true) or inst:FindFirstChildWhichIsA("Seat", true)
-            if hasSeat then
-                count = count + 1
-                print(string.format("Model: %s", inst:GetFullName()))
-                local attrs = inst:GetAttributes()
-                local hasAttrs = false
-                for k, v in pairs(attrs) do
-                    if not hasAttrs then print("  Attributes:") hasAttrs = true end
-                    print("   ", k, v)
-                end
-                local slug = identifyFromModel(inst)
-                if slug then
-                    print("  -> Matched to slug:", slug)
-                else
-                    print("  -> FAILED TO MATCH (check Name/Attributes)")
-                end
-            end
-        end
-    end
-    print("Total vehicle models found:", count)
-    print("=====================================")
-end
-
--- Renderer
+-- ═══════════════════════════════════════════════════════════════════════
+-- 4. RENDER LOOP
+-- ═══════════════════════════════════════════════════════════════════════
 local function modelCenter(model)
     local ok, cf = pcall(function() return model:GetBoundingBox() end)
     if ok and cf then return cf.Position end
@@ -254,50 +320,49 @@ RunService.RenderStepped:Connect(function()
     local myPos = char and char:FindFirstChild("HumanoidRootPart") and char.HumanoidRootPart.Position or nil
 
     for model, e in pairs(tracked) do
-        local info = SlugIndex[e.slug]
-        local visible = false
-        local dist = 0
-        
-        if S.enabled and model.Parent and S.tierFlags[e.tier] then
+        local visible, dist = false, 0
+        local passFilter = S.tierFlags[e.tier]
+        if e.tier == 0 and not S.showUnknown then passFilter = false end
+
+        if S.enabled and model.Parent and passFilter then
             dist = myPos and (modelCenter(model) - myPos).Magnitude or 0
-            if dist <= S.maxDist then
-                visible = true
-            end
+            if dist <= S.maxDist then visible = true end
         end
 
         if not visible then
-            e.sel.Transparency = 1
-            e.bb.Enabled = false
+            if e.sel then e.sel.Transparency = 1 end
+            if e.bb then e.bb.Enabled = false end
             continue
         end
 
         local alpha = 1
-        if S.fade and S.maxDist > 0 then
-            alpha = math.clamp(1 - (dist / S.maxDist), 0.15, 1)
-        end
+        if dist > 0 then alpha = math.clamp(1 - (dist / S.maxDist), 0.15, 1) end
 
         local parts = {}
-        if S.showName then table.insert(parts, info.name) end
-        if S.showTier then table.insert(parts, "[T" .. e.tier .. "]") end
-        if S.showPrice then table.insert(parts, "$" .. tostring(info.price)) end
-        if S.showEngine and info.engine ~= "?" then table.insert(parts, info.engine) end
+        if S.showName then table.insert(parts, e.name) end
+        if S.showTier then table.insert(parts, e.tier > 0 and ("[T" .. e.tier .. "]") or "[?]") end
+        if S.showPrice and e.price > 0 then table.insert(parts, "$" .. tostring(e.price)) end
+        if e.weight then table.insert(parts, string.format("W:%.3f", e.weight)) end
         local text = table.concat(parts, " ")
         if S.showDist then text = text .. " | " .. fmtDist(dist) end
 
-        e.sel.Transparency = 1 - alpha
-        e.bb.Enabled = true
-        e.lbl.Text = text
-        e.lbl.TextSize = S.textSize
-        e.lbl.TextColor3 = e.color
+        if e.sel then e.sel.Transparency = 1 - alpha end
+        if e.bb then
+            e.bb.Enabled = true
+            e.lbl.Text = text
+            e.lbl.TextSize = S.textSize
+            e.lbl.TextColor3 = e.color
+        end
     end
 end)
 
--- GUI
+-- ═══════════════════════════════════════════════════════════════════════
+-- 5. UI
+-- ═══════════════════════════════════════════════════════════════════════
 local gui = Instance.new("ScreenGui")
-gui.Name = "JMCarESP"
+gui.Name = "JMCarESP_v5"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.DisplayOrder = 100
 gui.Parent = PG
 
@@ -307,44 +372,28 @@ local function corner(inst, r)
     c.Parent = inst
 end
 
-local function stroke(inst, col, th)
-    local s = Instance.new("UIStroke")
-    s.Color = col or Color3.fromRGB(60, 60, 70)
-    s.Thickness = th or 1
-    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    s.Parent = inst
-end
-
-local BG_DARK    = Color3.fromRGB(18, 18, 22)
-local BG_MID     = Color3.fromRGB(28, 28, 34)
-local BG_LIGHT   = Color3.fromRGB(38, 38, 46)
-local TXT_MAIN   = Color3.fromRGB(230, 230, 235)
-local TXT_DIM    = Color3.fromRGB(150, 150, 160)
-local ACCENT     = Color3.fromRGB(120, 200, 255)
+local BG_DARK, BG_MID = Color3.fromRGB(18, 18, 22), Color3.fromRGB(28, 28, 34)
+local TXT_MAIN, TXT_DIM = Color3.fromRGB(230, 230, 235), Color3.fromRGB(150, 150, 160)
 
 local panel = Instance.new("Frame")
-panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(280, 520)
+panel.Size = UDim2.fromOffset(280, 540)
 panel.Position = UDim2.fromOffset(20, 60)
 panel.BackgroundColor3 = BG_DARK
 panel.BackgroundTransparency = 0.05
-panel.BorderSizePixel = 0
-panel.Active = true
 panel.ClipsDescendants = true
 panel.Parent = gui
-corner(panel, 10); stroke(panel, Color3.fromRGB(50, 50, 60), 1)
+corner(panel, 10)
 
 local header = Instance.new("Frame")
 header.Size = UDim2.new(1, 0, 0, 34)
 header.BackgroundColor3 = BG_MID
-header.BorderSizePixel = 0
 header.Parent = panel
 
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -70, 1, 0)
 title.Position = UDim2.fromOffset(10, 0)
 title.BackgroundTransparency = 1
-title.Text = "Junk Mech · Car ESP (0)"
+title.Text = "Junk Mech · Car ESP v5 (0)"
 title.TextColor3 = TXT_MAIN
 title.TextSize = 13
 title.Font = Enum.Font.Code
@@ -359,20 +408,17 @@ toggleESP.Text = "ON"
 toggleESP.TextColor3 = Color3.new(1, 1, 1)
 toggleESP.TextSize = 12
 toggleESP.Font = Enum.Font.Code
-toggleESP.BorderSizePixel = 0
-toggleESP.AutoButtonColor = false
 toggleESP.Parent = header
 corner(toggleESP, 4)
 
 local minimizeBtn = Instance.new("TextButton")
 minimizeBtn.Size = UDim2.fromOffset(22, 22)
 minimizeBtn.Position = UDim2.new(1, -62, 0, 6)
-minimizeBtn.BackgroundColor3 = BG_LIGHT
+minimizeBtn.BackgroundColor3 = BG_MID
 minimizeBtn.Text = "–"
 minimizeBtn.TextColor3 = TXT_MAIN
 minimizeBtn.TextSize = 14
 minimizeBtn.Font = Enum.Font.Code
-minimizeBtn.BorderSizePixel = 0
 minimizeBtn.Parent = header
 corner(minimizeBtn, 4)
 
@@ -384,7 +430,6 @@ closeBtn.Text = "×"
 closeBtn.TextColor3 = Color3.new(1, 1, 1)
 closeBtn.TextSize = 14
 closeBtn.Font = Enum.Font.Code
-closeBtn.BorderSizePixel = 0
 closeBtn.Parent = header
 corner(closeBtn, 4)
 
@@ -392,26 +437,21 @@ local body = Instance.new("ScrollingFrame")
 body.Size = UDim2.new(1, 0, 1, -34)
 body.Position = UDim2.fromOffset(0, 34)
 body.BackgroundTransparency = 1
-body.BorderSizePixel = 0
 body.ScrollBarThickness = 4
-body.ScrollBarImageColor3 = ACCENT
-body.CanvasSize = UDim2.new(0, 0, 0, 0)
 body.AutomaticCanvasSize = Enum.AutomaticSize.Y
 body.Parent = panel
 
 local list = Instance.new("UIListLayout")
 list.Padding = UDim.new(0, 4)
-list.SortOrder = Enum.SortOrder.LayoutOrder
 list.Parent = body
 
 local padB = Instance.new("UIPadding")
 padB.PaddingTop = UDim.new(0, 8)
 padB.PaddingLeft = UDim.new(0, 10)
 padB.PaddingRight = UDim.new(0, 10)
-padB.PaddingBottom = UDim.new(0, 8)
 padB.Parent = body
 
-local function sectionLabel(text, order)
+local function sectionLabel(text)
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, 0, 0, 18)
     lbl.BackgroundTransparency = 1
@@ -420,18 +460,15 @@ local function sectionLabel(text, order)
     lbl.TextSize = 11
     lbl.Font = Enum.Font.Code
     lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.LayoutOrder = order
     lbl.Parent = body
-    return lbl
 end
 
-local function tierRow(order)
+local function tierRow()
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 28)
     row.BackgroundTransparency = 1
-    row.LayoutOrder = order
     row.Parent = body
-
+    
     local layout = Instance.new("UIListLayout")
     layout.FillDirection = Enum.FillDirection.Horizontal
     layout.Padding = UDim.new(0, 4)
@@ -446,12 +483,8 @@ local function tierRow(order)
         b.TextColor3 = Color3.new(1, 1, 1)
         b.TextSize = 12
         b.Font = Enum.Font.Code
-        b.BorderSizePixel = 0
-        b.AutoButtonColor = false
-        b.LayoutOrder = tierId
         b.Parent = row
         corner(b, 4)
-        stroke(b, TIER_COLOR[tierId], 1)
 
         local function refresh()
             local on = S.tierFlags[tierId]
@@ -465,17 +498,13 @@ local function tierRow(order)
             refresh()
         end)
     end
-    return row
 end
 
-local function toggleRow(label, order, getter, setter)
+local function toggleRow(label, getter, setter)
     local btn = Instance.new("TextButton")
     btn.Size = UDim2.new(1, 0, 0, 26)
     btn.BackgroundColor3 = BG_MID
     btn.Text = ""
-    btn.BorderSizePixel = 0
-    btn.AutoButtonColor = false
-    btn.LayoutOrder = order
     btn.Parent = body
     corner(btn, 4)
 
@@ -494,7 +523,6 @@ local function toggleRow(label, order, getter, setter)
     ind.Size = UDim2.fromOffset(30, 16)
     ind.Position = UDim2.new(1, -40, 0.5, -8)
     ind.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
-    ind.BorderSizePixel = 0
     ind.Parent = btn
     corner(ind, 8)
 
@@ -502,7 +530,6 @@ local function toggleRow(label, order, getter, setter)
     knob.Size = UDim2.fromOffset(12, 12)
     knob.Position = UDim2.fromOffset(2, 2)
     knob.BackgroundColor3 = Color3.new(1, 1, 1)
-    knob.BorderSizePixel = 0
     knob.Parent = ind
     corner(knob, 6)
 
@@ -519,15 +546,12 @@ local function toggleRow(label, order, getter, setter)
         setter(not getter())
         refresh()
     end)
-    return btn
 end
 
-local function sliderRow(label, order, min, max, getter, setter, isFloat)
+local function sliderRow(label, min, max, getter, setter)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 34)
     row.BackgroundColor3 = BG_MID
-    row.BorderSizePixel = 0
-    row.LayoutOrder = order
     row.Parent = body
     corner(row, 4)
 
@@ -545,14 +569,12 @@ local function sliderRow(label, order, min, max, getter, setter, isFloat)
     track.Size = UDim2.new(1, -20, 0, 4)
     track.Position = UDim2.new(0, 10, 1, -10)
     track.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
-    track.BorderSizePixel = 0
     track.Parent = row
     corner(track, 2)
 
     local fill = Instance.new("Frame")
     fill.Size = UDim2.new(0, 0, 1, 0)
-    fill.BackgroundColor3 = ACCENT
-    fill.BorderSizePixel = 0
+    fill.BackgroundColor3 = Color3.fromRGB(120, 200, 255)
     fill.Parent = track
     corner(fill, 2)
 
@@ -560,8 +582,7 @@ local function sliderRow(label, order, min, max, getter, setter, isFloat)
         local v = getter()
         local a = (v - min) / (max - min)
         fill.Size = UDim2.new(a, 0, 1, 0)
-        lbl.Text = ("%s: %s"):format(label,
-            isFloat and ("%.2f"):format(v) or tostring(v))
+        lbl.Text = string.format("%s: %d", label, v)
     end
     refresh()
 
@@ -570,8 +591,7 @@ local function sliderRow(label, order, min, max, getter, setter, isFloat)
         local abs = track.AbsolutePosition.X
         local wid = track.AbsoluteSize.X
         local a = math.clamp((x - abs) / wid, 0, 1)
-        local v = min + a * (max - min)
-        if not isFloat then v = math.floor(v + 0.5) end
+        local v = math.floor(min + a * (max - min) + 0.5)
         setter(v)
         refresh()
     end
@@ -592,47 +612,43 @@ local function sliderRow(label, order, min, max, getter, setter, isFloat)
             dragging = false
         end
     end)
-
-    return row
 end
 
-sectionLabel("TIERS", 1)
-tierRow(2)
+sectionLabel("TIERS")
+tierRow()
+toggleRow("Show Unknown Cars", function() return S.showUnknown end, function(v) S.showUnknown = v end)
 
-sectionLabel("FIELDS", 10)
-toggleRow("Name",    11, function() return S.showName   end, function(v) S.showName   = v end)
-toggleRow("Tier",    12, function() return S.showTier   end, function(v) S.showTier   = v end)
-toggleRow("Price",   13, function() return S.showPrice  end, function(v) S.showPrice  = v end)
-toggleRow("Distance",14, function() return S.showDist   end, function(v) S.showDist   = v end)
-toggleRow("Engine",  15, function() return S.showEngine end, function(v) S.showEngine = v end)
+sectionLabel("FIELDS")
+toggleRow("Name",     function() return S.showName   end, function(v) S.showName   = v end)
+toggleRow("Tier",     function() return S.showTier   end, function(v) S.showTier   = v end)
+toggleRow("Price",    function() return S.showPrice  end, function(v) S.showPrice  = v end)
+toggleRow("Distance", function() return S.showDist   end, function(v) S.showDist   = v end)
 
-sectionLabel("STYLE", 20)
-toggleRow("Distance fade", 23,
-    function() return S.fade end,
-    function(v) S.fade = v end)
+sectionLabel("RANGE")
+sliderRow("Max distance", 50, 5000, function() return S.maxDist end, function(v) S.maxDist = v end)
 
-sectionLabel("RANGE", 30)
-sliderRow("Max distance", 31, 50, 5000, function() return S.maxDist end, function(v) S.maxDist = v end, false)
-sliderRow("Text size",    32, 8, 28,   function() return S.textSize end, function(v) S.textSize = v end, false)
-
-sectionLabel("DEBUG", 40)
+sectionLabel("DEBUG")
 local debugBtn = Instance.new("TextButton")
 debugBtn.Size = UDim2.new(1, 0, 0, 26)
 debugBtn.BackgroundColor3 = Color3.fromRGB(160, 60, 60)
-debugBtn.Text = "Print Workspace Models to Console"
+debugBtn.Text = "Print Visible Models to Console"
 debugBtn.TextColor3 = Color3.new(1, 1, 1)
 debugBtn.TextSize = 11
 debugBtn.Font = Enum.Font.Code
-debugBtn.BorderSizePixel = 0
-debugBtn.AutoButtonColor = false
-debugBtn.LayoutOrder = 41
 debugBtn.Parent = body
 corner(debugBtn, 4)
-
-debugBtn.MouseButton1Click:Connect(debugWorkspace)
+debugBtn.MouseButton1Click:Connect(function()
+    print("=== [ESP v5 DEBUG] ===")
+    for model, e in pairs(tracked) do
+        if model.Parent then
+            print(string.format("[%s] %s | Weight: %s", e.tier, model.Name, tostring(e.weight)))
+        end
+    end
+    print("Total tracked:", #tracked)
+end)
 
 local function setPanelState(open)
-    local target = open and UDim2.fromOffset(280, 520) or UDim2.fromOffset(280, 34)
+    local target = open and UDim2.fromOffset(280, 540) or UDim2.fromOffset(280, 34)
     panel:TweenSize(target, Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.2, true)
     body.Visible = open
 end
@@ -665,13 +681,12 @@ do
     end)
 end
 
--- update counter
 task.spawn(function()
     while true do
         task.wait(0.5)
         local count = 0
         for _ in pairs(tracked) do count = count + 1 end
-        title.Text = string.format("Junk Mech · Car ESP (%d)", count)
+        title.Text = string.format("Junk Mech · Car ESP v5 (%d)", count)
     end
 end)
 
@@ -689,6 +704,7 @@ end)
 return {
     settings = S,
     tracked = tracked,
-    rescan = fullRescan,
-    debug = debugWorkspace
+    catalog = CATALOG,
+    weights = WEIGHTS,
+    rescan = fullRescan
 }
