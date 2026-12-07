@@ -2,37 +2,20 @@
 -- car_esp_v10.luau
 -- game: [UPD] Junk Mechanics | PlaceId 70435795041539
 --
--- v10 CHANGELOG (on top of v9)
---   TELEPORT : New sidebar tab. Every car tracked in the world gets a live 3D
---              thumbnail card (ViewportFrame of the actual model) with name,
---              price, tier and live distance. Click a card to teleport to the
---              nearest instance of that car. Cards appear/disappear as cars
---              spawn/despawn; models that cannot be cloned fall back to a
---              tier-colored plate so the grid always works.
---   UI       : LITTLEBEE-style layout - left sidebar navigation + content
---              pane on the right, dark-green fintech palette by default
---              (new "Forest" accent, 6 palettes now). All v9 tabs kept.
---   MOBILE   : Auto-detects phones/tablets (small viewport and/or touch).
---              Window becomes compact and screen-centered, sidebar narrows,
---              teleport grid stays 2-column with the same look. Dragging is
---              clamped to the screen on both axes (mouse + touch).
---   CATALOG  : Verified against the full 74-vehicle list (names, tiers,
---              prices all match).
---
--- v9 NOTES
---   PERF    : - Highlight + Billboard are created LAZILY (only for cars that
---               actually become visible). Unknown/off-screen cars cost ~0.
---             - Bounding-box scan removed from the render loop; the root part
---               and the seat are cached once at registration. Distance, speed
---               and occupancy checks now touch a single cached instance.
---             - Junkyard detection cached per-car (hierarchy rarely changes).
---             - All label / highlight property writes are change-guarded:
---               nothing is written to the GPU unless a value really changed.
---             - Reused scratch tables (visibleList / textParts) - no GC churn.
---             - Screen blur is now OPTIONAL and OFF by default (big FPS win).
---             - Update rate adjustable in Settings (default 10 Hz).
---   KEYS    : RIGHT SHIFT = toggle panel (rebindable) | DELETE = toggle ESP
---             (rebindable) - set them in the Settings tab.
+-- v10.1 PATCH
+--   * Fixed: _visible never set true — hide path was dead
+--   * Fixed: pcall error-string passed to clone:Destroy()
+--   * Fixed: _dist stale for out-of-range cars (broke teleport nearest)
+--   * Fixed: fmtPrice leading comma on 3-digit values
+--   * Fixed: keybind capture surviving panel close / config load
+--   * Fixed: blur not synced on boot / minimize
+--   * Fixed: duplicate blur + gui on re-execute
+--   * Fixed: seat-overbroad vehicle registration
+--   * Fixed: label truncation, dropdown outside-click, DriveSeat type
+--   * Fixed: junkyard cache invalidation (5s TTL)
+--   * Added: per-car ImageLabel thumbnails via decal asset id
+--   * UI: deeper forest palette, gradient nav, glowing active state
+--   * UI: rounded dark ESP label pills, distance fade preserved
 --════════════════════════════════════════════════════════════════════════
 
 local Players      = game:GetService("Players")
@@ -48,83 +31,83 @@ local LP = Players.LocalPlayer
 local PG = LP:WaitForChild("PlayerGui")
 
 --════════════════════════════════════════════════════════════════════════
--- HARDCODED CATALOG
+-- CATALOG  (image ids sourced from the html catalog dump)
 --════════════════════════════════════════════════════════════════════════
 local CATALOG = {
-    ["volkswald-bite-classic"]={name="Volkswald Bite Classic",tier=1,price=8500},
-    ["chevy"]={name="Chevlon Sparc",tier=1,price=9000},
-    ["volkswagen-mk4"]={name="Volkswald Vetta MK4",tier=1,price=10500},
-    ["expedition-2003"]={name="Falcon Experian",tier=1,price=12100},
-    ["deep-warner"]={name="Deep Warner",tier=1,price=13500},
-    ["civic"]={name="Hondo Civix",tier=1,price=14000},
-    ["camry"]={name="Tonyoda Camrio",tier=1,price=16200},
-    ["cobalt"]={name="Chevlon Cobble",tier=2,price=23400},
-    ["audi"]={name="Avanti A4",tier=2,price=30500},
-    ["bmw-320i"]={name="Bavari 320i",tier=2,price=37700},
-    ["sabre-900"]={name="Sabre 900 Turbo",tier=2,price=42000},
-    ["volkswagen-mk7"]={name="Volkswald Golfo GTI MK7",tier=2,price=45000},
-    ["el-paso"]={name="Chevlon El Paso SS",tier=2,price=47000},
-    ["civix-rk"]={name="Civix RK",tier=2,price=48500},
-    ["cooper-s"]={name="Minton Club S",tier=2,price=48500},
-    ["bmw-e36"]={name="Bavari 325 E36",tier=2,price=52700},
-    ["mazda-miata-na"]={name="Mizdo Miato",tier=2,price=52700},
-    ["rx8"]={name="Mizdo XR-8",tier=2,price=52700},
-    ["hondo-integral"]={name="Hondo Integral",tier=2,price=55700},
-    ["revolution"]={name="Revolution",tier=2,price=56500},
-    ["subaru"]={name="Subari WRX",tier=3,price=60600},
-    ["toyota-gr-corolla"]={name="Toyoda GR Corolo",tier=3,price=60600},
-    ["ford"]={name="Falcon Foco RS",tier=3,price=75500},
-    ["mustang"]={name="Falcon Stallion GT",tier=3,price=89000},
-    ["falcon-f150"]={name="Falcon F-150 Thunderbolt",tier=3,price=98000},
-    ["nissan"]={name="Nitson 350Z",tier=3,price=101800},
-    ["toyota-supra-mk3"]={name="Tonyoda Supro",tier=3,price=101800},
-    ["s2000"]={name="Hondo R2000",tier=3,price=104000},
-    ["lexus-is350"]={name="Leksoh IZ 350",tier=3,price=105000},
-    ["300-srt8"]={name="Crylon 300 S8",tier=3,price=113500},
-    ["gro-juzge"]={name="GRO Juzge",tier=3,price=118000},
-    ["camaro"]={name="Chevlon Camero SS",tier=3,price=125000},
-    ["cadicol-bts-5"]={name="Cadicol BTS-5",tier=3,price=129000},
-    ["dodge-charger"]={name="Bull Pursuit SRT 392",tier=3,price=135000},
-    ["bavari-346-je"]={name="Bavari 346 Junk Edition",tier=3,price=150000},
-    ["mercer-190i"]={name="Mercer 190i",tier=3,price=150000},
-    ["bavaris-w2"]={name="Bavari W2",tier=3,price=175000},
-    ["corbeta-s6"]={name="Chevlon Corbeta S6",tier=4,price=167500},
-    ["phoenix-firehawk"]={name="Phoenix Firehawk",tier=4,price=167500},
-    ["aston-2018"]={name="Anto Marto",tier=4,price=196000},
-    ["cobra-apt"]={name="Falcon Stallion Cobra APT",tier=4,price=215000},
-    ["bmw"]={name="Bavari W4",tier=4,price=250000},
-    ["pursuit-1970"]={name="Bull Pursuit R/T '70",tier=4,price=250000},
-    ["honda-nsx"]={name="Hondo NZX",tier=4,price=284500},
-    ["dtx-777"]={name="DTX 777",tier=4,price=300000},
-    ["hot-rod"]={name="Falcon Deuce Roadster",tier=4,price=302000},
-    ["fury"]={name="Plymont Fury",tier=4,price=302000},
-    ["avanti-rz-k8"]={name="Avanti RZ K8",tier=4,price=320000},
-    ["mercer-m21"]={name="Mercer M21",tier=4,price=320000},
-    ["mercedes-sl650"]={name="Mercer SL650",tier=4,price=320000},
-    ["deep-stormclaw"]={name="Deep Stormclaw",tier=4,price=340700},
-    ["nissan-gtr"]={name="Nitson GR-T",tier=4,price=394000},
-    ["viper-2016"]={name="Vipz-16",tier=4,price=450000},
-    ["camero-priest"]={name="Chevlon Camero Priest",tier=4,price=525000},
-    ["mercedes"]={name="Mercer AMV TG-S",tier=5,price=619800},
-    ["cobra-rt500"]={name="Falcon Stallion Cobra RT500",tier=5,price=705000},
-    ["avanti-r8"]={name="Avanti R8",tier=5,price=728000},
-    ["corbeta-sr1"]={name="Chevlon Corbeta SR1",tier=5,price=867500},
-    ["bull-pursuit-hellhack"]={name="Bull Pursuit Hellhack",tier=5,price=920000},
-    ["monarch-gxl"]={name="Mercer Monarch GXL",tier=5,price=930000},
-    ["bullhorn-rt10"]={name="Bullhorn RT 10",tier=5,price=1000000},
-    ["mclaren-570s"]={name="Loren 570Z",tier=5,price=1050000},
-    ["ford-gt"]={name="Falcon TG",tier=5,price=1250000},
-    ["deep-hellhack"]={name="Deep Hellhack",tier=5,price=1345000},
-    ["leksoh-lpr"]={name="Leksoh LPR",tier=5,price=1380000},
-    ["mclaren-765lt"]={name="Loren 765LZ",tier=5,price=1450000},
-    ["cavaretti-512"]={name="Cavaretti Pelirogo 512",tier=5,price=1700000},
-    ["ferdinand-119-cs"]={name="Ferdinand 119 CS",tier=5,price=2500000},
-    ["ferdinand-119-rsr3"]={name="Ferdinand 119 RSR3",tier=5,price=2500000},
-    ["mazda-787b"]={name="Mizdo 787B",tier=5,price=2500000},
-    ["mosler-mt900"]={name="Mordell MT900",tier=5,price=2800000},
-    ["pegaso-gallante"]={name="Pegaso Gallante SL",tier=5,price=3428000},
-    ["pegaso-tornado-gro"]={name="Pegaso Tornado GRO",tier=5,price=3428000},
-    ["mercer-tk-lt"]={name="Mercer TK-LT",tier=5,price=4500000},
+    ["volkswald-bite-classic"]={name="Volkswald Bite Classic",tier=1,price=8500,image=90490327688239},
+    ["chevy"]={name="Chevlon Sparc",tier=1,price=9000,image=114725225189613},
+    ["volkswagen-mk4"]={name="Volkswald Vetta MK4",tier=1,price=10500,image=120721031885487},
+    ["expedition-2003"]={name="Falcon Experian",tier=1,price=12100,image=128795353878695},
+    ["deep-warner"]={name="Deep Warner",tier=1,price=13500,image=125028876910625},
+    ["civic"]={name="Hondo Civix",tier=1,price=14000,image=101341361938385},
+    ["camry"]={name="Tonyoda Camrio",tier=1,price=16200,image=122779778427601},
+    ["cobalt"]={name="Chevlon Cobble",tier=2,price=23400,image=76773315487829},
+    ["audi"]={name="Avanti A4",tier=2,price=30500,image=86405409532989},
+    ["bmw-320i"]={name="Bavari 320i",tier=2,price=37700,image=107687023500535},
+    ["sabre-900"]={name="Sabre 900 Turbo",tier=2,price=42000,image=136862615150416},
+    ["volkswagen-mk7"]={name="Volkswald Golfo GTI MK7",tier=2,price=45000,image=110517013441078},
+    ["el-paso"]={name="Chevlon El Paso SS",tier=2,price=47000,image=109202376220597},
+    ["civix-rk"]={name="Civix RK",tier=2,price=48500,image=128300538310608},
+    ["cooper-s"]={name="Minton Club S",tier=2,price=48500,image=114964342762020},
+    ["bmw-e36"]={name="Bavari 325 E36",tier=2,price=52700,image=107687023500535},
+    ["mazda-miata-na"]={name="Mizdo Miato",tier=2,price=52700,image=127017023885050},
+    ["rx8"]={name="Mizdo XR-8",tier=2,price=52700,image=112462250609828},
+    ["hondo-integral"]={name="Hondo Integral",tier=2,price=55700,image=77162175573994},
+    ["revolution"]={name="Revolution",tier=2,price=56500,image=90373620932824},
+    ["subaru"]={name="Subari WRX",tier=3,price=60600,image=133330639153070},
+    ["toyota-gr-corolla"]={name="Toyoda GR Corolo",tier=3,price=60600,image=133330639153070},
+    ["ford"]={name="Falcon Foco RS",tier=3,price=75500,image=80578885100909},
+    ["mustang"]={name="Falcon Stallion GT",tier=3,price=89000,image=140379527941138},
+    ["falcon-f150"]={name="Falcon F-150 Thunderbolt",tier=3,price=98000,image=128068819350503},
+    ["nissan"]={name="Nitson 350Z",tier=3,price=101800,image=87705668982270},
+    ["toyota-supra-mk3"]={name="Tonyoda Supro",tier=3,price=101800,image=135316111916680},
+    ["s2000"]={name="Hondo R2000",tier=3,price=104000,image=99128042638748},
+    ["lexus-is350"]={name="Leksoh IZ 350",tier=3,price=105000,image=99021790384394},
+    ["300-srt8"]={name="Crylon 300 S8",tier=3,price=113500,image=112022737036831},
+    ["gro-juzge"]={name="GRO Juzge",tier=3,price=118000,image=136037308607490},
+    ["camaro"]={name="Chevlon Camero SS",tier=3,price=125000,image=138218752807382},
+    ["cadicol-bts-5"]={name="Cadicol BTS-5",tier=3,price=129000,image=90572839940947},
+    ["dodge-charger"]={name="Bull Pursuit SRT 392",tier=3,price=135000,image=138858612554991},
+    ["bavari-346-je"]={name="Bavari 346 Junk Edition",tier=3,price=150000,image=139220491744464},
+    ["mercer-190i"]={name="Mercer 190i",tier=3,price=150000,image=115286006625327},
+    ["bavaris-w2"]={name="Bavari W2",tier=3,price=175000,image=131882136824848},
+    ["corbeta-s6"]={name="Chevlon Corbeta S6",tier=4,price=167500,image=120149052347040},
+    ["phoenix-firehawk"]={name="Phoenix Firehawk",tier=4,price=167500,image=131209001207433},
+    ["aston-2018"]={name="Anto Marto",tier=4,price=196000,image=93902148470398},
+    ["cobra-apt"]={name="Falcon Stallion Cobra APT",tier=4,price=215000,image=78033835513973},
+    ["bmw"]={name="Bavari W4",tier=4,price=250000,image=123995069764888},
+    ["pursuit-1970"]={name="Bull Pursuit R/T '70",tier=4,price=250000,image=83764934305831},
+    ["honda-nsx"]={name="Hondo NZX",tier=4,price=284500,image=132116860513348},
+    ["dtx-777"]={name="DTX 777",tier=4,price=300000,image=92501644873753},
+    ["hot-rod"]={name="Falcon Deuce Roadster",tier=4,price=302000,image=71791244441157},
+    ["fury"]={name="Plymont Fury",tier=4,price=302000,image=113054415306370},
+    ["avanti-rz-k8"]={name="Avanti RZ K8",tier=4,price=320000,image=139616388719745},
+    ["mercer-m21"]={name="Mercer M21",tier=4,price=320000,image=106621834811084},
+    ["mercedes-sl650"]={name="Mercer SL650",tier=4,price=320000,image=106621834811084},
+    ["deep-stormclaw"]={name="Deep Stormclaw",tier=4,price=340700,image=139579316437198},
+    ["nissan-gtr"]={name="Nitson GR-T",tier=4,price=394000,image=139657469813404},
+    ["viper-2016"]={name="Vipz-16",tier=4,price=450000,image=121135002259948},
+    ["camero-priest"]={name="Chevlon Camero Priest",tier=4,price=525000,image=106235580959089},
+    ["mercedes"]={name="Mercer AMV TG-S",tier=5,price=619800,image=113460298631877},
+    ["cobra-rt500"]={name="Falcon Stallion Cobra RT500",tier=5,price=705000,image=92990563806321},
+    ["avanti-r8"]={name="Avanti R8",tier=5,price=728000,image=133483039634133},
+    ["corbeta-sr1"]={name="Chevlon Corbeta SR1",tier=5,price=867500,image=108254214896588},
+    ["bull-pursuit-hellhack"]={name="Bull Pursuit Hellhack",tier=5,price=920000,image=136767469997056},
+    ["monarch-gxl"]={name="Mercer Monarch GXL",tier=5,price=930000,image=81750398967221},
+    ["bullhorn-rt10"]={name="Bullhorn RT 10",tier=5,price=1000000,image=88970162627572},
+    ["mclaren-570s"]={name="Loren 570Z",tier=5,price=1050000,image=81448200765568},
+    ["ford-gt"]={name="Falcon TG",tier=5,price=1250000,image=134688016705810},
+    ["deep-hellhack"]={name="Deep Hellhack",tier=5,price=1345000,image=138615923588938},
+    ["leksoh-lpr"]={name="Leksoh LPR",tier=5,price=1380000,image=76119580352108},
+    ["mclaren-765lt"]={name="Loren 765LZ",tier=5,price=1450000,image=75132880839815},
+    ["cavaretti-512"]={name="Cavaretti Pelirogo 512",tier=5,price=1700000,image=128247491578221},
+    ["ferdinand-119-cs"]={name="Ferdinand 119 CS",tier=5,price=2500000,image=112823647797388},
+    ["ferdinand-119-rsr3"]={name="Ferdinand 119 RSR3",tier=5,price=2500000,image=98925939951317},
+    ["mazda-787b"]={name="Mizdo 787B",tier=5,price=2500000,image=110988801766829},
+    ["mosler-mt900"]={name="Mordell MT900",tier=5,price=2800000,image=127370703026610},
+    ["pegaso-gallante"]={name="Pegaso Gallante SL",tier=5,price=3428000,image=102452484051524},
+    ["pegaso-tornado-gro"]={name="Pegaso Tornado GRO",tier=5,price=3428000,image=119086739721154},
+    ["mercer-tk-lt"]={name="Mercer TK-LT",tier=5,price=4500000,image=108914036625515},
 }
 
 local WEIGHTS = {}
@@ -148,10 +131,10 @@ end
 local TIER_COLOR = {
     [0]=Color3.fromRGB(160,160,160),
     [1]=Color3.fromRGB(220,220,220),
-    [2]=Color3.fromRGB(140,255,140),
+    [2]=Color3.fromRGB(140,255,180),
     [3]=Color3.fromRGB(120,220,255),
-    [4]=Color3.fromRGB(200,140,255),
-    [5]=Color3.fromRGB(255,196, 80),
+    [4]=Color3.fromRGB(210,150,255),
+    [5]=Color3.fromRGB(255,200, 80),
 }
 
 --════════════════════════════════════════════════════════════════════════
@@ -173,10 +156,10 @@ local S = {
     settleTime        = 1.5,
     junkyardBoost     = true,
     maxVisibleLabels  = 10,
-    labelPos          = "Above",   -- "Above" | "Center"
-    nameFilter        = "",        -- empty = show everything
-    blurEnabled       = false,     -- OFF by default: blur eats FPS
-    updateRate        = 0.1,       -- seconds between render ticks
+    labelPos          = "Above",
+    nameFilter        = "",
+    blurEnabled       = false,
+    updateRate        = 0.1,
     accentIndex       = 1,
     keybindUI         = Enum.KeyCode.RightShift,
     keybindESP        = Enum.KeyCode.Delete,
@@ -194,7 +177,6 @@ local function keycodeFromName(name)
     return nil
 end
 
--- Load saved config (merge only known keys so a corrupt file can't break us)
 local function loadConfig()
     if HAS_FS and isfile and isfile(CONFIG_FILE) then
         local ok, data = pcall(function()
@@ -268,14 +250,18 @@ local function identifyVehicle(model)
     end
     local n = norm(model.Name)
     if NameToSlug[n] then return NameToSlug[n] end
+    -- longest substring match wins (deterministic)
+    local bestSlug, bestLen = nil, 0
     for slug, info in pairs(SlugIndex) do
-        if n:find(norm(slug)) or n:find(norm(info.name)) then return slug end
+        local ns, nn = norm(slug), norm(info.name)
+        if #ns > bestLen and n:find(ns, 1, true) then bestSlug, bestLen = slug, #ns end
+        if #nn > bestLen and n:find(nn, 1, true) then bestSlug, bestLen = slug, #nn end
     end
-    return nil
+    return bestSlug
 end
 
 local function getVehicleModel(inst)
-    if inst:IsA("VehicleSeat") or inst:IsA("Seat") then
+    if inst:IsA("VehicleSeat") then
         local p = inst.Parent
         while p and p ~= WS do
             if p:IsA("Model") then return p end
@@ -283,13 +269,17 @@ local function getVehicleModel(inst)
         end
     end
     if inst:IsA("Model") then
-        if inst:FindFirstChildWhichIsA("VehicleSeat", true) or inst:FindFirstChildWhichIsA("Seat", true) then return inst end
+        if inst:FindFirstChildWhichIsA("VehicleSeat", true) then return inst end
+        if inst:FindFirstChild("DriveSeat") then return inst end
         local pr = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
-        if pr and (pr.ActionText:lower():find("drive") or pr.ActionText:lower():find("enter")) then return inst end
+        if pr then
+            local at = pr.ActionText:lower()
+            if at:find("drive") or at:find("enter") then return inst end
+        end
         local n = norm(inst.Name)
         if NameToSlug[n] then return inst end
         for slug, info in pairs(SlugIndex) do
-            if n:find(norm(slug)) or n:find(norm(info.name)) then return inst end
+            if n:find(norm(slug), 1, true) or n:find(norm(info.name), 1, true) then return inst end
         end
     end
     return nil
@@ -306,17 +296,21 @@ local function isInJunkyard(model)
     while p and p ~= WS and steps < 6 do
         local pn = p.Name:lower()
         for _, kw in ipairs(JUNKYARD_KEYS) do if pn:find(kw) then return true end end
-        if p:GetAttribute("Junkyard") or p:GetAttribute("ForSale") or p:GetAttribute("Buyable") then return true end
+        if p:GetAttribute("Junkyard") == true or p:GetAttribute("ForSale") == true or p:GetAttribute("Buyable") == true then
+            return true
+        end
         p = p.Parent; steps = steps + 1
     end
-    for _, key in ipairs({"ForSale","Buyable","Junkyard","Stock","Price","ForSalePrice"}) do
-        if model:GetAttribute(key) ~= nil then return true end
+    for _, key in ipairs({"ForSale","Buyable","Junkyard","Stock"}) do
+        if model:GetAttribute(key) == true then return true end
     end
+    local price = model:GetAttribute("Price") or model:GetAttribute("ForSalePrice")
+    if type(price) == "number" and price > 0 then return true end
     return false
 end
 
 --════════════════════════════════════════════════════════════════════════
--- TRACKER  (lazy visuals, cached root/seat/junkyard - cheap per tick)
+-- TRACKER
 --════════════════════════════════════════════════════════════════════════
 local tracked = {}
 
@@ -325,37 +319,36 @@ local function makeEntry(model, slug)
     if slug and SlugIndex[slug] then
         info, tier = SlugIndex[slug], SlugIndex[slug].tier
     else
-        info, tier = {name = "Unknown Car", price = 0}, 0
+        info, tier = {name = "Unknown Car", price = 0, image = nil}, 0
     end
 
-    -- Cache the root part ONCE. The old version re-ran FindFirstChildWhichIsA
-    -- (a full tree walk) for every car, every tick.
     local root = model.PrimaryPart
     if not (root and root:IsA("BasePart")) then
-        root = model:FindFirstChild("DriveSeat") or model:FindFirstChildWhichIsA("BasePart", true)
+        local driveSeat = model:FindFirstChild("DriveSeat")
+        if driveSeat and driveSeat:IsA("BasePart") then
+            root = driveSeat
+        else
+            root = model:FindFirstChildWhichIsA("BasePart", true)
+        end
     end
-    -- Cache the first seat so the occupancy check is a single property read.
     local seat = model:FindFirstChildWhichIsA("VehicleSeat", true) or model:FindFirstChildWhichIsA("Seat", true)
 
     return {
         model = model,
         slug = slug, tier = tier, name = info.name, price = info.price,
+        image = info.image,
         color = TIER_COLOR[tier] or TIER_COLOR[0], weight = WEIGHTS[slug],
         root = root, seat = seat,
-        yard = nil,            -- junkyard flag, resolved lazily on first use
+        yard = nil, yardAt = 0,
         lastMoveTime = 0,
-        hl = nil, bb = nil, lbl = nil,   -- visuals created only when visible
+        hl = nil, bb = nil, lbl = nil,
         _visible = false, _buyable = false, _reason = "", _dist = 0,
         lastText = "",
     }
 end
 
-local function destroyLabel(e)
-    if e.bb then e.bb:Destroy(); e.bb = nil; e.lbl = nil end
-end
-
 local function hideEntry(e)
-    if not e._visible then return end   -- already hidden, skip the writes
+    if not e._visible then return end
     e._visible = false
     if e.hl then e.hl.OutlineTransparency = 1 end
     if e.bb then e.bb.Enabled = false end
@@ -376,7 +369,6 @@ local function tryRegister(inst)
     tracked[model] = makeEntry(model, identifyVehicle(model))
 end
 
--- Initial scan (once) + live listeners, no polling
 for _, inst in ipairs(WS:GetDescendants()) do
     if inst:IsA("Model") or inst:IsA("Seat") or inst:IsA("VehicleSeat") then
         tryRegister(inst)
@@ -392,10 +384,13 @@ WS.DescendantRemoving:Connect(function(inst)
 end)
 
 --════════════════════════════════════════════════════════════════════════
--- BUYABLE CHECK  (all state reads hit the cached root/seat, not the tree)
+-- BUYABLE
 --════════════════════════════════════════════════════════════════════════
 local function isBuyable(model, e, now)
-    if e.yard == nil then e.yard = isInJunkyard(model) end
+    if e.yard == nil or (now - e.yardAt) > 5 then
+        e.yard = isInJunkyard(model)
+        e.yardAt = now
+    end
     if S.junkyardBoost and e.yard then return true, "yard" end
 
     local seat = e.seat
@@ -419,41 +414,11 @@ local function isBuyable(model, e, now)
     return true, "parked"
 end
 
-local function ensureLabel(e)
-    if e.bb then return end
-    local bb = Instance.new("BillboardGui")
-    bb.Size = UDim2.fromOffset(260, 28)
-    bb.AlwaysOnTop = true
-    bb.MaxDistance = S.maxDist
-    bb.LightInfluence = 0
-    bb.Parent = PG  -- BillboardGui must be parented to render; Adornee is set when shown
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.fromScale(1, 1)
-    lbl.BackgroundTransparency = 1
-    lbl.TextStrokeTransparency = 0.8
-    lbl.Font = Enum.Font.GothamBold
-    lbl.Parent = bb
-
-    e.bb, e.lbl = bb, lbl
-end
-
-local function ensureHighlight(e)
-    if e.hl then return end
-    local hl = Instance.new("Highlight")
-    hl.Adornee = e.model          -- must point at the car model to render
-    hl.FillTransparency = 1
-    hl.OutlineTransparency = 1
-    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    hl.Parent = PG
-    e.hl = hl
-end
-
 --════════════════════════════════════════════════════════════════════════
 -- RENDER HELPERS
 --════════════════════════════════════════════════════════════════════════
 local COLOR_INACTIVE = Color3.fromRGB(90, 90, 90)
-local COLOR_DIMTEXT  = Color3.fromRGB(140, 140, 140)
+local COLOR_DIMTEXT  = Color3.fromRGB(140, 155, 146)
 
 local function fmtDist(d)
     if d >= 1000 then return ("%.2fkm"):format(d / 1000) end
@@ -462,10 +427,49 @@ end
 
 local function fmtPrice(n)
     local s = tostring(math.floor(n))
-    return "$" .. (s:reverse():gsub("(%d%d%d)", "%1,"):reverse())
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    if out:sub(1,1) == "," then out = out:sub(2) end
+    return "$" .. out
 end
 
--- Reused scratch tables: zero garbage per tick
+local function ensureLabel(e)
+    if e.bb then return end
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.fromOffset(280, 26)
+    bb.AlwaysOnTop = true
+    bb.MaxDistance = S.maxDist
+    bb.LightInfluence = 0
+    bb.Parent = PG
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.fromScale(1, 1)
+    lbl.BackgroundColor3 = Color3.fromRGB(8, 18, 14)
+    lbl.BackgroundTransparency = 0.35
+    lbl.TextStrokeTransparency = 0.6
+    lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextColor3 = COLOR_DIMTEXT
+    lbl.Parent = bb
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = lbl
+
+    e.bb, e.lbl = bb, lbl
+end
+
+local function ensureHighlight(e)
+    if e.hl then return end
+    local hl = Instance.new("Highlight")
+    hl.Adornee = e.model
+    hl.FillTransparency = 1
+    hl.OutlineTransparency = 1
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = PG
+    e.hl = hl
+end
+
 local visibleList, textParts = {}, {}
 
 local function buildText(e)
@@ -480,33 +484,30 @@ local function buildText(e)
     return text
 end
 
---════════════════════════════════════════════════════════════════════════
--- UI STATE SHARED WITH THE RENDER LOOP
---════════════════════════════════════════════════════════════════════════
-local uiStatus = nil      -- "Tracked: N" label in the Main tab
+local uiStatus = nil
 
 --════════════════════════════════════════════════════════════════════════
--- UI LIBRARY  (LITTLEBEE-style: left sidebar nav + content pane, dark green)
+-- UI LIBRARY  — upgraded palette
 --════════════════════════════════════════════════════════════════════════
 local ACCENTS = {
-    {name = "Forest",  a = Color3.fromRGB(22, 199, 132), b = Color3.fromRGB(13, 148, 106)},
-    {name = "Nebula",  a = Color3.fromRGB(168, 85, 247), b = Color3.fromRGB(236, 72, 153)},
-    {name = "Ocean",   a = Color3.fromRGB(59, 130, 246), b = Color3.fromRGB(34, 211, 238)},
-    {name = "Emerald", a = Color3.fromRGB(16, 185, 129), b = Color3.fromRGB(132, 204, 22)},
-    {name = "Sunset",  a = Color3.fromRGB(249, 115, 22), b = Color3.fromRGB(251, 191, 36)},
-    {name = "Crimson", a = Color3.fromRGB(239, 68, 68),  b = Color3.fromRGB(244, 114, 182)},
+    {name = "Forest",  a = Color3.fromRGB(0, 229, 160), b = Color3.fromRGB(0, 145, 105)},
+    {name = "Nebula",  a = Color3.fromRGB(180, 100, 255), b = Color3.fromRGB(255, 100, 200)},
+    {name = "Ocean",   a = Color3.fromRGB(60, 180, 255), b = Color3.fromRGB(100, 220, 255)},
+    {name = "Emerald", a = Color3.fromRGB(40, 230, 120), b = Color3.fromRGB(160, 220, 40)},
+    {name = "Sunset",  a = Color3.fromRGB(255, 130, 40), b = Color3.fromRGB(255, 200, 50)},
+    {name = "Crimson", a = Color3.fromRGB(255, 80, 100), b = Color3.fromRGB(255, 130, 180)},
 }
 
 local THEME = {
-    accent  = Color3.fromRGB(22, 199, 132),
-    accent2 = Color3.fromRGB(13, 148, 106),
-    bg      = Color3.fromRGB(10, 21, 17),
-    card    = Color3.fromRGB(18, 33, 27),
-    cardHi  = Color3.fromRGB(26, 46, 38),
-    text    = Color3.fromRGB(235, 245, 240),
-    dim     = Color3.fromRGB(132, 155, 146),
+    accent  = Color3.fromRGB(0, 229, 160),
+    accent2 = Color3.fromRGB(0, 145, 105),
+    bg      = Color3.fromRGB(8, 18, 14),
+    card    = Color3.fromRGB(16, 30, 24),
+    cardHi  = Color3.fromRGB(24, 42, 34),
+    text    = Color3.fromRGB(232, 245, 238),
+    dim     = Color3.fromRGB(122, 154, 138),
     stroke  = Color3.fromRGB(255, 255, 255),
-    off     = Color3.fromRGB(66, 92, 80),
+    off     = Color3.fromRGB(50, 70, 60),
 }
 
 local DEFAULTS = {
@@ -519,19 +520,24 @@ local DEFAULTS = {
     keybindUI = Enum.KeyCode.RightShift, keybindESP = Enum.KeyCode.Delete,
 }
 
--- device scaling (phones / tablets get a compact, centered window) ----------
 local camera = WS.CurrentCamera
 local viewX  = (camera and camera.ViewportSize.X) or 1280
 local IS_MOBILE = (viewX < 700) or (UIS.TouchEnabled and viewX < 1024)
 
-local SIDE_W    = IS_MOBILE and 62  or 110
-local WIN_W     = IS_MOBILE and 320 or 470
-local WIN_H     = IS_MOBILE and 380 or 420
-local HDR_H     = 40
-local CELL_H    = IS_MOBILE and 96  or 108
+local SIDE_W = IS_MOBILE and 62  or 112
+local WIN_W  = IS_MOBILE and 320 or 500
+local WIN_H  = IS_MOBILE and 400 or 440
+local HDR_H  = 44
+local CELL_H = IS_MOBILE and 98  or 118
 
 local OPEN_SIZE = UDim2.fromOffset(WIN_W, WIN_H)
-local MIN_SIZE  = UDim2.fromOffset(WIN_W, 46)
+local MIN_SIZE  = UDim2.fromOffset(WIN_W, 48)
+
+-- cleanup any prior instances so a re-execute doesn't double up
+local oldBlur = Lighting:FindFirstChildOfClass("BlurEffect")
+if oldBlur then oldBlur:Destroy() end
+local oldGui = PG:FindFirstChild("JMCarESP_v10")
+if oldGui then oldGui:Destroy() end
 
 local blur = Instance.new("BlurEffect")
 blur.Size = 18
@@ -545,12 +551,12 @@ gui.IgnoreGuiInset = true
 gui.DisplayOrder = 100
 gui.Parent = PG
 
--- refresh registries -------------------------------------------------------
-local REFRESHERS = {}        -- every widget refresh (config reset / ESP flips)
-local THEME_FNS = {}         -- widgets that repaint accent colors
-local keybindConsumers = {}  -- active key-capture consumers (rebinding)
+local REFRESHERS = {}
+local THEME_FNS = {}
+local keybindConsumers = {}
+local activeDropdowns = {}
+local captureGen = 0
 
--- small helpers --------------------------------------------------------------
 local function corner(inst, r)
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, r or 12)
@@ -561,9 +567,17 @@ local function stroke(inst, col, th, trans)
     local s = Instance.new("UIStroke")
     s.Color = col or THEME.stroke
     s.Thickness = th or 1
-    s.Transparency = trans or 0.8
+    s.Transparency = trans or 0.85
     s.Parent = inst
     return s
+end
+
+local function gradient(inst, a, b, rot)
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new(a, b)
+    g.Rotation = rot or 0
+    g.Parent = inst
+    return g
 end
 
 local function shade(c, f)
@@ -613,7 +627,7 @@ local function toast(msg)
     end)
 end
 
--- window chrome ---------------------------------------------------------------
+-- window shell --------------------------------------------------------------
 local win = Instance.new("CanvasGroup")
 win.Size = OPEN_SIZE
 if IS_MOBILE then
@@ -622,43 +636,43 @@ else
     win.Position = UDim2.fromOffset(20, 60)
 end
 win.BackgroundColor3 = THEME.bg
-win.BackgroundTransparency = 0.06
+win.BackgroundTransparency = 0.04
 win.BorderSizePixel = 0
-win.GroupTransparency = 1   -- faded in at startup
+win.GroupTransparency = 1
 win.ClipsDescendants = true
 win.Parent = gui
-corner(win, 14)
-stroke(win, THEME.stroke, 1.5, 0.85)
+corner(win, 16)
+stroke(win, THEME.stroke, 1.5, 0.86)
+gradient(win, Color3.fromRGB(10, 22, 17), Color3.fromRGB(6, 14, 10), 90)
 
--- forward declarations
 local currentTab = 1
 local selectTab
 local refreshTeleport
 local applyTheme
 
--- left sidebar -----------------------------------------------------------------
+-- sidebar -------------------------------------------------------------------
 local side = Instance.new("Frame")
 side.Size = UDim2.new(0, SIDE_W, 1, 0)
 side.BackgroundColor3 = THEME.card
-side.BackgroundTransparency = 0.4
+side.BackgroundTransparency = 0.35
 side.BorderSizePixel = 0
 side.Parent = win
-corner(side, 14)
+corner(side, 16)
 
 local logo = Instance.new("TextLabel")
 logo.Size = UDim2.new(1, -16, 0, 36)
-logo.Position = UDim2.fromOffset(10, 8)
+logo.Position = UDim2.fromOffset(10, 10)
 logo.BackgroundTransparency = 1
-logo.Text = IS_MOBILE and "ESP" or "CAR ESP"
+logo.Text = IS_MOBILE and "JM" or "JM · ESP"
 logo.TextColor3 = THEME.accent
-logo.TextSize = IS_MOBILE and 13 or 15
+logo.TextSize = IS_MOBILE and 14 or 15
 logo.Font = Enum.Font.GothamBold
 logo.TextXAlignment = Enum.TextXAlignment.Left
 logo.Parent = side
 
 local navList = Instance.new("Frame")
-navList.Size = UDim2.new(1, -12, 1, -60)
-navList.Position = UDim2.fromOffset(6, 50)
+navList.Size = UDim2.new(1, -12, 1, -64)
+navList.Position = UDim2.fromOffset(6, 54)
 navList.BackgroundTransparency = 1
 navList.Parent = side
 local nl = Instance.new("UIListLayout")
@@ -666,22 +680,24 @@ nl.Padding = UDim.new(0, 6)
 nl.Parent = navList
 
 local NAV = {"Main", "Teleport", "Filters", "Display", "Settings"}
-local navButtons = {}
+local navButtons, navGradients, navStrokes = {}, {}, {}
 
 for i, name in ipairs(NAV) do
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, 0, 0, IS_MOBILE and 32 or 34)
+    b.Size = UDim2.new(1, 0, 0, IS_MOBILE and 34 or 36)
     b.BackgroundColor3 = THEME.card
     b.BackgroundTransparency = 0.25
-    b.Text = IS_MOBILE and name:sub(1, 4):upper() or name:upper()
+    b.Text = IS_MOBILE and name:sub(1, 4):upper() or name
     b.TextColor3 = THEME.dim
     b.TextSize = IS_MOBILE and 10 or 12
     b.Font = Enum.Font.GothamBold
     b.BorderSizePixel = 0
     b.AutoButtonColor = false
     b.Parent = navList
-    corner(b, 8)
+    corner(b, 10)
     navButtons[i] = b
+    navGradients[i] = gradient(b, THEME.card, THEME.card, 45)
+    navStrokes[i] = stroke(b, THEME.stroke, 1, 1)
 
     b.MouseButton1Click:Connect(function()
         if selectTab then selectTab(i) end
@@ -698,14 +714,14 @@ local verTag = Instance.new("TextLabel")
 verTag.Size = UDim2.new(1, -16, 0, 14)
 verTag.Position = UDim2.new(0, 10, 1, -20)
 verTag.BackgroundTransparency = 1
-verTag.Text = "v10"
+verTag.Text = "v10.1"
 verTag.TextColor3 = THEME.dim
 verTag.TextSize = 10
 verTag.Font = Enum.Font.GothamBold
 verTag.TextXAlignment = Enum.TextXAlignment.Left
 verTag.Parent = side
 
--- content area + header strip ----------------------------------------------------
+-- content area --------------------------------------------------------------
 local mainArea = Instance.new("Frame")
 mainArea.Size = UDim2.new(1, -SIDE_W, 1, 0)
 mainArea.Position = UDim2.fromOffset(SIDE_W, 0)
@@ -719,7 +735,7 @@ hdr.Parent = mainArea
 
 local hdrTitle = Instance.new("TextLabel")
 hdrTitle.Size = UDim2.new(1, -130, 1, 0)
-hdrTitle.Position = UDim2.fromOffset(12, 0)
+hdrTitle.Position = UDim2.fromOffset(14, 0)
 hdrTitle.BackgroundTransparency = 1
 hdrTitle.Text = "MAIN"
 hdrTitle.TextColor3 = THEME.text
@@ -729,8 +745,8 @@ hdrTitle.TextXAlignment = Enum.TextXAlignment.Left
 hdrTitle.Parent = hdr
 
 local espPill = Instance.new("TextButton")
-espPill.Size = UDim2.fromOffset(52, 24)
-espPill.Position = UDim2.new(1, -118, 0.5, -12)
+espPill.Size = UDim2.fromOffset(54, 26)
+espPill.Position = UDim2.new(1, -120, 0.5, -13)
 espPill.BackgroundColor3 = THEME.accent
 espPill.Text = "ON"
 espPill.TextColor3 = Color3.new(1, 1, 1)
@@ -739,11 +755,13 @@ espPill.Font = Enum.Font.GothamBold
 espPill.BorderSizePixel = 0
 espPill.AutoButtonColor = false
 espPill.Parent = hdr
-corner(espPill, 12)
+corner(espPill, 13)
+stroke(espPill, THEME.accent, 1.5, 0.35)
+gradient(espPill, THEME.accent, THEME.accent2, 45)
 
 local minBtn = Instance.new("TextButton")
-minBtn.Size = UDim2.fromOffset(24, 24)
-minBtn.Position = UDim2.new(1, -60, 0.5, -12)
+minBtn.Size = UDim2.fromOffset(26, 26)
+minBtn.Position = UDim2.new(1, -60, 0.5, -13)
 minBtn.BackgroundColor3 = THEME.card
 minBtn.Text = "-"
 minBtn.TextColor3 = THEME.text
@@ -752,20 +770,20 @@ minBtn.Font = Enum.Font.GothamBold
 minBtn.BorderSizePixel = 0
 minBtn.AutoButtonColor = false
 minBtn.Parent = hdr
-corner(minBtn, 8)
+corner(minBtn, 9)
 
 local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.fromOffset(24, 24)
-closeBtn.Position = UDim2.new(1, -32, 0.5, -12)
+closeBtn.Size = UDim2.fromOffset(26, 26)
+closeBtn.Position = UDim2.new(1, -30, 0.5, -13)
 closeBtn.BackgroundColor3 = THEME.card
-closeBtn.Text = "X"
+closeBtn.Text = "×"
 closeBtn.TextColor3 = THEME.text
-closeBtn.TextSize = 14
+closeBtn.TextSize = 16
 closeBtn.Font = Enum.Font.GothamBold
 closeBtn.BorderSizePixel = 0
 closeBtn.AutoButtonColor = false
 closeBtn.Parent = hdr
-corner(closeBtn, 8)
+corner(closeBtn, 9)
 
 local function refreshESP()
     espPill.Text = S.enabled and "ON" or "OFF"
@@ -776,9 +794,9 @@ refreshESP()
 THEME_FNS[#THEME_FNS + 1] = refreshESP
 REFRESHERS[#REFRESHERS + 1] = refreshESP
 
--- tab content frames ---------------------------------------------------------------
+-- tab frames ----------------------------------------------------------------
 local tabFrames = {}
-local tpGrid = nil   -- teleport tab uses a card grid instead of a list
+local tpGrid = nil
 
 for i, name in ipairs(NAV) do
     local sf = Instance.new("ScrollingFrame")
@@ -808,9 +826,9 @@ for i, name in ipairs(NAV) do
 
     local p = Instance.new("UIPadding")
     p.PaddingTop = UDim.new(0, 6)
-    p.PaddingLeft = UDim.new(0, 12)
-    p.PaddingRight = UDim.new(0, 12)
-    p.PaddingBottom = UDim.new(0, 12)
+    p.PaddingLeft = UDim.new(0, 14)
+    p.PaddingRight = UDim.new(0, 14)
+    p.PaddingBottom = UDim.new(0, 14)
     p.Parent = sf
 
     sf.Parent = mainArea
@@ -821,29 +839,38 @@ selectTab = function(idx)
     currentTab = idx
     for i = 1, #NAV do
         tabFrames[i].Visible = (i == idx)
-        navButtons[i].BackgroundColor3 = (i == idx) and THEME.accent or THEME.card
-        navButtons[i].BackgroundTransparency = (i == idx) and 0.12 or 0.25
-        navButtons[i].TextColor3 = (i == idx) and Color3.new(1, 1, 1) or THEME.dim
+        local active = (i == idx)
+        navButtons[i].BackgroundColor3 = active and THEME.accent or THEME.card
+        navButtons[i].BackgroundTransparency = active and 0.12 or 0.25
+        navButtons[i].TextColor3 = active and Color3.new(1, 1, 1) or THEME.dim
+        if navGradients[i] then
+            navGradients[i].Color = active
+                and ColorSequence.new(THEME.accent, THEME.accent2)
+                or ColorSequence.new(THEME.card, THEME.card)
+        end
+        if navStrokes[i] then
+            navStrokes[i].Transparency = active and 0.4 or 1
+            navStrokes[i].Color = active and THEME.accent or THEME.stroke
+        end
     end
     hdrTitle.Text = NAV[idx]:upper()
     if idx == 2 and refreshTeleport then
-        task.spawn(refreshTeleport)   -- instant refresh when opening Teleport
+        task.spawn(refreshTeleport)
     end
 end
 
--- sidebar repaints with the accent theme
 THEME_FNS[#THEME_FNS + 1] = function()
     logo.TextColor3 = THEME.accent
     verTag.TextColor3 = THEME.dim
     if selectTab then selectTab(currentTab) end
 end
 
--- widget builders ----------------------------------------------------------------
+-- widget builders -----------------------------------------------------------
 local function mkSection(parent, text)
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, 0, 0, 16)
+    lbl.Size = UDim2.new(1, 0, 0, 18)
     lbl.BackgroundTransparency = 1
-    lbl.Text = text
+    lbl.Text = text:upper()
     lbl.TextColor3 = THEME.dim
     lbl.TextSize = 11
     lbl.Font = Enum.Font.GothamBold
@@ -853,7 +880,7 @@ end
 
 local function mkToggle(parent, label, get, set)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.Size = UDim2.new(1, 0, 0, 36)
     btn.BackgroundColor3 = THEME.card
     btn.BackgroundTransparency = 0.25
     btn.Text = ""
@@ -861,6 +888,7 @@ local function mkToggle(parent, label, get, set)
     btn.AutoButtonColor = false
     btn.Parent = parent
     corner(btn, 10)
+    stroke(btn, THEME.stroke, 1, 0.9)
 
     local txt = Instance.new("TextLabel")
     txt.Size = UDim2.new(1, -70, 1, 0)
@@ -910,12 +938,13 @@ end
 local function mkSlider(parent, label, min, max, decimals, get, set)
     local step = 10 ^ (-decimals)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 44)
+    row.Size = UDim2.new(1, 0, 0, 46)
     row.BackgroundColor3 = THEME.card
     row.BackgroundTransparency = 0.25
     row.BorderSizePixel = 0
     row.Parent = parent
     corner(row, 10)
+    stroke(row, THEME.stroke, 1, 0.9)
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, -24, 0, 16)
@@ -992,12 +1021,12 @@ end
 
 local function mkDropdown(parent, label, options, get, set)
     local container = Instance.new("Frame")
-    container.Size = UDim2.new(1, 0, 0, 34)
+    container.Size = UDim2.new(1, 0, 0, 36)
     container.BackgroundTransparency = 1
     container.Parent = parent
 
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.Size = UDim2.new(1, 0, 0, 36)
     btn.BackgroundColor3 = THEME.card
     btn.BackgroundTransparency = 0.25
     btn.Text = ""
@@ -1005,6 +1034,7 @@ local function mkDropdown(parent, label, options, get, set)
     btn.AutoButtonColor = false
     btn.Parent = container
     corner(btn, 10)
+    stroke(btn, THEME.stroke, 1, 0.9)
 
     local txt = Instance.new("TextLabel")
     txt.Size = UDim2.new(1, -110, 1, 0)
@@ -1060,7 +1090,7 @@ local function mkDropdown(parent, label, options, get, set)
         local listH = #options * 30 + (#options - 1) * 4 + 6
         list.Visible = o
         list.Size = UDim2.new(1, 0, 0, o and listH or 0)
-        container.Size = UDim2.new(1, 0, 0, o and (34 + listH) or 34)
+        container.Size = UDim2.new(1, 0, 0, o and (36 + listH) or 36)
         arrow.Text = o and "^" or "v"
     end
 
@@ -1097,17 +1127,19 @@ local function mkDropdown(parent, label, options, get, set)
     end
 
     hover(btn)
+    activeDropdowns[#activeDropdowns + 1] = {container = container, setOpen = setOpen}
     return container
 end
 
 local function mkInput(parent, label, placeholder, get, set)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 34)
+    row.Size = UDim2.new(1, 0, 0, 36)
     row.BackgroundColor3 = THEME.card
     row.BackgroundTransparency = 0.25
     row.BorderSizePixel = 0
     row.Parent = parent
     corner(row, 10)
+    stroke(row, THEME.stroke, 1, 0.9)
 
     local txt = Instance.new("TextLabel")
     txt.Size = UDim2.new(0, 88, 1, 0)
@@ -1147,7 +1179,7 @@ end
 
 local function mkKeybind(parent, label, getKey, setKey)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.Size = UDim2.new(1, 0, 0, 36)
     btn.BackgroundColor3 = THEME.card
     btn.BackgroundTransparency = 0.25
     btn.Text = ""
@@ -1155,6 +1187,7 @@ local function mkKeybind(parent, label, getKey, setKey)
     btn.AutoButtonColor = false
     btn.Parent = parent
     corner(btn, 10)
+    stroke(btn, THEME.stroke, 1, 0.9)
 
     local txt = Instance.new("TextLabel")
     txt.Size = UDim2.new(1, -130, 1, 0)
@@ -1180,12 +1213,15 @@ local function mkKeybind(parent, label, getKey, setKey)
     corner(kb, 8)
 
     local waiting = false
+    local myGen = 0
+
     local function refresh()
-        if waiting then
+        if waiting and myGen == captureGen then
             kb.Text = "press a key..."
             kb.TextColor3 = THEME.text
             kb.BackgroundColor3 = THEME.accent
         else
+            waiting = false
             kb.Text = getKey().Name
             kb.TextColor3 = THEME.accent
             kb.BackgroundColor3 = THEME.cardHi
@@ -1193,12 +1229,22 @@ local function mkKeybind(parent, label, getKey, setKey)
     end
 
     btn.MouseButton1Click:Connect(function()
-        waiting = not waiting
+        if waiting then
+            waiting = false
+        else
+            myGen = captureGen
+            waiting = true
+        end
         refresh()
     end)
 
     keybindConsumers[#keybindConsumers + 1] = function(inp)
         if not waiting then return false end
+        if myGen ~= captureGen then
+            waiting = false
+            refresh()
+            return false
+        end
         if inp.KeyCode ~= Enum.KeyCode.Unknown then
             setKey(inp.KeyCode)
             waiting = false
@@ -1215,7 +1261,7 @@ end
 
 local function mkButton(parent, text, callback)
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, 0, 0, 30)
+    b.Size = UDim2.new(1, 0, 0, 32)
     b.BackgroundColor3 = THEME.card
     b.BackgroundTransparency = 0.25
     b.Text = text
@@ -1226,6 +1272,7 @@ local function mkButton(parent, text, callback)
     b.AutoButtonColor = false
     b.Parent = parent
     corner(b, 10)
+    stroke(b, THEME.stroke, 1, 0.9)
     b.MouseButton1Click:Connect(callback)
     hover(b)
     return b
@@ -1233,12 +1280,13 @@ end
 
 local function mkAccentRow(parent)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 36)
+    row.Size = UDim2.new(1, 0, 0, 38)
     row.BackgroundColor3 = THEME.card
     row.BackgroundTransparency = 0.25
     row.BorderSizePixel = 0
     row.Parent = parent
     corner(row, 10)
+    stroke(row, THEME.stroke, 1, 0.9)
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(0, 80, 1, 0)
@@ -1287,16 +1335,14 @@ local function mkAccentRow(parent)
     return row
 end
 
--- theme applier -----------------------------------------------------------------
 applyTheme = function()
     local th = ACCENTS[S.accentIndex] or ACCENTS[1]
     THEME.accent, THEME.accent2 = th.a, th.b
     for _, fn in ipairs(THEME_FNS) do fn() end
 end
 
--- config reset --------------------------------------------------------------------
 local function resetConfig()
-    for i = 1, 5 do S.tierFlags[i] = true end   -- tier chips back to all-on
+    for i = 1, 5 do S.tierFlags[i] = true end
     for k, v in pairs(DEFAULTS) do
         S[k] = v
     end
@@ -1305,7 +1351,7 @@ local function resetConfig()
     toast("Settings reset")
 end
 
--- panel state + animations ------------------------------------------------------------
+-- panel state ---------------------------------------------------------------
 local minimized = false
 local panelOpen = true
 
@@ -1321,6 +1367,7 @@ end
 local function applyMinimized(m)
     minimized = m
     side.Visible = not m
+    blur.Enabled = S.blurEnabled and panelOpen and not m
     if m then
         mainArea.Position = UDim2.fromOffset(0, 0)
         mainArea.Size = UDim2.new(1, 0, 1, 0)
@@ -1344,7 +1391,8 @@ end
 local function closePanel()
     panelOpen = false
     blur.Enabled = false
-    saveConfig()  -- autosave on close
+    captureGen = captureGen + 1
+    saveConfig()
     local tw = TweenService:Create(win, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
         {GroupTransparency = 1, Size = MIN_SIZE})
     tw:Play()
@@ -1357,7 +1405,7 @@ end
 local function openPanel()
     panelOpen = true
     gui.Enabled = true
-    side.Visible = true
+    side.Visible = not minimized
     if minimized then
         applyMinimized(true)
     else
@@ -1374,7 +1422,7 @@ local function openPanel()
             {Size = minimized and MIN_SIZE or OPEN_SIZE}):Play()
         TweenService:Create(win, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
             {GroupTransparency = 0}):Play()
-        if S.blurEnabled and not minimized then blur.Enabled = true end
+        blur.Enabled = S.blurEnabled and not minimized
     end)
 end
 
@@ -1383,26 +1431,9 @@ local function togglePanel()
 end
 
 --════════════════════════════════════════════════════════════════════════
--- TELEPORT  (live 3D thumbnail cards, click = teleport to nearest instance)
+-- TELEPORT — image-based cards
 --════════════════════════════════════════════════════════════════════════
-local tpCards = {}   -- slug -> {frame = card, dist = distance label}
-
-local function cloneForViewport(model)
-    local ok, clone = pcall(function()
-        local was = model.Archivable
-        model.Archivable = true
-        local c = model:Clone()
-        model.Archivable = was
-        return c
-    end)
-    if not ok or not clone then return nil end
-    for _, d in ipairs(clone:GetDescendants()) do
-        if d:IsA("LuaSourceContainer") or d:IsA("Sound") then
-            d:Destroy()
-        end
-    end
-    return clone
-end
+local tpCards = {}
 
 local function teleportToCar(meta)
     local char = LP.Character
@@ -1433,71 +1464,66 @@ local function makeCard(slug, ent, d)
     local card = Instance.new("TextButton")
     card.Size = UDim2.new(0.5, -6, 0, CELL_H)
     card.BackgroundColor3 = THEME.card
-    card.BackgroundTransparency = 0.25
+    card.BackgroundTransparency = 0.2
     card.Text = ""
     card.BorderSizePixel = 0
     card.AutoButtonColor = false
     card.LayoutOrder = (ent.tier or 0) * 10000000 + (ent.price or 0)
-    corner(card, 10)
+    card.ClipsDescendants = true
+    corner(card, 12)
+    local cardStroke = stroke(card, THEME.stroke, 1, 0.85)
 
     local meta = {slug = slug, name = ent.name}
 
-    -- live 3D thumbnail of the actual model
+    -- primary thumbnail: decal image if we have one
     local thumbOk = false
-    local ok, clone = pcall(cloneForViewport, ent.model)
-    local parts = 0
-    if ok and clone then parts = #clone:GetDescendants() end
-
-    if ok and clone and parts > 0 and parts <= 500 then
-        local vp = Instance.new("ViewportFrame")
-        vp.Size = UDim2.new(1, 0, 1, -32)
-        vp.BackgroundTransparency = 1
-        vp.Ambient = Color3.fromRGB(150, 150, 150)
-        vp.LightColor = Color3.fromRGB(240, 240, 240)
-        vp.Parent = card
-
-        local world = Instance.new("WorldModel")
-        world.Parent = vp
-        clone.Parent = world
-
-        local camOk = pcall(function()
-            local cf, sz = clone:GetBoundingBox()
-            local mag = math.max(sz.X, sz.Y, sz.Z) * 1.15 + 2
-            local cam = Instance.new("Camera")
-            cam.CFrame = CFrame.new(
-                cf.Position + Vector3.new(mag * 0.85, mag * 0.5, mag * 0.85),
-                cf.Position)
-            cam.Parent = vp
-            vp.CurrentCamera = cam
-        end)
-
-        if camOk then
-            thumbOk = true
-        else
-            vp:Destroy()
-            world:Destroy()
-        end
-    elseif clone then
-        clone:Destroy()
+    if ent.image then
+        local img = Instance.new("ImageLabel")
+        img.Size = UDim2.new(1, 0, 1, -34)
+        img.BackgroundColor3 = THEME.cardHi
+        img.BackgroundTransparency = 1
+        img.Image = "rbxassetid://" .. tostring(ent.image)
+        img.ScaleType = Enum.ScaleType.Crop
+        img.Parent = card
+        corner(img, 10)
+        thumbOk = true
     end
 
+    -- fallback: tier-colored plate with initials
     if not thumbOk then
-        -- fallback: tier-colored plate with the car's initials
         local plate = Instance.new("TextLabel")
-        plate.Size = UDim2.new(1, 0, 1, -32)
+        plate.Size = UDim2.new(1, 0, 1, -34)
         plate.BackgroundColor3 = ent.color
-        plate.BackgroundTransparency = 0.8
+        plate.BackgroundTransparency = 0.75
         plate.Text = string.sub(ent.name, 1, 2):upper()
         plate.TextColor3 = ent.color
-        plate.TextSize = 20
+        plate.TextSize = 22
         plate.Font = Enum.Font.GothamBold
         plate.Parent = card
-        corner(plate, 8)
+        corner(plate, 10)
+    end
+
+    -- bottom gradient fade for legibility
+    local fade = Instance.new("Frame")
+    fade.Size = UDim2.new(1, 0, 0, 44)
+    fade.Position = UDim2.new(0, 0, 1, -34 - 44)
+    fade.BackgroundColor3 = THEME.bg
+    fade.BackgroundTransparency = 0
+    fade.BorderSizePixel = 0
+    fade.ZIndex = 2
+    fade.Parent = card
+    gradient(fade, Color3.new(0, 0, 0), Color3.fromRGB(8, 18, 14), 90)
+    local gfade = fade:FindFirstChildOfClass("UIGradient")
+    if gfade then
+        gfade.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(1, 0.15),
+        })
     end
 
     local nm = Instance.new("TextLabel")
     nm.Size = UDim2.new(1, -16, 0, 14)
-    nm.Position = UDim2.fromOffset(8, CELL_H - 26)
+    nm.Position = UDim2.fromOffset(8, CELL_H - 30)
     nm.BackgroundTransparency = 1
     nm.Text = ent.name
     nm.TextColor3 = THEME.text
@@ -1505,34 +1531,45 @@ local function makeCard(slug, ent, d)
     nm.Font = Enum.Font.GothamBold
     nm.TextXAlignment = Enum.TextXAlignment.Left
     nm.TextTruncate = Enum.TextTruncate.AtEnd
+    nm.ZIndex = 3
     nm.Parent = card
 
     local pr = Instance.new("TextLabel")
-    pr.Size = UDim2.new(1, -60, 0, 12)
-    pr.Position = UDim2.fromOffset(8, CELL_H - 13)
+    pr.Size = UDim2.new(1, -60, 0, 14)
+    pr.Position = UDim2.fromOffset(8, CELL_H - 14)
     pr.BackgroundTransparency = 1
     pr.Text = fmtPrice(ent.price)
     pr.TextColor3 = THEME.accent
     pr.TextSize = 10
-    pr.Font = Enum.Font.Gotham
+    pr.Font = Enum.Font.GothamBold
     pr.TextXAlignment = Enum.TextXAlignment.Left
+    pr.ZIndex = 3
     pr.Parent = card
 
     local dist = Instance.new("TextLabel")
-    dist.Size = UDim2.fromOffset(56, 12)
-    dist.Position = UDim2.new(1, -60, 0, CELL_H - 13)
+    dist.Size = UDim2.fromOffset(56, 14)
+    dist.Position = UDim2.new(1, -60, 0, CELL_H - 14)
     dist.BackgroundTransparency = 1
     dist.Text = fmtDist(d or 0)
     dist.TextColor3 = THEME.dim
     dist.TextSize = 10
     dist.Font = Enum.Font.Gotham
     dist.TextXAlignment = Enum.TextXAlignment.Right
+    dist.ZIndex = 3
     dist.Parent = card
+
+    card.MouseEnter:Connect(function()
+        TweenService:Create(cardStroke, TweenInfo.new(0.15),
+            {Transparency = 0.2, Color = THEME.accent}):Play()
+    end)
+    card.MouseLeave:Connect(function()
+        TweenService:Create(cardStroke, TweenInfo.new(0.15),
+            {Transparency = 0.85, Color = THEME.stroke}):Play()
+    end)
 
     card.MouseButton1Click:Connect(function()
         teleportToCar(meta)
     end)
-    hover(card)
 
     card.Parent = tpGrid
     return {frame = card, dist = dist}
@@ -1540,7 +1577,6 @@ end
 
 refreshTeleport = function()
     if not tpGrid then return end
-    -- nearest live instance per slug
     local wantedEnt, wantedDist = {}, {}
     for m, ent in pairs(tracked) do
         if m.Parent and ent.root and ent.root.Parent then
@@ -1552,7 +1588,6 @@ refreshTeleport = function()
         end
     end
 
-    -- remove cards whose car despawned / update live distances
     for slug, c in pairs(tpCards) do
         if not wantedEnt[slug] then
             c.frame:Destroy()
@@ -1562,7 +1597,6 @@ refreshTeleport = function()
         end
     end
 
-    -- add cards for newly available cars
     for slug, ent in pairs(wantedEnt) do
         if not tpCards[slug] then
             local ok, card = pcall(makeCard, slug, ent, wantedDist[slug])
@@ -1573,7 +1607,6 @@ refreshTeleport = function()
     end
 end
 
--- background refresh: only runs while the Teleport tab is actually open
 task.spawn(function()
     while true do
         task.wait(2)
@@ -1586,7 +1619,7 @@ end)
 --════════════════════════════════════════════════════════════════════════
 -- BUILD TABS
 --════════════════════════════════════════════════════════════════════════
-do  -- MAIN (tab 1) ----------------------------------------------------------
+do  -- MAIN
     local t = tabFrames[1]
 
     mkSection(t, "ESP")
@@ -1610,12 +1643,14 @@ do  -- MAIN (tab 1) ----------------------------------------------------------
     mkSection(t, "TIERS")
 
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 34)
+    row.Size = UDim2.new(1, 0, 0, 36)
     row.BackgroundColor3 = THEME.card
     row.BackgroundTransparency = 0.25
     row.BorderSizePixel = 0
     row.Parent = t
     corner(row, 10)
+    stroke(row, THEME.stroke, 1, 0.9)
+
     local rl = Instance.new("UIListLayout")
     rl.FillDirection = Enum.FillDirection.Horizontal
     rl.Padding = UDim.new(0, 5)
@@ -1625,7 +1660,7 @@ do  -- MAIN (tab 1) ----------------------------------------------------------
 
     for tierId = 1, 5 do
         local b = Instance.new("TextButton")
-        b.Size = UDim2.fromOffset(46, 22)
+        b.Size = UDim2.fromOffset(46, 24)
         b.BackgroundColor3 = TIER_COLOR[tierId]
         b.BackgroundTransparency = 1
         b.Text = "T" .. tierId
@@ -1661,7 +1696,7 @@ do  -- MAIN (tab 1) ----------------------------------------------------------
         function(v) S.nameFilter = v end)
 end
 
-do  -- FILTERS (tab 3) ---------------------------------------------------------
+do  -- FILTERS
     local t = tabFrames[3]
 
     mkSection(t, "AVAILABILITY")
@@ -1687,7 +1722,7 @@ do  -- FILTERS (tab 3) ---------------------------------------------------------
         function(v) S.maxVisibleLabels = math.floor(v) end)
 end
 
-do  -- DISPLAY (tab 4) ---------------------------------------------------------
+do  -- DISPLAY
     local t = tabFrames[4]
 
     mkSection(t, "LABELS")
@@ -1706,7 +1741,7 @@ do  -- DISPLAY (tab 4) ---------------------------------------------------------
     mkToggle(t, "Distance", function() return S.showDist end, function(v) S.showDist  = v end)
 end
 
-do  -- SETTINGS (tab 5) --------------------------------------------------------
+do  -- SETTINGS
     local t = tabFrames[5]
 
     mkSection(t, "THEME")
@@ -1736,9 +1771,11 @@ do  -- SETTINGS (tab 5) --------------------------------------------------------
         if saveConfig() then toast("Config saved") else toast("File API unavailable") end
     end)
     mkButton(t, "Load config", function()
+        captureGen = captureGen + 1
         loadConfig()
         applyTheme()
         runRefreshers()
+        blur.Enabled = S.blurEnabled and panelOpen and (not minimized)
         toast("Config loaded")
     end)
     mkButton(t, "Reset to defaults", function() resetConfig() end)
@@ -1751,7 +1788,7 @@ espPill.MouseButton1Click:Connect(function() setESP(not S.enabled) end)
 minBtn.MouseButton1Click:Connect(function() setMinimized(not minimized) end)
 closeBtn.MouseButton1Click:Connect(function() closePanel() end)
 
-do  -- drag via sidebar or header, clamped to the screen (mouse + touch)
+do
     local dragging, dragStart, startPos
     local function beginDrag(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
@@ -1781,7 +1818,17 @@ do  -- drag via sidebar or header, clamped to the screen (mouse + touch)
 end
 
 UIS.InputBegan:Connect(function(inp, gp)
-    -- keybind capture (rebinding) consumes the key first
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+        for _, d in ipairs(activeDropdowns) do
+            local c = d.container
+            local p = inp.Position
+            local ap = c.AbsolutePosition
+            local as = c.AbsoluteSize
+            if not (p.X >= ap.X and p.X <= ap.X + as.X and p.Y >= ap.Y and p.Y <= ap.Y + as.Y) then
+                d.setOpen(false)
+            end
+        end
+    end
     for _, fn in ipairs(keybindConsumers) do
         if fn(inp) then return end
     end
@@ -1794,7 +1841,7 @@ UIS.InputBegan:Connect(function(inp, gp)
 end)
 
 --════════════════════════════════════════════════════════════════════════
--- RENDER LOOP  (change-guarded writes, lazy visuals, no tree walks)
+-- RENDER LOOP
 --════════════════════════════════════════════════════════════════════════
 local VEC_ABOVE  = Vector3.new(0, 3, 0)
 local VEC_CENTER = Vector3.zero
@@ -1816,31 +1863,32 @@ task.spawn(function()
                 unregister(model)
             else
                 trackedCount = trackedCount + 1
+
+                -- _dist is used by the teleport tab for nearest-instance ranking.
+                -- Update it unconditionally, not just when the car passes the visible gate.
+                local root = e.root
+                local dist = 0
+                if myPos and root and root.Parent then
+                    dist = (root.Position - myPos).Magnitude
+                end
+                e._dist = dist
+
                 local tierOk = (e.tier > 0 and S.tierFlags[e.tier]) or (e.tier == 0 and S.showUnknown)
                 if not (S.enabled and tierOk) then
                     hideEntry(e)
+                elseif S.nameFilter ~= "" and not norm(e.name):find(norm(S.nameFilter), 1, true) then
+                    hideEntry(e)
+                elseif dist > S.maxDist then
+                    hideEntry(e)
                 else
-                    if S.nameFilter ~= "" and not norm(e.name):find(norm(S.nameFilter), 1, true) then
+                    local buyable, reason = isBuyable(model, e, now)
+                    if S.onlyStationary and not buyable then
                         hideEntry(e)
                     else
-                        local root = e.root
-                        local dist = 0
-                        if myPos and root and root.Parent then
-                            dist = (root.Position - myPos).Magnitude
-                        end
-                        if dist > S.maxDist then
-                            hideEntry(e)
-                        else
-                            local buyable, reason = isBuyable(model, e, now)
-                            if S.onlyStationary and not buyable then
-                                hideEntry(e)
-                            else
-                                e._buyable = buyable
-                                e._reason = reason or ""
-                                e._dist = dist
-                                visibleList[#visibleList + 1] = e
-                            end
-                        end
+                        e._buyable = buyable
+                        e._reason = reason or ""
+                        e._visible = true   -- FIX: mark visible before showing
+                        visibleList[#visibleList + 1] = e
                     end
                 end
             end
@@ -1851,7 +1899,6 @@ task.spawn(function()
         for i, e in ipairs(visibleList) do
             local alpha = math.clamp(1 - e._dist / S.maxDist, 0.15, 1)
 
-            -- outline (created lazily on first visibility)
             ensureHighlight(e)
             local wantColor = e._buyable and e.color or COLOR_INACTIVE
             if e.hl.OutlineColor ~= wantColor then e.hl.OutlineColor = wantColor end
@@ -1873,7 +1920,6 @@ task.spawn(function()
                 local tc = e._buyable and e.color or COLOR_DIMTEXT
                 if e.lbl.TextColor3 ~= tc then e.lbl.TextColor3 = tc end
             else
-                -- inside range but beyond the label limit: outline only
                 if e.bb and e.bb.Enabled then e.bb.Enabled = false end
             end
         end
@@ -1891,6 +1937,7 @@ end)
 applyTheme()
 selectTab(1)
 refreshESP()
+blur.Enabled = S.blurEnabled and panelOpen and (not minimized)
 
 task.defer(function()
     TweenService:Create(win, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
