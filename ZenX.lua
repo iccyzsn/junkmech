@@ -328,32 +328,22 @@ local function scanGarage()
   if not folder then return {} end
   local out = {}
   for _, item in ipairs(folder:GetChildren()) do
-    local slug = identifyVehicle(item:IsA("Model") and item or { Name=item.Name, GetAttribute=function(_,k) return item:GetAttribute(k) end, GetDescendants=function() return {} end, IsA=function(_,c) return c=="Model" end })
-    local info = slug and SlugIndex[slug] or { name=item.Name, tier=0, price=0 }
-    local value = item:GetAttribute("Value") or item:GetAttribute("SellPrice") or item:GetAttribute("Price") or info.price
-    if typeof(item) == "Instance" and item:IsA("Model") then
-      local root = getVehicleRoot(item)
-      if root then
-        local atPos = item:GetAttribute("Bay") or item:GetAttribute("Slot") or "—"
-        out[#out+1] = {
-          name = info.name, tier = info.tier, value = value or 0,
-          condition = item:GetAttribute("Condition") or "—",
-          bay = atPos,
-          slots = item:GetAttribute("Slots") or 0,
-          missing = item:GetAttribute("MissingParts") or 0,
-          worn = item:GetAttribute("WornParts") or 0,
-        }
-      end
+    local slug, info
+    if item:IsA("Model") then
+      slug = identifyVehicle(item)
+      info = slug and SlugIndex[slug] or { name=item.Name, tier=0, price=0 }
     else
-      out[#out+1] = {
-        name = info.name, tier = info.tier, value = value or 0,
-        condition = item:GetAttribute("Condition") or "—",
-        bay = item:GetAttribute("Bay") or "—",
-        slots = item:GetAttribute("Slots") or 0,
-        missing = item:GetAttribute("MissingParts") or 0,
-        worn = item:GetAttribute("WornParts") or 0,
-      }
+      info = { name=item.Name, tier=tonumber(item:GetAttribute("Tier")) or 0, price=0 }
     end
+    local value = item:GetAttribute("Value") or item:GetAttribute("SellPrice") or item:GetAttribute("Price") or info.price or 0
+    out[#out+1] = {
+      name = info.name, tier = info.tier, value = value,
+      condition = item:GetAttribute("Condition") or "—",
+      bay = item:GetAttribute("Bay") or item:GetAttribute("Slot") or "—",
+      slots = item:GetAttribute("Slots") or 0,
+      missing = item:GetAttribute("MissingParts") or 0,
+      worn = item:GetAttribute("WornParts") or 0,
+    }
   end
   return out
 end
@@ -382,6 +372,10 @@ for k, v in pairs(DEFAULTS) do
   end
 end
 theme = THEMES[config.theme] or THEMES.Ocean
+
+local TOGGLE_KEY = Enum.KeyCode.RightShift
+local dashboardRefs = { pulse = nil }
+local ESP = { active = {}, acc = 0 }
 
 local CONFIG_FILE = "zenx_phone.json"
 local HAS_FS = (writefile ~= nil) and (readfile ~= nil)
@@ -716,6 +710,7 @@ local function toggleRow(parent, key, title, desc, order)
       BackgroundTransparency = 1, Text = desc, Font = Enum.Font.Gotham,
       TextSize = 8, TextColor3 = B.muted, TextXAlignment = Enum.TextXAlignment.Left })
   end
+  local dot
   local track = tapButton({
     Parent = row, Size = UDim2.fromOffset(32, 18),
     Position = UDim2.new(1, -32, 0, 2),
@@ -724,10 +719,10 @@ local function toggleRow(parent, key, title, desc, order)
   }, function()
     config[key] = not config[key]
     track.BackgroundColor3 = config[key] and theme.accent or Color3.fromRGB(52, 65, 82)
-    dot.Position = config[key] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+    if dot then dot.Position = config[key] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7) end
   end)
   crn(track, 999)
-  local dot = fr({
+  dot = fr({
     Parent = track, Size = UDim2.fromOffset(14, 14),
     Position = config[key] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
     BackgroundColor3 = B.white, BorderSizePixel = 0,
@@ -888,12 +883,13 @@ crn(screen, 28)
 grad(screen, Color3.fromRGB(12, 18, 30), Color3.fromRGB(4, 8, 14), 90)
 
 -- Ambient glow
-fr({
+local ambient = fr({
   Parent = screen, Size = UDim2.fromOffset(380, 380),
   Position = UDim2.new(0.5, -190, 0, -180),
   BackgroundColor3 = theme.accent, BackgroundTransparency = 0.96,
   BorderSizePixel = 0, ZIndex = 5,
-}) |> crn(_, 999)
+})
+crn(ambient, 999)
 
 -- Notch (dynamic island)
 local notch = fr({
@@ -958,6 +954,11 @@ lb({ Parent = topBar, Size = UDim2.new(0, 120, 0, 10), Position = UDim2.new(0, 4
   BackgroundTransparency = 1, Text = "VEHICLE INTELLIGENCE",
   Font = Enum.Font.GothamBold, TextSize = 7, TextColor3 = B.muted,
   TextXAlignment = Enum.TextXAlignment.Left })
+
+-- Forward declarations (page builders + notifications) must come before
+-- the top-bar buttons that reference them.
+local buildDashboard, buildVehicles, buildDeals, buildGarage, buildESP, buildSettings
+local openNotifications
 
 local gearBtn = tapButton({
   Parent = topBar, Size = UDim2.fromOffset(28, 28),
@@ -1030,12 +1031,13 @@ for i, item in ipairs(NAV) do
 end
 
 -- Home indicator
-fr({
+local homeInd = fr({
   Parent = screen, Size = UDim2.fromOffset(100, 4),
   Position = UDim2.new(0.5, -50, 1, -10),
   BackgroundColor3 = B.white, BackgroundTransparency = 0.7,
   BorderSizePixel = 0, ZIndex = 9,
-}) |> crn(_, 999)
+})
+crn(homeInd, 999)
 
 -- Toast stack
 local toastStack = fr({
@@ -1051,6 +1053,12 @@ local modalBackdrop = fr({
   BackgroundColor3 = B.black, BackgroundTransparency = 0.4,
   Visible = false, ZIndex = 30, BorderSizePixel = 0,
 })
+-- Backdrop dismiss button sits BELOW the sheet — clicks on the sheet don't reach it.
+local modalBackdropBtn = tapButton({
+  Parent = modalBackdrop, Size = UDim2.new(1, 0, 1, 0),
+  BackgroundColor3 = B.black, BackgroundTransparency = 1,
+  Text = "", ZIndex = 30,
+}, function() closeModal() end)
 local modalSheet = fr({
   Parent = modalBackdrop, Size = UDim2.new(1, -20, 0, 0),
   Position = UDim2.new(0, 10, 1, -10), AnchorPoint = Vector2.new(0, 1),
@@ -1100,10 +1108,6 @@ function closeModal()
   tw.Completed:Connect(function() modalBackdrop.Visible = false end)
   tw:Play()
 end
-modalBackdrop.InputBegan:Connect(function(i)
-  if i.UserInputType == Enum.UserInputType.MouseButton1
-  or i.UserInputType == Enum.UserInputType.Touch then closeModal() end
-end)
 
 local function toast(title, detail)
   if not config.notifications then return end
@@ -1138,7 +1142,6 @@ local function newPage(key)
   return host, canvas
 end
 
--- page keys
 for _, k in ipairs({"dashboard","vehicles","deals","garage","esp","settings"}) do
   newPage(k)
 end
@@ -1158,7 +1161,6 @@ local function navigateTo(key)
   for k, b in pairs(navBtns) do
     local active = (k == key)
     b.BackgroundTransparency = active and 0.8 or 1
-    b.BackgroundColor3 = active and theme.accent or theme.accent
     local icon = b:FindFirstChild("Icon")
     local lbl = b:FindFirstChild("Label")
     if icon then icon.TextColor3 = active and B.ink or B.muted end
@@ -1172,10 +1174,6 @@ local function navigateTo(key)
   if key == "settings" then buildSettings() end
 end
 
--- Forward declarations
-local buildDashboard, buildVehicles, buildDeals, buildGarage, buildESP, buildSettings
-local openNotifications
-
 -- ============================================================
 -- VEHICLE CARD (shared)
 -- ============================================================
@@ -1187,7 +1185,6 @@ local function vehicleCard(parent, v, order, onTap)
   }, onTap)
   crn(card, 12); strk(card, B.line, 1, 0.4)
   grad(card, B.surface3, B.surface, 90)
-  -- car art tile
   local tile = fr({
     Parent = card, Size = UDim2.fromOffset(38, 38),
     Position = UDim2.new(0, 10, 0.5, -19),
@@ -1200,12 +1197,10 @@ local function vehicleCard(parent, v, order, onTap)
     Text = v.tier > 0 and ("T" .. v.tier) or "?",
     Font = Enum.Font.GothamBlack, TextSize = 13,
     TextColor3 = B.white })
-  -- name
   lb({ Parent = card, Size = UDim2.new(1, -110, 0, 14), Position = UDim2.new(0, 56, 0, 10),
     BackgroundTransparency = 1, Text = v.name, Font = Enum.Font.GothamBold,
     TextSize = 11, TextColor3 = B.ink, TextXAlignment = Enum.TextXAlignment.Left,
     TextTruncate = Enum.TextTruncate.AtEnd })
-  -- meta
   local meta = fmtDist(v.distance)
   if v.price > 0 then meta = meta .. " · " .. money(v.price) end
   if v.weight then meta = meta .. " · W:" .. fmtWeight(v.weight) end
@@ -1213,15 +1208,13 @@ local function vehicleCard(parent, v, order, onTap)
     BackgroundTransparency = 1, Text = meta, Font = Enum.Font.Gotham,
     TextSize = 9, TextColor3 = B.muted, TextXAlignment = Enum.TextXAlignment.Left,
     TextTruncate = Enum.TextTruncate.AtEnd })
-  -- tag row
   local tagRow = fr({ Parent = card, Size = UDim2.new(1, -110, 0, 14),
     Position = UDim2.new(0, 56, 0, 40), BackgroundTransparency = 1 })
   lst(tagRow, 4, Enum.FillDirection.Horizontal)
   local statusCol = (v.status == "AVAILABLE" or v.status == "PARKED") and B.green
     or (v.status == "OCCUPIED") and B.amber or B.muted
   pill(tagRow, v.status, statusCol, B.surface3, 0.7, 1)
-  if v.junkyard then pill(tagRow, "JUNK", B.cyan, B.surface3, 0.7, 2) end
-  -- chevron
+  if v.junkyard then pill(tagRow, "JUNK", theme.cyan, B.surface3, 0.7, 2) end
   lb({ Parent = card, Size = UDim2.fromOffset(16, 16), Position = UDim2.new(1, -22, 0.5, -8),
     BackgroundTransparency = 1, Text = "›", Font = Enum.Font.GothamBold,
     TextSize = 16, TextColor3 = B.muted })
@@ -1246,14 +1239,14 @@ end
 
 local function buildCapabilities()
   local caps = {}
-  caps[#caps+1] = { "Vehicle Data",       "LIVE",       B.green }
-  caps[#caps+1] = { "Vehicle Pricing",    "PARTIAL",    B.amber }
+  caps[#caps+1] = { "Vehicle Data",    "LIVE",    B.green }
+  caps[#caps+1] = { "Vehicle Pricing", "PARTIAL", B.amber }
   local weightsOK = false
   for _ in pairs(WEIGHTS) do weightsOK = true; break end
-  caps[#caps+1] = { "Vehicle Weights",    weightsOK and "LIVE" or "PARTIAL", weightsOK and B.green or B.amber }
-  caps[#caps+1] = { "Garage Data",        (#garageCache > 0) and "LIVE" or "PARTIAL", (#garageCache > 0) and B.green or B.amber }
+  caps[#caps+1] = { "Vehicle Weights", weightsOK and "LIVE" or "PARTIAL", weightsOK and B.green or B.amber }
+  caps[#caps+1] = { "Garage Data",     (#garageCache > 0) and "LIVE" or "PARTIAL", (#garageCache > 0) and B.green or B.amber }
   caps[#caps+1] = { "Net Worth Analytics", cashCache and "LIVE" or "UNAVAILABLE", cashCache and B.green or B.red }
-  caps[#caps+1] = { "Sell Prices",        "UNAVAILABLE", B.red }
+  caps[#caps+1] = { "Sell Prices",     "UNAVAILABLE", B.red }
   return caps
 end
 
@@ -1314,11 +1307,28 @@ buildDashboard = function()
     Position = UDim2.new(0, 6, 0.5, -3),
     BackgroundColor3 = B.green, BorderSizePixel = 0 })
   crn(pulse, 999)
-  lb({ Parent = sessPill, Size = UDim2.new(0, 220, 1, 0), Position = UDim2.new(0, 18, 0, 0),
+  local pulseLabel = lb({ Parent = sessPill, Size = UDim2.new(0, 220, 1, 0), Position = UDim2.new(0, 18, 0, 0),
     BackgroundTransparency = 1,
     Text = "LIVE · " .. #vehiclesCache .. " VEHICLES · " .. #garageCache .. " GARAGE",
     Font = Enum.Font.GothamBold, TextSize = 8, TextColor3 = B.green,
     TextXAlignment = Enum.TextXAlignment.Left })
+  dashboardRefs.pulse = pulseLabel
+
+  -- Refresh button
+  local refreshBtn = tapButton({
+    Parent = hero, Size = UDim2.fromOffset(30, 30),
+    Position = UDim2.new(1, -30, 0, 58),
+    BackgroundColor3 = B.surface2, Text = "↻",
+    Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = B.ink,
+  }, function()
+    refreshData()
+    local st = ScrollRegistry["dashboard"]
+    local prevY = st and st.current or 0
+    buildDashboard()
+    if st then st.current = prevY; st.target = prevY end
+    toast("Scan complete", #vehiclesCache .. " vehicles · " .. #garageCache .. " garage")
+  end)
+  crn(refreshBtn, 9); strk(refreshBtn, B.line, 1, 0.4)
 
   -- Stat grid 2x2
   local grid = fr({ Parent = page, Size = UDim2.new(1, 0, 0, 148),
@@ -1350,9 +1360,7 @@ buildDashboard = function()
   else
     for i = 1, math.min(3, #vehiclesCache) do
       local v = vehiclesCache[i]
-      vehicleCard(trackerWrap, v, i, function()
-        openVehicleDetail(v)
-      end)
+      vehicleCard(trackerWrap, v, i, function() openVehicleDetail(v) end)
     end
   end
 
@@ -1387,6 +1395,7 @@ buildDashboard = function()
     BackgroundTransparency = 1, Text = "Preview label configuration",
     Font = Enum.Font.Gotham, TextSize = 8, TextColor3 = B.muted,
     TextXAlignment = Enum.TextXAlignment.Left })
+  local espDot
   local espTrack = tapButton({
     Parent = espTop, Size = UDim2.fromOffset(32, 18),
     Position = UDim2.new(1, -32, 0, 2),
@@ -1395,10 +1404,10 @@ buildDashboard = function()
   }, function()
     config.espEnabled = not config.espEnabled
     espTrack.BackgroundColor3 = config.espEnabled and theme.accent or Color3.fromRGB(52, 65, 82)
-    espDot.Position = config.espEnabled and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+    if espDot then espDot.Position = config.espEnabled and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7) end
   end)
   crn(espTrack, 999)
-  local espDot = fr({ Parent = espTrack, Size = UDim2.fromOffset(14, 14),
+  espDot = fr({ Parent = espTrack, Size = UDim2.fromOffset(14, 14),
     Position = config.espEnabled and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
     BackgroundColor3 = B.white, BorderSizePixel = 0 })
   crn(espDot, 999)
@@ -1452,6 +1461,8 @@ buildDashboard = function()
       BackgroundColor3 = TIER_COLOR[t], BorderSizePixel = 0, LayoutOrder = t })
     crn(bar, 3)
     grad(bar, TIER_COLOR[t], B.surface3, 90)
+  end
+  for t = 1, 5 do
     lb({ Parent = chart, Size = UDim2.new(0.2, -4, 0, 10),
       Position = UDim2.new((t - 1) * 0.2, 0, 1, 2),
       BackgroundTransparency = 1, Text = "T" .. t .. "(" .. counts[t] .. ")",
@@ -1516,7 +1527,6 @@ buildVehicles = function()
       TextColor3 = active and B.ink or B.muted, LayoutOrder = i,
     }, function()
       vState.sort = s.key
-      refreshVehicleList()
       buildVehicles()
     end)
     crn(b, 7); strk(b, B.line, 1, 0.4)
@@ -1586,7 +1596,6 @@ function openVehicleDetail(v)
         BackgroundTransparency = 1, Text = tostring(row[2]), Font = Enum.Font.GothamBold,
         TextSize = 10, TextColor3 = B.ink, TextXAlignment = Enum.TextXAlignment.Right })
     end
-    -- Teleport action
     local canTP = v.root and v.root.Parent
     if canTP then
       local tpBtn = tapButton({
@@ -1623,6 +1632,7 @@ end
 -- DEALS
 -- ============================================================
 local dState = { sort = "price", tier = "all", search = "" }
+local dResultsHost = nil
 
 buildDeals = function()
   local key = "deals"
@@ -1631,7 +1641,6 @@ buildDeals = function()
 
   sectionHead(page, "Deal intelligence", "junkyard", 1)
 
-  -- Collect junkyard candidates
   local deals = {}
   for _, v in ipairs(vehiclesCache) do
     if v.junkyard and v.price > 0 then deals[#deals+1] = v end
@@ -1684,13 +1693,12 @@ buildDeals = function()
     }, function() openVehicleDetail(featured) end)
     crn(viewBtn, 7)
   else
-    glassCard(page, 60, 4) |> function(c)
-      pad(c, 0, 12, 10)
-      lb({ Parent = c, Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
-        Text = "No junkyard vehicles detected in scan.",
-        Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = B.muted,
-        TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center })
-    end
+    local empty = glassCard(page, 60, 4)
+    pad(empty, 0, 12, 10)
+    lb({ Parent = empty, Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+      Text = "No junkyard vehicles detected in scan.",
+      Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = B.muted,
+      TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center })
   end
 
   sectionHead(page, "Junkyard candidates", "list", 5)
@@ -1714,12 +1722,10 @@ buildDeals = function()
   local listWrap = fr({ Parent = page, Size = UDim2.new(1, 0, 0, 0),
     BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 7 })
   lst(listWrap, 6)
-  vResultsHost = nil
   dResultsHost = listWrap
   buildDealsList()
 end
 
-local dResultsHost = nil
 function buildDealsList()
   if not dResultsHost or not dResultsHost.Parent then return end
   for _, c in ipairs(dResultsHost:GetChildren()) do
@@ -1804,10 +1810,10 @@ buildGarage = function()
         Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = B.muted,
         TextXAlignment = Enum.TextXAlignment.Left })
       lb({ Parent = card, Size = UDim2.new(1, -110, 0, 11), Position = UDim2.new(0, 54, 0, 34),
-        BackgroundTransparency = 1, Text = money(g.value) .. " · missing " .. (g.missing or 0) .. " · worn " .. (g.worn or 0),
+        BackgroundTransparency = 1, Text = "missing " .. (g.missing or 0) .. " · worn " .. (g.worn or 0),
         Font = Enum.Font.Gotham, TextSize = 8, TextColor3 = B.muted,
         TextXAlignment = Enum.TextXAlignment.Left })
-      lb({ Parent = card, Size = UDim2.fromOffset(60, 14), Position = UDim2.new(1, -70, 0.5, -7),
+      lb({ Parent = card, Size = UDim2.fromOffset(70, 14), Position = UDim2.new(1, -80, 0.5, -7),
         BackgroundTransparency = 1, Text = money(g.value), Font = Enum.Font.GothamBold,
         TextSize = 10, TextColor3 = B.green, TextXAlignment = Enum.TextXAlignment.Right })
     end
@@ -1855,11 +1861,15 @@ buildGarage = function()
   local statList = fr({ Parent = statsCard, Size = UDim2.new(1, 0, 1, 0),
     BackgroundTransparency = 1 })
   lst(statList, 2)
+  local junkyardCount = 0
+  for _, v in ipairs(vehiclesCache) do
+    if v.junkyard and v.price > 0 then junkyardCount = junkyardCount + 1 end
+  end
   local rows = {
     { "Cash", cashCache and money(cashCache) or "—" },
     { "Vehicles scanned", tostring(#vehiclesCache) },
     { "Garage slots", #garageCache .. " / 10" },
-    { "Junkyard candidates", tostring(#deals) },
+    { "Junkyard candidates", tostring(junkyardCount) },
     { "Last scan", lastScanAt > 0 and (math.floor(tick() - lastScanAt) .. "s ago") or "—" },
     { "Scan cycles", tostring(scanCycle) },
   }
@@ -1883,16 +1893,16 @@ buildESP = function()
   clearCanvas(key)
   local page = pages[key].canvas
 
-  sectionHead(page, "ESP control center", "preview only", 1)
+  sectionHead(page, "ESP control center", "live render", 1)
 
   local masterCard = glassCard(page, 106, 2)
   pad(masterCard, 0, 10, 8)
   local masterList = fr({ Parent = masterCard, Size = UDim2.new(1, 0, 1, 0),
     BackgroundTransparency = 1 })
   lst(masterList, 4)
-  toggleRow(masterList, "espEnabled", "Vehicle ESP", "Local visualization preference", 1)
-  toggleRow(masterList, "highlight", "Vehicle highlight", nil, 2)
-  toggleRow(masterList, "billboard", "Billboard labels", nil, 3)
+  toggleRow(masterList, "espEnabled", "Vehicle ESP", "Draws BillboardGui labels on vehicles", 1)
+  toggleRow(masterList, "highlight", "Vehicle highlight", "Tint matching vehicles", 2)
+  toggleRow(masterList, "billboard", "Billboard labels", "Text label above vehicle", 3)
 
   sectionHead(page, "Display behavior", nil, 3)
   local dispCard = glassCard(page, 148, 4)
@@ -1912,7 +1922,7 @@ buildESP = function()
   local filtList = fr({ Parent = filtCard, Size = UDim2.new(1, 0, 1, 0),
     BackgroundTransparency = 1 })
   lst(filtList, 4)
-  toggleRow(filtList, "junkyardOnly", "Junkyard only", "Restrict preview to junkyard finds", 1)
+  toggleRow(filtList, "junkyardOnly", "Junkyard only", "Restrict render to junkyard finds", 1)
 
   sectionHead(page, "Visible tiers", nil, 7)
   local tierCard = glassCard(page, 146, 8)
@@ -1926,6 +1936,7 @@ buildESP = function()
     lb({ Parent = row, Size = UDim2.new(1, -44, 1, 0), BackgroundTransparency = 1,
       Text = "Tier " .. t, Font = Enum.Font.GothamMedium, TextSize = 10,
       TextColor3 = B.ink, TextXAlignment = Enum.TextXAlignment.Left })
+    local dot
     local track = tapButton({
       Parent = row, Size = UDim2.fromOffset(32, 18),
       Position = UDim2.new(1, -32, 0.5, -9),
@@ -1934,10 +1945,10 @@ buildESP = function()
     }, function()
       config.tierVisibility[t] = not config.tierVisibility[t]
       track.BackgroundColor3 = config.tierVisibility[t] and theme.accent or Color3.fromRGB(52, 65, 82)
-      dot.Position = config.tierVisibility[t] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+      if dot then dot.Position = config.tierVisibility[t] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7) end
     end)
     crn(track, 999)
-    local dot = fr({ Parent = track, Size = UDim2.fromOffset(14, 14),
+    dot = fr({ Parent = track, Size = UDim2.fromOffset(14, 14),
       Position = config.tierVisibility[t] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
       BackgroundColor3 = B.white, BorderSizePixel = 0 })
     crn(dot, 999)
@@ -1960,6 +1971,7 @@ buildESP = function()
     lb({ Parent = row, Size = UDim2.new(1, -44, 1, 0), BackgroundTransparency = 1,
       Text = f[1], Font = Enum.Font.GothamMedium, TextSize = 10,
       TextColor3 = B.ink, TextXAlignment = Enum.TextXAlignment.Left })
+    local dot
     local track = tapButton({
       Parent = row, Size = UDim2.fromOffset(32, 18),
       Position = UDim2.new(1, -32, 0.5, -9),
@@ -1968,10 +1980,10 @@ buildESP = function()
     }, function()
       config.fields[f[2]] = not config.fields[f[2]]
       track.BackgroundColor3 = config.fields[f[2]] and theme.accent or Color3.fromRGB(52, 65, 82)
-      dot.Position = config.fields[f[2]] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+      if dot then dot.Position = config.fields[f[2]] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7) end
     end)
     crn(track, 999)
-    local dot = fr({ Parent = track, Size = UDim2.fromOffset(14, 14),
+    dot = fr({ Parent = track, Size = UDim2.fromOffset(14, 14),
       Position = config.fields[f[2]] and UDim2.new(1, -14, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
       BackgroundColor3 = B.white, BorderSizePixel = 0 })
     crn(dot, 999)
@@ -2019,7 +2031,6 @@ buildSettings = function()
     }, function()
       config.theme = name
       theme = THEMES[name]
-      -- full rebuild to recolor
       for _, k in ipairs({"dashboard","vehicles","deals","garage","esp","settings"}) do
         if pages[k].host.Visible then
           if k == "dashboard" then buildDashboard() end
@@ -2030,7 +2041,6 @@ buildSettings = function()
           if k == "settings" then buildSettings() end
         end
       end
-      -- recolor brand
       brandMark.BackgroundColor3 = theme.accent
       for _, ch in ipairs(brandMark:GetChildren()) do
         if ch:IsA("UIGradient") then
@@ -2038,6 +2048,7 @@ buildSettings = function()
         end
         if ch:IsA("UIStroke") then ch.Color = theme.cyan end
       end
+      ambient.BackgroundColor3 = theme.accent
       toast("Theme changed", name .. " applied")
     end)
     crn(b, 8); strk(b, active and t.accent or B.line, active and 2 or 1, active and 0.2 or 0.5)
@@ -2079,7 +2090,7 @@ buildSettings = function()
     statusLabel.Text = ok and ("Saved · " .. os.date("%H:%M:%S")) or ("Save failed · " .. (msg or "unknown"))
     toast(ok and "Configuration saved" or "Save failed", msg or "")
   end)
-  crn(saveB, 7)
+  crn(saveB, 8); strk(saveB, theme.cyan, 1, 0.4)
 
   local resetB = tapButton({
     Parent = cfgList, Size = UDim2.new(1, 0, 0, 26),
@@ -2089,176 +2100,232 @@ buildSettings = function()
   }, function()
     for k, v in pairs(DEFAULTS) do
       if type(v) == "table" then
-        local c = {}; for kk, vv in pairs(v) do c[kk] = vv end
+        local c = {}
+        for kk, vv in pairs(v) do c[kk] = vv end
         config[k] = c
-      else config[k] = v end
+      else
+        config[k] = v
+      end
     end
     theme = THEMES[config.theme] or THEMES.Ocean
+    saveConfig()
+    toast("Reset", "Defaults restored")
     buildSettings()
-    toast("Defaults restored", "Save to persist")
   end)
-  crn(resetB, 7); strk(resetB, B.line, 1, 0.4)
+  crn(resetB, 8); strk(resetB, B.line, 1, 0.4)
 
-  sectionHead(page, "About", nil, 7)
-  local aboutCard = glassCard(page, 60, 8)
-  pad(aboutCard, 0, 12, 8)
-  lb({ Parent = aboutCard, Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
-    Text = "ZENX Vehicle Intelligence · Live workspace scanner · Read-only · No remote calls fired · No ESP rendered in world",
+  sectionHead(page, "Session", nil, 7)
+  local sessCard = glassCard(page, 70, 8)
+  pad(sessCard, 0, 10, 8)
+  local sessList = fr({ Parent = sessCard, Size = UDim2.new(1, 0, 1, 0),
+    BackgroundTransparency = 1 })
+  lst(sessList, 4)
+  lb({ Parent = sessList, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
+    Text = "Toggle key: " .. TOGGLE_KEY.Name,
     Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = B.muted,
-    TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left })
+    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1 })
+  lb({ Parent = sessList, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
+    Text = "ESP: " .. (config.espEnabled and "on" or "off") .. " · " .. (#ESP.active) .. " labels drawn",
+    Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = B.muted,
+    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 2 })
 end
 
 -- ============================================================
 -- NOTIFICATIONS MODAL
 -- ============================================================
 openNotifications = function()
-  notifDot.Visible = false
   openModal("Notifications", function(body)
-    local notes = {
-      { title = "Live session started", detail = "Vehicle scan active · " .. #vehiclesCache .. " detected", time = "Just now" },
-      { title = "Player wallet", detail = cashCache and ("Balance: " .. money(cashCache)) or "No wallet data available", time = "Session" },
-      { title = "Garage access", detail = getGarageFolder() and (#garageCache .. " vehicles in garage") or "No garage folder found", time = "Session" },
-    }
-    for i, n in ipairs(notes) do
-      local row = fr({ Parent = body, Size = UDim2.new(1, 0, 0, 40),
-        BackgroundTransparency = 1, LayoutOrder = i })
-      lb({ Parent = row, Size = UDim2.new(1, -50, 0, 14), BackgroundTransparency = 1,
-        Text = n.title, Font = Enum.Font.GothamBold, TextSize = 10,
-        TextColor3 = B.ink, TextXAlignment = Enum.TextXAlignment.Left })
-      lb({ Parent = row, Size = UDim2.new(1, -50, 0, 11), Position = UDim2.new(0, 0, 0, 15),
-        BackgroundTransparency = 1, Text = n.detail, Font = Enum.Font.Gotham,
-        TextSize = 8, TextColor3 = B.muted, TextXAlignment = Enum.TextXAlignment.Left })
-      lb({ Parent = row, Size = UDim2.fromOffset(50, 14), Position = UDim2.new(1, -50, 0, 0),
-        BackgroundTransparency = 1, Text = n.time, Font = Enum.Font.Gotham,
-        TextSize = 8, TextColor3 = B.muted, TextXAlignment = Enum.TextXAlignment.Right })
+    local yard = {}
+    for _, v in ipairs(vehiclesCache) do
+      if v.junkyard and v.price > 0 then yard[#yard+1] = v end
     end
+    table.sort(yard, function(a, b) return a.distance < b.distance end)
+    if #yard == 0 then
+      lb({ Parent = body, Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1,
+        Text = "No junkyard vehicles in range.",
+        Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = B.muted,
+        TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = 1 })
+    else
+      for i = 1, math.min(5, #yard) do
+        local v = yard[i]
+        local r = fr({ Parent = body, Size = UDim2.new(1, 0, 0, 20),
+          BackgroundTransparency = 1, LayoutOrder = i })
+        lb({ Parent = r, Size = UDim2.new(0.7, 0, 1, 0), BackgroundTransparency = 1,
+          Text = v.name, Font = Enum.Font.GothamMedium, TextSize = 10,
+          TextColor3 = B.ink, TextXAlignment = Enum.TextXAlignment.Left,
+          TextTruncate = Enum.TextTruncate.AtEnd })
+        lb({ Parent = r, Size = UDim2.new(0.3, 0, 1, 0), Position = UDim2.new(0.7, 0, 0, 0),
+          BackgroundTransparency = 1, Text = money(v.price) .. " · " .. fmtDist(v.distance),
+          Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = B.green,
+          TextXAlignment = Enum.TextXAlignment.Right })
+      end
+    end
+    local sum = fr({ Parent = body, Size = UDim2.new(1, 0, 0, 36),
+      BackgroundTransparency = 1, LayoutOrder = 100 })
+    lb({ Parent = sum, Size = UDim2.new(1, 0, 0, 12), BackgroundTransparency = 1,
+      Text = "Scan: " .. #vehiclesCache .. " vehicles · " .. #garageCache .. " garage",
+      Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = B.muted,
+      TextXAlignment = Enum.TextXAlignment.Left })
+    lb({ Parent = sum, Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, 0, 12),
+      BackgroundTransparency = 1, Text = "Cash: " .. (cashCache and money(cashCache) or "—"),
+      Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = B.muted,
+      TextXAlignment = Enum.TextXAlignment.Left })
   end)
 end
 
 -- ============================================================
--- OPEN / CLOSE
+-- ESP RENDERER (BillboardGui)
 -- ============================================================
-local phoneOpen = false
-local function setPhoneOpen(open)
-  if phoneOpen == open then return end
-  phoneOpen = open
-  if open then
-    refreshData()
-    navigateTo(currentPage)
-    screenGui.Enabled = true
-    local openPos = UDim2.new(1, -20, 0.5, 0)
-    local closePos = UDim2.new(1, 20 + phoneW, 0.5, 0)
-    phone.Position = closePos
-    shadowOuter.Position = UDim2.new(1, 5 + phoneW, 0.5, 12)
-    shadowInner.Position = UDim2.new(1, -3 + phoneW, 0.5, 6)
-    TweenService:Create(phone, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Position = openPos }):Play()
-    TweenService:Create(shadowOuter, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
-      Position = UDim2.new(1, 5, 0.5, 12)
-    }):Play()
-    TweenService:Create(shadowInner, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
-      Position = UDim2.new(1, -13, 0.5, 6)
-    }):Play()
-  else
-    local closePos = UDim2.new(1, 20 + phoneW, 0.5, 0)
-    local tw = TweenService:Create(phone, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.In), { Position = closePos })
-    TweenService:Create(shadowOuter, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {
-      Position = UDim2.new(1, 5 + phoneW, 0.5, 12)
-    }):Play()
-    TweenService:Create(shadowInner, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {
-      Position = UDim2.new(1, -3 + phoneW, 0.5, 6)
-    }):Play()
-    tw.Completed:Connect(function() if not phoneOpen then screenGui.Enabled = false end end)
-    tw:Play()
-    if modalBackdrop.Visible then closeModal() end
+local function espLine(v)
+  local f = config.fields
+  local parts = {}
+  if f.name then table.insert(parts, v.name) end
+  if f.tier and v.tier > 0 then table.insert(parts, "T" .. v.tier) end
+  if f.price and v.price > 0 then table.insert(parts, money(v.price)) end
+  if f.weight and v.weight then table.insert(parts, "W:" .. fmtWeight(v.weight)) end
+  if f.distance then table.insert(parts, fmtDist(v.distance)) end
+  return table.concat(parts, " · ")
+end
+
+local function espPasses(v)
+  if not config.espEnabled then return false end
+  if config.junkyardOnly and not v.junkyard then return false end
+  if config.buyableOnly and not (v.junkyard and v.price > 0) then return false end
+  if v.distance > config.maxDistance then return false end
+  if v.tier >= 1 and v.tier <= 5 and not config.tierVisibility[v.tier] then return false end
+  return true
+end
+
+local function clearESP()
+  for m, e in pairs(ESP.active) do
+    if e.gui then e.gui:Destroy() end
+    ESP.active[m] = nil
+  end
+end
+
+local function updateESP()
+  if not config.espEnabled then
+    clearESP()
+    return
+  end
+  local list = {}
+  for _, v in ipairs(vehiclesCache) do
+    if espPasses(v) and v.root and v.root.Parent then
+      list[#list+1] = v
+    end
+  end
+  table.sort(list, function(a, b) return a.distance < b.distance end)
+  local keep = {}
+  for i = 1, math.min(#list, config.maxLabels) do
+    keep[list[i].model] = list[i]
+  end
+  for m, e in pairs(ESP.active) do
+    if not keep[m] then
+      if e.gui then e.gui:Destroy() end
+      ESP.active[m] = nil
+    end
+  end
+  for m, v in pairs(keep) do
+    local e = ESP.active[m]
+    if not e then
+      local bb = Instance.new("BillboardGui")
+      bb.Name = "ZENX_ESP"
+      bb.Size = UDim2.new(0, 200, 0, 40)
+      bb.AlwaysOnTop = true
+      bb.LightInfluence = 0
+      bb.MaxDistance = config.maxDistance
+      local tl = Instance.new("TextLabel")
+      tl.BackgroundTransparency = 1
+      tl.Size = UDim2.new(1, 0, 1, 0)
+      tl.Font = Enum.Font.GothamBold
+      tl.TextSize = 12
+      tl.TextWrapped = true
+      tl.TextStrokeTransparency = 0
+      tl.TextStrokeColor3 = Color3.new(0, 0, 0)
+      tl.Parent = bb
+      bb.Parent = PG
+      e = { gui = bb, label = tl }
+      ESP.active[m] = e
+    end
+    e.gui.Adornee = v.root
+    local off = config.labelPosition == "Below" and Vector3.new(0, -3, 0)
+      or config.labelPosition == "Center" and Vector3.new(0, 0, 0)
+      or Vector3.new(0, 3, 0)
+    e.gui.StudsOffset = off
+    e.label.Text = espLine(v)
+    e.label.TextColor3 = v.color
   end
 end
 
 -- ============================================================
--- TOOL + KEYBINDS
+-- ENTRY POINT
 -- ============================================================
-local function spawnTool(parent)
-  if not parent then return end
-  local old = parent:FindFirstChild("ZENX Phone")
-  if old then old:Destroy() end
-  local tool = Instance.new("Tool")
-  tool.Name = "ZENX Phone"
-  tool.RequiresHandle = false
-  tool.CanBeDropped = false
-  tool.ToolTip = "Vehicle Intelligence · click to open"
-  tool.Activated:Connect(function() setPhoneOpen(not phoneOpen) end)
-  tool.Parent = parent
-end
+local phoneOpen = false
+local OPEN_X = UDim2.new(1, -20, 0.5, 0)
+local HIDDEN_X = UDim2.new(1, 20 + phoneW, 0.5, 0)
+local HIDDEN_SHADOW_OUTER = UDim2.new(1, -5 + phoneW + 20, 0.5, 12)
+local HIDDEN_SHADOW_INNER = UDim2.new(1, -13 + phoneW + 20, 0.5, 6)
+local OPEN_SHADOW_OUTER = UDim2.new(1, -5, 0.5, 12)
+local OPEN_SHADOW_INNER = UDim2.new(1, -13, 0.5, 6)
 
-local backpack = LP:FindFirstChildOfClass("Backpack")
-if backpack then spawnTool(backpack) end
-LP.CharacterAdded:Connect(function()
-  task.wait(0.5)
-  local bp = LP:FindFirstChildOfClass("Backpack")
-  if bp then spawnTool(bp) end
-end)
+phone.Position = HIDDEN_X
+shadowOuter.Position = HIDDEN_SHADOW_OUTER
+shadowInner.Position = HIDDEN_SHADOW_INNER
+screenGui.Enabled = false
+
+local function setPhoneOpen(open)
+  phoneOpen = open
+  if open then
+    screenGui.Enabled = true
+    phone.Position = HIDDEN_X
+    shadowOuter.Position = HIDDEN_SHADOW_OUTER
+    shadowInner.Position = HIDDEN_SHADOW_INNER
+    TweenService:Create(phone, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Position = OPEN_X }):Play()
+    TweenService:Create(shadowOuter, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Position = OPEN_SHADOW_OUTER }):Play()
+    TweenService:Create(shadowInner, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Position = OPEN_SHADOW_INNER }):Play()
+    navigateTo(currentPage or "dashboard")
+  else
+    TweenService:Create(phone, TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.In), { Position = HIDDEN_X }):Play()
+    TweenService:Create(shadowOuter, TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.In), { Position = HIDDEN_SHADOW_OUTER }):Play()
+    TweenService:Create(shadowInner, TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.In), { Position = HIDDEN_SHADOW_INNER }):Play()
+    task.delay(0.25, function()
+      if not phoneOpen then screenGui.Enabled = false end
+    end)
+  end
+end
 
 UIS.InputBegan:Connect(function(input, gp)
   if gp then return end
-  if input.KeyCode == Enum.KeyCode.P then
+  if input.KeyCode == TOGGLE_KEY then
     setPhoneOpen(not phoneOpen)
-  elseif input.KeyCode == Enum.KeyCode.Escape and phoneOpen then
-    setPhoneOpen(false)
   end
 end)
 
--- ============================================================
--- BACKGROUND LOOPS
--- ============================================================
-task.spawn(function()
-  while true do
-    task.wait(30)
-    pcall(function() clockLabel.Text = os.date("%H:%M") end)
-  end
-end)
-
--- Re-scan every 4s while phone is open, and refresh live pages
-task.spawn(function()
-  while true do
-    task.wait(4)
-    if phoneOpen then
-      refreshData()
-      if currentPage == "dashboard" then
-        -- lightweight refresh: only rebuild dashboard tracker (not hero)
-        local page = pages.dashboard.canvas
-        -- find tracker wrap by structural position: 4th child
-        local kids = {}
-        for _, c in ipairs(page:GetChildren()) do
-          if c:IsA("GuiObject") then kids[#kids+1] = c end
-        end
-        table.sort(kids, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
-        local tw = kids[4]
-        if tw and tw:FindFirstChildOfClass("UIListLayout") then
-          for _, c in ipairs(tw:GetChildren()) do
-            if c:IsA("GuiObject") then c:Destroy() end
-          end
-          for i = 1, math.min(3, #vehiclesCache) do
-            local v = vehiclesCache[i]
-            vehicleCard(tw, v, i, function() openVehicleDetail(v) end)
-          end
-          if #vehiclesCache == 0 then
-            lb({ Parent = tw, Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1,
-              Text = "No vehicles in Workspace.",
-              Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = B.muted,
-              TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center })
-          end
-        end
-      elseif currentPage == "vehicles" then
-        refreshVehicleList()
-      elseif currentPage == "deals" then
-        buildDealsList()
-      end
-    end
-  end
-end)
-
--- ============================================================
--- STARTUP
--- ============================================================
+-- Initial data pass so the first open has fresh cache.
+pcall(refreshData)
 navigateTo("dashboard")
-screenGui.Enabled = false
-toast("ZENX ready", "Click the ZENX Phone tool to open")
+
+-- Scan loop: refresh cache on interval, keep the pulse label honest.
+task.spawn(function()
+  while true do
+    local ok = pcall(refreshData)
+    if ok and dashboardRefs.pulse and dashboardRefs.pulse.Parent then
+      dashboardRefs.pulse.Text = "LIVE · " .. #vehiclesCache .. " VEHICLES · " .. #garageCache .. " GARAGE"
+    end
+    -- ESP reconcile
+    pcall(updateESP)
+    task.wait(math.max(0.5, config.interval))
+  end
+end)
+
+-- Respawn: re-warm cache once the new character has a root.
+LP.CharacterAdded:Connect(function(char)
+  char:WaitForChild("HumanoidRootPart", 10)
+  task.wait(1)
+  pcall(refreshData)
+end)
+
+-- Cleanup on unload
+if _G.__ZENX_PHONE_CONN then
+  pcall(function() _G.__ZENX_PHONE_CONN:Disconnect() end)
+end
