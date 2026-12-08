@@ -1,1234 +1,1306 @@
---[[
-    ZENX // JUNK MECHANICS INTELLIGENCE
-    Build: 0.2.0
-    Type: Roblox LocalScript (read-only research / analytics UI)
+-- ============================================================
+-- Junk Mechanics — unified loader (cheat + prompt exploit)
+-- language: Lua 5.1 / Luau, target: Roblox client (executor)
+-- panel: F-01 ImGui-style, tabs MAIN / PROMPTS / GATE / RECON
+-- bind: F1 toggle panel · F fly · T tp-cursor
+-- ============================================================
 
-    Included:
-      * Responsive dark graphite + amber interface
-      * Overview dashboard and live refresh
-      * Garage / vehicle analytics through an optional injected context
-      * Workspace ProximityPrompt inventory (read-only)
-      * ReplicatedStorage RemoteEvent / RemoteFunction inventory (read-only)
-      * Prompt tag and local attribute inspection
-      * Security notes that distinguish observations from confirmed vulnerabilities
-      * Search, filtering, log console, minimize, close, and refresh
-      * Viewport-aware scaling, refined gradient surfaces, and protected scan jobs
-      * No external HTTP loader or URL fetch is used by this file
-
-    Not included:
-      * RemoteEvent:FireServer / RemoteFunction:InvokeServer
-      * ProximityPrompt activation or spam
-      * Rank spoofing, attribute clearing, gate bypasses
-      * Purchase, sell, repair, teleport, or transaction automation
-
-    INTEGRATION:
-      In the parent script (where getProfile, VehicleData, Pricing, Networth,
-      GeneralData, JunkConstants, and Stats are in scope), set this BEFORE
-      loading ZenX:
-
-      _G.ZENX_CONTEXT = {
-          GetProfile = getProfile,
-          VehicleData = VehicleData,
-          Pricing = Pricing,
-          Networth = Networth,
-          GeneralData = GeneralData,
-          JunkConstants = JunkConstants,
-          Stats = Stats,
-      }
-
-    Missing context does not break the UI; game-data cards show "Not connected".
-]]
-
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local CollectionService = game:GetService("CollectionService")
-local UserInputService = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
-
-local Player = Players.LocalPlayer
-local PlayerGui = Player:WaitForChild("PlayerGui")
-
-if _G.__ZENX_GUI and typeof(_G.__ZENX_GUI) == "Instance" then
-    pcall(function() _G.__ZENX_GUI:Destroy() end)
+-- re-execute guard
+if getgenv and type(getgenv().JM_CHEAT) == "table" and type(getgenv().JM_CHEAT.Destroy) == "function" then
+    pcall(getgenv().JM_CHEAT.Destroy)
 end
 
-local Theme = {
-    bg = Color3.fromRGB(11, 13, 17),
-    panel = Color3.fromRGB(17, 20, 26),
-    panel2 = Color3.fromRGB(23, 27, 35),
-    panel3 = Color3.fromRGB(30, 35, 44),
-    hover = Color3.fromRGB(39, 45, 56),
-    line = Color3.fromRGB(47, 54, 66),
-    text = Color3.fromRGB(236, 239, 244),
-    muted = Color3.fromRGB(143, 153, 169),
-    dim = Color3.fromRGB(94, 104, 120),
-    amber = Color3.fromRGB(244, 177, 72),
-    amber2 = Color3.fromRGB(193, 126, 40),
-    green = Color3.fromRGB(89, 204, 143),
-    red = Color3.fromRGB(235, 100, 105),
-    blue = Color3.fromRGB(100, 164, 235),
-    purple = Color3.fromRGB(167, 132, 235),
+-- ============================================================
+-- SERVICES
+-- ============================================================
+local Players            = game:GetService("Players")
+local ReplicatedStorage  = game:GetService("ReplicatedStorage")
+local CollectionService  = game:GetService("CollectionService")
+local UserInputService   = game:GetService("UserInputService")
+local TweenService       = game:GetService("TweenService")
+local RunService         = game:GetService("RunService")
+local HttpService        = game:GetService("HttpService")
+local Workspace          = game:GetService("Workspace")
+
+local LP = Players.LocalPlayer
+
+-- ============================================================
+-- THEME
+-- ============================================================
+local T = {
+    bg        = Color3.fromRGB( 16,  16,  18),
+    bg2       = Color3.fromRGB( 24,  24,  28),
+    bg3       = Color3.fromRGB( 34,  34,  40),
+    bgHover   = Color3.fromRGB( 44,  44,  52),
+    border    = Color3.fromRGB( 56,  56,  64),
+    text      = Color3.fromRGB(228, 228, 232),
+    dim       = Color3.fromRGB(138, 138, 148),
+    accent    = Color3.fromRGB(232, 184,  92),
+    accent2   = Color3.fromRGB(176, 138,  68),
+    danger    = Color3.fromRGB(222,  92,  92),
+    ok        = Color3.fromRGB(112, 202, 132),
+    onAccent  = Color3.fromRGB( 24,  20,  12),
+}
+local FONT = Enum.Font.Code
+
+-- ============================================================
+-- GUI HELPERS
+-- ============================================================
+local function mk(class, props, parent)
+    local inst = Instance.new(class)
+    for k, v in pairs(props) do
+        if k ~= "Parent" then inst[k] = v end
+    end
+    if parent then inst.Parent = parent end
+    return inst
+end
+local function stroke(parent, color, thickness)
+    return mk("UIStroke", {
+        Color = color or T.border,
+        Thickness = thickness or 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, parent)
+end
+local function hoverTween(btn, base, hover)
+    btn.BackgroundColor3 = base
+    btn.MouseEnter:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.08), { BackgroundColor3 = hover }):Play()
+    end)
+    btn.MouseLeave:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.08), { BackgroundColor3 = base }):Play()
+    end)
+end
+
+-- ============================================================
+-- STATE
+-- ============================================================
+local CFG = {
+    bind_toggle_ui   = Enum.KeyCode.F1,
+    bind_fly         = Enum.KeyCode.F,
+    bind_tp_cursor   = Enum.KeyCode.T,
+    esp_interval     = 0.35,
+    sound_interval   = 0.75,
+    noclip_interval  = 0.05,
+    prompt_interval  = 0.20,
+    speed_value      = 60,
+    jump_value       = 120,
+    fly_speed        = 120,
+    sound_rolloff    = 5000,
+    v12_asset        = "rbxassetid://108477032280162",
 }
 
-local function create(className, props, parent)
-    local obj = Instance.new(className)
-    for key, value in pairs(props or {}) do
-        obj[key] = value
+local S = {
+    -- feature toggles
+    esp_on = false, noclip_on = false, fly_on = false,
+    freecam_on = false, sound_on = false, swap_engine = false,
+    auto_prompt = false, ui_visible = true,
+    -- prompt exploit state
+    tag = "SellJunk", prompt = nil, prompts = {}, filter = "",
+    spam = false, spam_interval = 0.1, spam_thread = nil,
+    -- internals
+    conns = {}, loop_handles = {},
+    highlights = setmetatable({}, { __mode = "k" }),
+    billboards = setmetatable({}, { __mode = "k" }),
+    fly_bv = nil, fly_bg = nil,
+    freecam_cam = nil, freecam_conn = nil,
+    gui = nil, net = nil, ui_ctrl = nil, garage_const = nil,
+}
+local Net  = nil
+local UIController = nil
+local GarageConst  = nil
+
+local function track(conn)
+    table.insert(S.conns, conn)
+    return conn
+end
+
+-- ============================================================
+-- MODULE RESOLUTION
+-- ============================================================
+local function get_child(root, ...)
+    local cur = root
+    for i = 1, select("#", ...) do
+        if not cur then return nil end
+        cur = cur:FindFirstChild((select(i, ...)))
     end
-    obj.Parent = parent
-    return obj
+    return cur
 end
 
-local function corner(parent, radius)
-    return create("UICorner", {CornerRadius = UDim.new(0, radius or 9)}, parent)
+local function resolve_net()
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local net = shared and shared:FindFirstChild("Net")
+    if net then
+        local ok, lib = pcall(require, net)
+        if ok and lib and lib.ProximityPromptTriggered then
+            return lib, "Shared.Net"
+        end
+    end
+    local re = ReplicatedStorage:FindFirstChild("ProximityPromptTriggered", true)
+    if re and re:IsA("RemoteEvent") then
+        return { ProximityPromptTriggered = re }, "RemoteEvent"
+    end
+    return nil, nil
 end
 
-local function outline(parent, color, thickness, transparency)
-    return create("UIStroke", {
-        Color = color or Theme.line,
-        Thickness = thickness or 1,
-        Transparency = transparency or 0,
-    }, parent)
-end
-
-local function pad(parent, top, right, bottom, left)
-    return create("UIPadding", {
-        PaddingTop = UDim.new(0, top or 0),
-        PaddingRight = UDim.new(0, right or 0),
-        PaddingBottom = UDim.new(0, bottom or 0),
-        PaddingLeft = UDim.new(0, left or 0),
-    }, parent)
-end
-
-local function tween(object, duration, props)
-    TweenService:Create(object, TweenInfo.new(duration or 0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props):Play()
-end
-
-local function money(value)
-    value = tonumber(value)
-    if not value then return "—" end
-    local sign = value < 0 and "-" or ""
-    local n = math.floor(math.abs(value))
-    local s = tostring(n)
-    local formatted = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-    return sign .. "$" .. formatted
-end
-
-local function safeCall(fn, ...)
-    if type(fn) ~= "function" then return nil end
-    local ok, result = pcall(fn, ...)
-    if ok then return result end
+local function resolve_ui_controller()
+    local ctrl = get_child(ReplicatedStorage, "Client", "Controllers", "Gameplay", "UIController")
+    if ctrl then
+        local ok, mod = pcall(require, ctrl)
+        if ok then return mod end
+    end
     return nil
 end
 
-local Context = rawget(_G, "ZENX_CONTEXT")
-local State = {
-    page = "Overview",
-    query = "",
-    prompts = {},
-    remotes = {},
-    tags = {},
-    logs = {},
-    lastScan = "Not scanned",
-    snapshot = nil,
-    minimized = false,
-    scanBusy = false,
-}
-
-local gui = create("ScreenGui", {
-    Name = "ZENX_Intelligence",
-    ResetOnSpawn = false,
-    IgnoreGuiInset = true,
-    DisplayOrder = 900,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-}, PlayerGui)
-_G.__ZENX_GUI = gui
-
-local root = create("Frame", {
-    Name = "Window",
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.fromScale(0.5, 0.5),
-    Size = UDim2.fromOffset(1040, 690),
-    BackgroundColor3 = Theme.bg,
-    BorderSizePixel = 0,
-    ClipsDescendants = true,
-}, gui)
-corner(root, 14)
-outline(root, Theme.line, 1)
-
-local rootScale = create("UIScale", {Scale = 1}, root)
-local function resize()
-    local camera = Workspace.CurrentCamera
-    if not camera then return end
-    local viewport = camera.ViewportSize
-    local scale = math.min(viewport.X / 1120, viewport.Y / 760, 1)
-    rootScale.Scale = math.clamp(scale, 0.62, 1)
-end
-resize()
-if Workspace.CurrentCamera then
-    Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(resize)
+local function resolve_garage_constants()
+    local c = get_child(ReplicatedStorage, "Shared", "Data", "Garages", "Constants")
+    if c then
+        local ok, mod = pcall(require, c)
+        if ok then return mod end
+    end
+    return nil
 end
 
--- Ambient accent rail
-create("Frame", {
-    Size = UDim2.new(1, 0, 0, 3),
-    BackgroundColor3 = Theme.amber,
-    BorderSizePixel = 0,
-}, root)
-
-local topbar = create("Frame", {
-    Size = UDim2.new(1, 0, 0, 62),
-    Position = UDim2.fromOffset(0, 3),
-    BackgroundColor3 = Theme.panel,
-    BorderSizePixel = 0,
-}, root)
-create("Frame", {
-    Size = UDim2.new(1, 0, 0, 1),
-    Position = UDim2.new(0, 0, 1, -1),
-    BackgroundColor3 = Theme.line,
-    BorderSizePixel = 0,
-}, topbar)
-
-local brandMark = create("Frame", {
-    Size = UDim2.fromOffset(34, 34),
-    Position = UDim2.fromOffset(19, 13),
-    BackgroundColor3 = Theme.amber,
-    BorderSizePixel = 0,
-}, topbar)
-corner(brandMark, 10)
-create("TextLabel", {
-    Size = UDim2.fromScale(1, 1),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.GothamBlack,
-    Text = "Z",
-    TextSize = 22,
-    TextColor3 = Theme.bg,
-}, brandMark)
-
-create("TextLabel", {
-    Position = UDim2.fromOffset(64, 12),
-    Size = UDim2.fromOffset(220, 22),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.GothamBlack,
-    Text = "ZENX",
-    TextSize = 18,
-    TextColor3 = Theme.text,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, topbar)
-create("TextLabel", {
-    Position = UDim2.fromOffset(65, 34),
-    Size = UDim2.fromOffset(300, 15),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.GothamMedium,
-    Text = "JUNK MECHANICS  /  INTELLIGENCE SUITE",
-    TextSize = 9,
-    TextColor3 = Theme.muted,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, topbar)
-
-local livePill = create("Frame", {
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -130, 0.5, 0),
-    Size = UDim2.fromOffset(104, 26),
-    BackgroundColor3 = Theme.panel2,
-    BorderSizePixel = 0,
-}, topbar)
-corner(livePill, 13)
-local liveDot = create("Frame", {
-    Size = UDim2.fromOffset(7, 7),
-    Position = UDim2.fromOffset(10, 9),
-    BackgroundColor3 = Theme.green,
-    BorderSizePixel = 0,
-}, livePill)
-corner(liveDot, 5)
-create("TextLabel", {
-    Position = UDim2.fromOffset(24, 0),
-    Size = UDim2.new(1, -28, 1, 0),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.GothamBold,
-    Text = "READ-ONLY",
-    TextSize = 9,
-    TextColor3 = Theme.green,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, livePill)
-
-local minimize = create("TextButton", {
-    Size = UDim2.fromOffset(34, 34),
-    Position = UDim2.new(1, -83, 0, 14),
-    BackgroundColor3 = Theme.panel2,
-    Text = "—",
-    Font = Enum.Font.GothamBold,
-    TextSize = 16,
-    TextColor3 = Theme.muted,
-    AutoButtonColor = false,
-}, topbar)
-corner(minimize, 8)
-local close = create("TextButton", {
-    Size = UDim2.fromOffset(34, 34),
-    Position = UDim2.new(1, -43, 0, 14),
-    BackgroundColor3 = Theme.panel2,
-    Text = "×",
-    Font = Enum.Font.GothamBold,
-    TextSize = 19,
-    TextColor3 = Theme.red,
-    AutoButtonColor = false,
-}, topbar)
-corner(close, 8)
-
--- Main layout
-local body = create("Frame", {
-    Position = UDim2.fromOffset(0, 65),
-    Size = UDim2.new(1, 0, 1, -65),
-    BackgroundTransparency = 1,
-}, root)
-
-local sidebar = create("Frame", {
-    Size = UDim2.new(0, 190, 1, 0),
-    BackgroundColor3 = Theme.panel,
-    BorderSizePixel = 0,
-}, body)
-create("Frame", {
-    Position = UDim2.new(1, -1, 0, 0),
-    Size = UDim2.new(0, 1, 1, 0),
-    BackgroundColor3 = Theme.line,
-    BorderSizePixel = 0,
-}, sidebar)
-
-local sideLabel = create("TextLabel", {
-    Position = UDim2.fromOffset(17, 18),
-    Size = UDim2.new(1, -30, 0, 18),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.GothamBold,
-    Text = "WORKSPACE",
-    TextSize = 9,
-    TextColor3 = Theme.dim,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, sidebar)
-
-local navHolder = create("Frame", {
-    Position = UDim2.fromOffset(10, 46),
-    Size = UDim2.new(1, -20, 0, 250),
-    BackgroundTransparency = 1,
-}, sidebar)
-create("UIListLayout", {
-    Padding = UDim.new(0, 5),
-    SortOrder = Enum.SortOrder.LayoutOrder,
-}, navHolder)
-
-local sidebarBottom = create("Frame", {
-    AnchorPoint = Vector2.new(0, 1),
-    Position = UDim2.new(0, 12, 1, -14),
-    Size = UDim2.new(1, -24, 0, 74),
-    BackgroundColor3 = Theme.panel2,
-    BorderSizePixel = 0,
-}, sidebar)
-corner(sidebarBottom, 10)
-outline(sidebarBottom, Theme.line, 1)
-create("TextLabel", {
-    Position = UDim2.fromOffset(11, 9),
-    Size = UDim2.new(1, -22, 0, 16),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.GothamBold,
-    Text = "ZENX CORE",
-    TextSize = 10,
-    TextColor3 = Theme.amber,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, sidebarBottom)
-create("TextLabel", {
-    Position = UDim2.fromOffset(11, 29),
-    Size = UDim2.new(1, -22, 0, 30),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.Gotham,
-    Text = "Local inspection only\nNo game actions are sent.",
-    TextSize = 9,
-    TextColor3 = Theme.muted,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    TextYAlignment = Enum.TextYAlignment.Top,
-}, sidebarBottom)
-
-local main = create("Frame", {
-    Position = UDim2.fromOffset(190, 0),
-    Size = UDim2.new(1, -190, 1, 0),
-    BackgroundColor3 = Theme.bg,
-    BorderSizePixel = 0,
-}, body)
-
-local pageHeader = create("Frame", {
-    Size = UDim2.new(1, 0, 0, 76),
-    BackgroundTransparency = 1,
-}, main)
-local pageTitle = create("TextLabel", {
-    Position = UDim2.fromOffset(25, 16),
-    Size = UDim2.new(1, -250, 0, 27),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.GothamBold,
-    Text = "Overview",
-    TextSize = 21,
-    TextColor3 = Theme.text,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, pageHeader)
-local pageSubtitle = create("TextLabel", {
-    Position = UDim2.fromOffset(26, 44),
-    Size = UDim2.new(1, -250, 0, 17),
-    BackgroundTransparency = 1,
-    Font = Enum.Font.Gotham,
-    Text = "Live game intelligence and session overview",
-    TextSize = 10,
-    TextColor3 = Theme.muted,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, pageHeader)
-
-local refreshButton = create("TextButton", {
-    AnchorPoint = Vector2.new(1, 0),
-    Position = UDim2.new(1, -22, 0, 23),
-    Size = UDim2.fromOffset(112, 31),
-    BackgroundColor3 = Theme.amber,
-    Text = "↻   REFRESH",
-    Font = Enum.Font.GothamBold,
-    TextSize = 10,
-    TextColor3 = Theme.bg,
-    AutoButtonColor = false,
-}, pageHeader)
-corner(refreshButton, 8)
-
-local pageArea = create("Frame", {
-    Position = UDim2.fromOffset(18, 76),
-    Size = UDim2.new(1, -36, 1, -92),
-    BackgroundTransparency = 1,
-    ClipsDescendants = true,
-}, main)
-
-local pages = {}
-local navButtons = {}
-
-local function makePage(name)
-    local frame = create("ScrollingFrame", {
-        Name = name,
-        Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ScrollBarThickness = 4,
-        ScrollBarImageColor3 = Theme.dim,
-        CanvasSize = UDim2.new(),
-        AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        Visible = false,
-    }, pageArea)
-    create("UIListLayout", {
-        Padding = UDim.new(0, 12),
-        SortOrder = Enum.SortOrder.LayoutOrder,
-    }, frame)
-    pad(frame, 3, 4, 16, 2)
-    pages[name] = frame
-    return frame
+local function refresh_modules()
+    if not Net then
+        local lib, src = resolve_net()
+        if lib then Net = lib; if S.log then S.log("bound: " .. tostring(src), T.ok) end end
+    end
+    UIController = UIController or resolve_ui_controller()
+    GarageConst  = GarageConst  or resolve_garage_constants()
 end
 
-local function card(parent, title, subtitle)
-    local frame = create("Frame", {
+-- ============================================================
+-- CHARACTER HELPERS
+-- ============================================================
+local function get_char()
+    return LP.Character or LP.CharacterAdded:Wait()
+end
+local function get_hrp()
+    local c = get_char(); return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function get_humanoid()
+    local c = get_char(); return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+-- ============================================================
+-- ESP
+-- ============================================================
+local ESP_COLOR_PLAYER = Color3.fromRGB(255, 80, 80)
+local ESP_COLOR_SELF   = Color3.fromRGB(80, 200, 255)
+local ESP_COLOR_VEH    = Color3.fromRGB(255, 200, 80)
+
+local function clear_esp_for(inst)
+    local hl = S.highlights[inst]; if hl then pcall(function() hl:Destroy() end); S.highlights[inst] = nil end
+    local bb = S.billboards[inst]; if bb then pcall(function() bb:Destroy() end); S.billboards[inst] = nil end
+end
+
+local function add_esp(inst, color, label)
+    if not inst or not inst.Parent or S.highlights[inst] then return end
+    local hl = Instance.new("Highlight")
+    hl.Name = "JM_ESP"; hl.FillColor = color; hl.FillTransparency = 0.55
+    hl.OutlineColor = color; hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee = inst; hl.Parent = inst
+    S.highlights[inst] = hl
+    if label and inst:IsA("Model") then
+        local head = inst:FindFirstChild("Head") or inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart")
+        if head then
+            local bb = Instance.new("BillboardGui")
+            bb.Name = "JM_ESP_NAME"; bb.Adornee = head
+            bb.Size = UDim2.new(0, 200, 0, 32)
+            bb.StudsOffset = Vector3.new(0, 3, 0)
+            bb.AlwaysOnTop = true; bb.Parent = head
+            local tl = Instance.new("TextLabel")
+            tl.BackgroundTransparency = 1; tl.Size = UDim2.fromScale(1, 1)
+            tl.Font = Enum.Font.GothamBold; tl.TextSize = 14
+            tl.TextColor3 = color; tl.TextStrokeTransparency = 0.4
+            tl.Text = label; tl.Parent = bb
+            S.billboards[inst] = bb
+        end
+    end
+end
+
+local function is_vehicle(model)
+    if not model:IsA("Model") then return false end
+    for _, d in model:GetDescendants() do
+        if d:IsA("VehicleSeat") or d:IsA("Wheel") then return true end
+    end
+    return false
+end
+
+local function tick_esp()
+    local seen = {}
+    for _, plr in Players:GetPlayers() do
+        local c = plr.Character
+        if c and S.esp_on then
+            add_esp(c, plr == LP and ESP_COLOR_SELF or ESP_COLOR_PLAYER,
+                plr == LP and (plr.Name .. " (you)") or plr.Name)
+            seen[c] = true
+        end
+    end
+    if S.esp_on then
+        for _, d in Workspace:GetDescendants() do
+            if d:IsA("Model") and is_vehicle(d) and not seen[d] then
+                add_esp(d, ESP_COLOR_VEH, d.Name ~= "" and d.Name or nil); seen[d] = true
+            end
+        end
+    end
+    for inst in S.highlights do
+        if not seen[inst] or not inst.Parent then clear_esp_for(inst) end
+    end
+end
+
+-- ============================================================
+-- TELEPORT
+-- ============================================================
+local function tp_to_cframe(cf)
+    local hrp = get_hrp(); if hrp then hrp.CFrame = cf end
+end
+local function tp_to_player(name)
+    for _, plr in Players:GetPlayers() do
+        if plr ~= LP and plr.Name:lower():find(name:lower(), 1, true) then
+            local thrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            if thrp then tp_to_cframe(thrp.CFrame * CFrame.new(0, 3, 0)); return true end
+        end
+    end
+    return false
+end
+local function tp_to_cursor()
+    local cam = Workspace.CurrentCamera; if not cam then return end
+    local ray = cam:ViewportPointToRay(cam.ViewportSize.X/2, cam.ViewportSize.Y/2)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { LP.Character }
+    local hit = Workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+    if hit then
+        local hrp = get_hrp()
+        if hrp then hrp.CFrame = CFrame.new(hit.Position + Vector3.new(0, 4, 0)) end
+    end
+end
+
+-- ============================================================
+-- UI OPENERS
+-- ============================================================
+local function open_ui_frame(frame_name, prompt)
+    refresh_modules()
+    if not UIController then return false end
+    local ok, frame = pcall(function() return UIController:Get(frame_name) end)
+    if ok and frame then
+        if prompt and frame.OpenFromPrompt then pcall(function() frame:OpenFromPrompt(prompt) end); return true end
+        if frame.Show then pcall(function() frame:Show() end); return true end
+        if frame.Toggle then pcall(function() frame:Toggle() end); return true end
+    end
+    pcall(function() UIController:Toggle(frame_name) end)
+    return true
+end
+local function open_garage_pc()
+    refresh_modules()
+    local fname = GarageConst and GarageConst.PC and GarageConst.PC.FrameName or "Garage PC"
+    return open_ui_frame(fname)
+end
+local function open_marketplace() return open_ui_frame("Marketplace") end
+local function open_teleport()   return open_ui_frame("Teleport") end
+
+-- ============================================================
+-- PROMPT FIRE
+-- ============================================================
+local function force_prompt(prompt)
+    if not prompt or not prompt:IsA("ProximityPrompt") then return false end
+    pcall(function() prompt.Enabled = true end)
+    pcall(function()
+        prompt:InputHoldBegin()
+        task.wait(math.max(0.05, prompt.HoldDuration or 0))
+        prompt:InputHoldEnd()
+    end)
+    return true
+end
+
+local function fire_prompt_tag(tag)
+    refresh_modules()
+    local fired = 0
+    for _, prompt in CollectionService:GetTagged(tag) do
+        if prompt:IsA("ProximityPrompt") then
+            if Net and Net.ProximityPromptTriggered then
+                pcall(function() Net.ProximityPromptTriggered:Fire(tag, prompt) end)
+            end
+            force_prompt(prompt); fired = fired + 1
+        end
+    end
+    for _, prompt in Workspace:GetDescendants() do
+        if prompt:IsA("ProximityPrompt") then
+            local tags = CollectionService:GetTags(prompt.Parent)
+            for _, t in tags do
+                if t == tag then
+                    if Net and Net.ProximityPromptTriggered then
+                        pcall(function() Net.ProximityPromptTriggered:Fire(tag, prompt) end)
+                    end
+                    force_prompt(prompt); fired = fired + 1; break
+                end
+            end
+        end
+    end
+    return fired
+end
+
+local function fire_nearest_prompt()
+    local hrp = get_hrp(); if not hrp then return 0 end
+    local origin = hrp.Position
+    local best, best_d = nil, math.huge
+    for _, prompt in Workspace:GetDescendants() do
+        if prompt:IsA("ProximityPrompt") and prompt.Parent and prompt.Parent:IsA("BasePart") then
+            local d = (prompt.Parent.Position - origin).Magnitude
+            if d < best_d and d < 40 then best_d = d; best = prompt end
+        end
+    end
+    if best then force_prompt(best); return 1 end
+    return 0
+end
+
+local function pick_prompt()
+    if S.prompt and S.prompt.Parent then return S.prompt end
+    if S.prompts[1] then return S.prompts[1] end
+    for _, d in Workspace:GetDescendants() do
+        if d:IsA("ProximityPrompt") then return d end
+    end
+    return nil
+end
+
+local function do_fire()
+    if not Net then
+        local lib, src = resolve_net()
+        if not lib then
+            if S.log then S.log("Net.ProximityPromptTriggered could not be resolved", T.danger) end
+            return false
+        end
+        Net = lib
+        if S.log then S.log("bound: " .. src, T.ok) end
+    end
+    if not S.tag or S.tag == "" then
+        if S.log then S.log("no tag set", T.danger) end
+        return false
+    end
+    local p = pick_prompt()
+    if not p then
+        if S.log then S.log("no prompt available — scan first", T.danger) end
+        return false
+    end
+    local ok, err = pcall(function() Net.ProximityPromptTriggered:Fire(S.tag, p) end)
+    if ok then
+        if S.log then S.log(("FIRE  tag=%s  prompt=%s"):format(S.tag, p.Name), T.ok) end
+        return true
+    else
+        if S.log then S.log("fire failed: " .. tostring(err), T.danger) end
+        return false
+    end
+end
+
+local function start_spam()
+    if S.spam_thread then task.cancel(S.spam_thread); S.spam_thread = nil end
+    S.spam_thread = task.spawn(function()
+        while S.spam do
+            do_fire()
+            task.wait(S.spam_interval)
+        end
+        S.spam_thread = nil
+    end)
+end
+
+-- ============================================================
+-- RANK SPOOF / GATE
+-- ============================================================
+local function spoof_rank(n)
+    pcall(function() LP:SetAttribute("Rank", n or 1) end)
+end
+local function clear_rank()
+    pcall(function() LP:SetAttribute("Rank", 0) end)
+end
+local function clear_deny_destroy()
+    local n = 0
+    for k in pairs(LP:GetAttributes()) do
+        if string.sub(k, 1, 11) == "DenyPrompt_" or string.sub(k, 1, 14) == "DestroyPrompt_" then
+            LP:SetAttribute(k, nil); n += 1
+        end
+    end
+    return n
+end
+local function re_enable_prompts()
+    local n = 0
+    for _, d in Workspace:GetDescendants() do
+        if d:IsA("ProximityPrompt") and not d.Enabled then
+            pcall(function() d.Enabled = true; n += 1 end)
+        end
+    end
+    return n
+end
+
+-- ============================================================
+-- SOUND
+-- ============================================================
+local function tick_sound()
+    for _, s in Workspace:GetDescendants() do
+        if s:IsA("Sound") then
+            pcall(function()
+                s.RollOffMaxDistance = CFG.sound_rolloff
+                s.RollOffMinDistance = math.max(s.RollOffMinDistance or 10, CFG.sound_rolloff)
+                if s.Volume < 1 then s.Volume = 1 end
+            end)
+        end
+    end
+    if S.swap_engine then
+        for _, s in Workspace:GetDescendants() do
+            if s:IsA("Sound") then
+                local id = s.SoundId or ""
+                if id:find("98705130137543") or id:find("136831133413695")
+                    or id:find("74219662049137") or id:find("74881250012074") then
+                    pcall(function()
+                        s.SoundId = CFG.v12_asset
+                        s.Volume = 6.4
+                    end)
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- CHARACTER MODS
+-- ============================================================
+local function apply_speed_jump()
+    local hum = get_humanoid()
+    if hum then
+        hum.WalkSpeed = CFG.speed_value
+        hum.JumpPower = CFG.jump_value
+        hum.UseJumpPower = true
+    end
+end
+local function noclip_tick()
+    local c = LP.Character; if not c then return end
+    for _, d in c:GetDescendants() do
+        if d:IsA("BasePart") and d.CanCollide then d.CanCollide = false end
+    end
+end
+local function un_noclip()
+    local c = LP.Character; if not c then return end
+    for _, d in c:GetDescendants() do
+        if d:IsA("BasePart") and not d.CanCollide then d.CanCollide = true end
+    end
+end
+
+-- ============================================================
+-- FLY
+-- ============================================================
+local function fly_on()
+    local hrp = get_hrp(); if not hrp then return end
+    S.fly_bv = Instance.new("BodyVelocity")
+    S.fly_bv.Name = "JM_FLY_V"; S.fly_bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+    S.fly_bv.Velocity = Vector3.zero; S.fly_bv.Parent = hrp
+    S.fly_bg = Instance.new("BodyGyro")
+    S.fly_bg.Name = "JM_FLY_G"; S.fly_bg.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+    S.fly_bg.P = 9e4; S.fly_bg.D = 1e3
+    S.fly_bg.CFrame = hrp.CFrame; S.fly_bg.Parent = hrp
+end
+local function fly_off()
+    if S.fly_bv then pcall(function() S.fly_bv:Destroy() end); S.fly_bv = nil end
+    if S.fly_bg then pcall(function() S.fly_bg:Destroy() end); S.fly_bg = nil end
+end
+local function fly_tick()
+    if not S.fly_on then return end
+    local hrp = get_hrp(); if not hrp then return end
+    if not S.fly_bv or not S.fly_bv.Parent then fly_on() end
+    local cam = Workspace.CurrentCamera; if not cam then return end
+    local dir = Vector3.zero
+    if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += cam.CFrame.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= cam.CFrame.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= cam.CFrame.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += cam.CFrame.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.new(0,1,0) end
+    if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir -= Vector3.new(0,1,0) end
+    if S.fly_bv then
+        S.fly_bv.Velocity = (dir.Magnitude > 0 and dir.Unit or Vector3.zero) * CFG.fly_speed
+    end
+    if S.fly_bg then S.fly_bg.CFrame = cam.CFrame end
+    local hum = get_humanoid(); if hum then hum.PlatformStand = true end
+end
+
+-- ============================================================
+-- FREECAM
+-- ============================================================
+local function freecam_on()
+    local cam = Workspace.CurrentCamera; if not cam then return end
+    S.freecam_cam = cam
+    local hrp = get_hrp()
+    cam.CameraType = Enum.CameraType.Scriptable
+    cam.CFrame = hrp and hrp.CFrame or cam.CFrame
+    local yaw, pitch = 0, 0
+    S.freecam_conn = track(RunService.RenderStepped:Connect(function()
+        if not S.freecam_on then return end
+        local c = Workspace.CurrentCamera; if not c then return end
+        local delta = UserInputService:GetMouseDelta()
+        yaw   = yaw   - delta.X * 0.004
+        pitch = math.clamp(pitch - delta.Y * 0.004, -math.pi/2 + 0.01, math.pi/2 - 0.01)
+        local cf = CFrame.new(c.CFrame.Position) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
+        local move = Vector3.zero
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cf.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cf.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cf.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cf.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move += Vector3.new(0,1,0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then move -= Vector3.new(0,1,0) end
+        local speed = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) and 8 or 60
+        if move.Magnitude > 0 then cf = cf + move.Unit * speed * (1/60) end
+        c.CFrame = cf
+    end))
+end
+local function freecam_off()
+    if S.freecam_conn then pcall(function() S.freecam_conn:Disconnect() end); S.freecam_conn = nil end
+    if S.freecam_cam then pcall(function() S.freecam_cam.CameraType = Enum.CameraType.Custom end) end
+    S.freecam_cam = nil
+end
+
+-- ============================================================
+-- LOOP MANAGERS
+-- ============================================================
+local function start_loops()
+    table.insert(S.loop_handles, task.spawn(function()
+        while true do
+            task.wait(CFG.esp_interval)
+            if S.esp_on then pcall(tick_esp) else
+                for inst in S.highlights do clear_esp_for(inst) end
+            end
+        end
+    end))
+    table.insert(S.loop_handles, task.spawn(function()
+        while true do
+            task.wait(CFG.sound_interval)
+            if S.sound_on or S.swap_engine then pcall(tick_sound) end
+        end
+    end))
+    table.insert(S.loop_handles, task.spawn(function()
+        while true do
+            task.wait(CFG.noclip_interval)
+            if S.noclip_on then pcall(noclip_tick) end
+        end
+    end))
+    table.insert(S.loop_handles, task.spawn(function()
+        while true do
+            task.wait()
+            if S.fly_on then pcall(fly_tick) else fly_off() end
+        end
+    end))
+    table.insert(S.loop_handles, task.spawn(function()
+        while true do
+            task.wait(CFG.prompt_interval)
+            if S.auto_prompt then fire_nearest_prompt() end
+        end
+    end))
+end
+local function stop_loops()
+    for _, th in S.loop_handles do pcall(function() task.cancel(th) end) end
+    S.loop_handles = {}
+end
+
+-- ============================================================
+-- WIDGETS
+-- ============================================================
+local function section(parent, title)
+    local card = mk("Frame", {
         Size = UDim2.new(1, 0, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y,
-        BackgroundColor3 = Theme.panel,
-        BorderSizePixel = 0,
+        BackgroundColor3 = T.bg3, BorderSizePixel = 0,
     }, parent)
-    corner(frame, 11)
-    outline(frame, Theme.line, 1)
-    pad(frame, 13, 14, 13, 14)
-    create("UIListLayout", {
-        Padding = UDim.new(0, 8),
-        SortOrder = Enum.SortOrder.LayoutOrder,
-    }, frame)
-    create("TextLabel", {
-        Size = UDim2.new(1, 0, 0, 17),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        Text = title,
-        TextSize = 11,
-        TextColor3 = Theme.amber,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, frame)
-    if subtitle then
-        create("TextLabel", {
-            Size = UDim2.new(1, 0, 0, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-            Font = Enum.Font.Gotham,
-            Text = subtitle,
-            TextSize = 10,
-            TextColor3 = Theme.muted,
-            TextWrapped = true,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, frame)
-    end
-    return frame
+    mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, card)
+    mk("UIPadding", {
+        PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
+        PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+    }, card)
+    stroke(card, T.border, 1)
+    mk("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1,
+        Font = FONT, TextSize = 11, TextColor3 = T.accent,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = title,
+    }, card)
+    return card
 end
 
-local function textLine(parent, text, color, height)
-    return create("TextLabel", {
-        Size = UDim2.new(1, 0, 0, height or 20),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.Gotham,
-        Text = text,
-        TextSize = 11,
-        TextColor3 = color or Theme.text,
+local function label(parent, text, opts)
+    opts = opts or {}
+    return mk("TextLabel", {
+        Size = UDim2.new(1, 0, 0, opts.height or 16),
+        BackgroundTransparency = 1, Font = FONT,
+        TextSize = opts.size or 12, TextColor3 = opts.color or T.text,
         TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Center,
-        TextWrapped = true,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        TextWrapped = opts.wrap or false, Text = text,
     }, parent)
 end
 
-local function statCard(parent, title, value, detail, accent)
-    local frame = create("Frame", {
-        BackgroundColor3 = Theme.panel,
-        BorderSizePixel = 0,
+local function button(parent, text, opts)
+    opts = opts or {}
+    local b = mk("TextButton", {
+        Size = UDim2.new(opts.width or 1, 0, 0, opts.height or 26),
+        BackgroundColor3 = opts.bg or T.bg2, BorderSizePixel = 0,
+        Font = FONT, TextSize = opts.size or 12,
+        TextColor3 = opts.color or T.text, Text = text, AutoButtonColor = false,
     }, parent)
-    corner(frame, 10)
-    outline(frame, Theme.line, 1)
-    create("Frame", {
-        Size = UDim2.new(0, 3, 1, -20),
-        Position = UDim2.fromOffset(0, 10),
-        BackgroundColor3 = accent or Theme.amber,
-        BorderSizePixel = 0,
-    }, frame)
-    create("TextLabel", {
-        Position = UDim2.fromOffset(13, 10),
-        Size = UDim2.new(1, -24, 0, 15),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        Text = title,
-        TextSize = 9,
-        TextColor3 = Theme.muted,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, frame)
-    local val = create("TextLabel", {
-        Position = UDim2.fromOffset(13, 29),
-        Size = UDim2.new(1, -24, 0, 25),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        Text = value or "—",
-        TextSize = 19,
-        TextColor3 = Theme.text,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, frame)
-    local sub = create("TextLabel", {
-        Position = UDim2.fromOffset(13, 56),
-        Size = UDim2.new(1, -24, 0, 14),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.Gotham,
-        Text = detail or "",
-        TextSize = 9,
-        TextColor3 = Theme.dim,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, frame)
-    return {Frame = frame, Value = val, Detail = sub}
-end
-
-local function button(parent, label, callback, color)
-    local b = create("TextButton", {
-        Size = UDim2.new(1, 0, 0, 30),
-        BackgroundColor3 = color or Theme.panel2,
-        Text = label,
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
-        TextColor3 = Theme.text,
-        AutoButtonColor = false,
-    }, parent)
-    corner(b, 7)
-    outline(b, Theme.line, 1)
-    b.MouseEnter:Connect(function() tween(b, 0.12, {BackgroundColor3 = Theme.hover}) end)
-    b.MouseLeave:Connect(function() tween(b, 0.12, {BackgroundColor3 = color or Theme.panel2}) end)
-    b.MouseButton1Click:Connect(callback)
+    stroke(b, T.border, 1)
+    hoverTween(b, opts.bg or T.bg2, opts.hover or T.bgHover)
+    if opts.onClick then b.MouseButton1Click:Connect(opts.onClick) end
     return b
 end
 
-local function grid(parent, columns, cellHeight)
-    local holder = create("Frame", {
-        Size = UDim2.new(1, 0, 0, cellHeight),
-        BackgroundTransparency = 1,
-    }, parent)
-    create("UIGridLayout", {
-        CellPadding = UDim2.fromOffset(10, 10),
-        CellSize = UDim2.new(1 / columns, -((columns - 1) * 10) / columns, 0, cellHeight),
-        FillDirectionMaxCells = columns,
-        SortOrder = Enum.SortOrder.LayoutOrder,
-    }, holder)
-    return holder
-end
-
-local logCard, logHolder
-local function log(message, color)
-    local stamp = os.date("%H:%M:%S")
-    table.insert(State.logs, 1, {Text = "[" .. stamp .. "] " .. tostring(message), Color = color or Theme.muted})
-    while #State.logs > 80 do table.remove(State.logs) end
-    if logHolder then
-        for _, child in ipairs(logHolder:GetChildren()) do
-            if child:IsA("TextLabel") then child:Destroy() end
-        end
-        for i = 1, math.min(#State.logs, 14) do
-            local item = State.logs[i]
-            textLine(logHolder, item.Text, item.Color, 17)
-        end
-    end
-end
-
--- Overview
-local overview = makePage("Overview")
-local overviewStats = grid(overview, 4, 82)
-local cashStat = statCard(overviewStats, "PLAYER CASH", "Not connected", "Profile.Economy.Money", Theme.green)
-local netStat = statCard(overviewStats, "NET WORTH", "Not connected", "Uses game Networth.Compute", Theme.amber)
-local garageStat = statCard(overviewStats, "GARAGE", "Not connected", "Stored vehicles / capacity", Theme.blue)
-local promptStat = statCard(overviewStats, "PROMPTS", "0", "Local workspace inventory", Theme.purple)
-
-local overviewLower = grid(overview, 2, 206)
-local activityCard = card(overviewLower, "SESSION & ECONOMY", "Read-only snapshot from the optional parent-script integration.")
-local activityLines = {}
-for _, labelText in ipairs({"Bought: —   Sold: —", "Spent: —   Earned: —", "Repairs: —   Wheels: —   Paints: —", "Best recorded profit: —", "Profile status: Waiting for context"}) do
-    table.insert(activityLines, textLine(activityCard, labelText, Theme.text, 20))
-end
-local healthCard = card(overviewLower, "RESEARCH STATUS", "Local observations are not proof of a server-side vulnerability.")
-local healthLines = {}
-for _, labelText in ipairs({"Remote inventory: Not scanned", "Prompt inventory: Not scanned", "Player attributes: Ready to inspect", "Security conclusion: No verdict"}) do
-    table.insert(healthLines, textLine(healthCard, labelText, Theme.muted, 20))
-end
-
-logCard = card(overview, "ACTIVITY CONSOLE", "Recent ZENX operations")
-logHolder = create("Frame", {
-    Size = UDim2.new(1, 0, 0, 0),
-    AutomaticSize = Enum.AutomaticSize.Y,
-    BackgroundTransparency = 1,
-}, logCard)
-create("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, logHolder)
-log("ZENX initialized in read-only mode.", Theme.green)
-
--- Vehicles
-local vehiclesPage = makePage("Vehicles")
-local vehicleSummary = card(vehiclesPage, "GARAGE INTELLIGENCE", "Data comes from profile.Garage.Vehicles when a context adapter is connected.")
-local vehicleSummaryText = textLine(vehicleSummary, "Connect the game-data adapter to populate vehicle records.", Theme.muted, 22)
-local vehicleListCard = card(vehiclesPage, "STORED VEHICLES", "Stored vehicle records only; no take-out, purchase, or sale actions.")
-local vehicleRows = create("Frame", {
-    Size = UDim2.new(1, 0, 0, 0),
-    AutomaticSize = Enum.AutomaticSize.Y,
-    BackgroundTransparency = 1,
-}, vehicleListCard)
-create("UIListLayout", {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder}, vehicleRows)
-
--- Market
-local marketPage = makePage("Market")
-local marketCard = card(marketPage, "JUNKYARD MARKET SCAN", "Read-only scan of tagged JunkVehicle models and their visible attributes.")
-local marketInfo = textLine(marketCard, "No scan performed yet.", Theme.muted, 20)
-local marketRows = create("Frame", {
-    Size = UDim2.new(1, 0, 0, 0),
-    AutomaticSize = Enum.AutomaticSize.Y,
-    BackgroundTransparency = 1,
-}, marketCard)
-create("UIListLayout", {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder}, marketRows)
-
--- Recon
-local reconPage = makePage("Recon")
-local reconSummary = grid(reconPage, 3, 78)
-local remoteCountStat = statCard(reconSummary, "REMOTE OBJECTS", "0", "ReplicatedStorage", Theme.blue)
-local promptCountStat = statCard(reconSummary, "PROXIMITY PROMPTS", "0", "Workspace descendants", Theme.purple)
-local tagCountStat = statCard(reconSummary, "PROMPT TAGS", "0", "Unique CollectionService tags", Theme.amber)
-
-local reconCard = card(reconPage, "REMOTE INVENTORY", "Names and classes only. ZENX never fires or invokes discovered remotes.")
-local searchBox = create("TextBox", {
-    Size = UDim2.new(1, 0, 0, 32),
-    BackgroundColor3 = Theme.bg,
-    BorderSizePixel = 0,
-    PlaceholderText = "Filter by remote name or class...",
-    PlaceholderColor3 = Theme.dim,
-    Text = "",
-    TextColor3 = Theme.text,
-    Font = Enum.Font.Gotham,
-    TextSize = 10,
-    ClearTextOnFocus = false,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, reconCard)
-corner(searchBox, 7)
-outline(searchBox, Theme.line, 1)
-pad(searchBox, 0, 9, 0, 9)
-local remoteRows = create("Frame", {
-    Size = UDim2.new(1, 0, 0, 0),
-    AutomaticSize = Enum.AutomaticSize.Y,
-    BackgroundTransparency = 1,
-}, reconCard)
-create("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, remoteRows)
-
-local promptCard = card(reconPage, "PROMPT INVENTORY", "Prompt paths, enabled state, hold duration, and tags. No prompt activation.")
-local promptRows = create("Frame", {
-    Size = UDim2.new(1, 0, 0, 0),
-    AutomaticSize = Enum.AutomaticSize.Y,
-    BackgroundTransparency = 1,
-}, promptCard)
-create("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, promptRows)
-
--- Security
-local securityPage = makePage("Security")
-local securityCard = card(securityPage, "LOCAL SECURITY OBSERVATIONS", "These checks are indicators for authorized review, not proof that a server accepts forged state.")
-local securityRows = create("Frame", {
-    Size = UDim2.new(1, 0, 0, 0),
-    AutomaticSize = Enum.AutomaticSize.Y,
-    BackgroundTransparency = 1,
-}, securityCard)
-create("UIListLayout", {Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder}, securityRows)
-
-local notesCard = card(securityPage, "IMPORTANT INTERPRETATION", "Client-side visibility does not establish server-side trust.")
-textLine(notesCard, "• A RemoteEvent existing in ReplicatedStorage does not mean it is unprotected.", Theme.muted, 20)
-textLine(notesCard, "• A local Player attribute change does not prove the server accepts that value.", Theme.muted, 20)
-textLine(notesCard, "• A prompt's Enabled property is only a client-visible observation.", Theme.muted, 20)
-textLine(notesCard, "• Confirm validation only in a game you own or an authorized test environment.", Theme.muted, 20)
-
--- Settings
-local settingsPage = makePage("Settings")
-local settingsCard = card(settingsPage, "ZENX CONFIGURATION", "This build keeps settings in memory for the current session.")
-local contextStatus = textLine(settingsCard, "Context adapter: Not connected", Theme.muted, 20)
-local refreshRateText = textLine(settingsCard, "Dashboard refresh: 2 seconds", Theme.muted, 20)
-button(settingsCard, "RECONNECT CONTEXT", function()
-    Context = rawget(_G, "ZENX_CONTEXT")
-    contextStatus.Text = Context and "Context adapter: Detected" or "Context adapter: Not connected"
-    log(Context and "Context adapter detected." or "No ZENX_CONTEXT found.", Context and Theme.green or Theme.red)
-end)
-button(settingsCard, "RUN ALL READ-ONLY SCANS", function()
-    -- Assigned after scanner definitions.
-    if State.RunAllScans then State.RunAllScans() end
-end, Theme.panel3)
-button(settingsCard, "CLOSE ZENX", function()
-    gui:Destroy()
-    _G.__ZENX_GUI = nil
-end, Theme.panel3)
-
-local navItems = {
-    {Name = "Overview", Icon = "◈", Hint = "Dashboard"},
-    {Name = "Vehicles", Icon = "▣", Hint = "Garage & condition"},
-    {Name = "Market", Icon = "⌕", Hint = "Junkyard candidates"},
-    {Name = "Recon", Icon = "⌘", Hint = "Remotes & prompts"},
-    {Name = "Security", Icon = "◇", Hint = "Audit observations"},
-    {Name = "Settings", Icon = "⚙", Hint = "Configuration"},
-}
-
-local function selectPage(name)
-    State.page = name
-    for pageName, frame in pairs(pages) do
-        frame.Visible = pageName == name
-    end
-    for itemName, btn in pairs(navButtons) do
-        local active = itemName == name
-        btn.BackgroundColor3 = active and Theme.panel3 or Theme.panel
-        btn.TextColor3 = active and Theme.amber or Theme.muted
-        local strokeObj = btn:FindFirstChildOfClass("UIStroke")
-        if strokeObj then strokeObj.Color = active and Theme.amber2 or Theme.line end
-    end
-    pageTitle.Text = name
-    local subtitles = {
-        Overview = "Live game intelligence and session overview",
-        Vehicles = "Stored vehicles, condition, and valuation",
-        Market = "Visible junkyard candidates and estimated margins",
-        Recon = "Read-only remote and prompt inventory",
-        Security = "Client-side observations and validation notes",
-        Settings = "ZENX configuration and connection status",
-    }
-    pageSubtitle.Text = subtitles[name] or ""
-end
-
-for _, item in ipairs(navItems) do
-    local b = create("TextButton", {
-        Size = UDim2.new(1, 0, 0, 39),
-        BackgroundColor3 = Theme.panel,
-        Text = item.Icon .. "     " .. item.Name,
-        Font = Enum.Font.GothamSemibold,
-        TextSize = 11,
-        TextColor3 = Theme.muted,
+local function input(parent, text, opts)
+    opts = opts or {}
+    local box = mk("TextBox", {
+        Size = UDim2.new(opts.width or 1, 0, 0, opts.height or 26),
+        BackgroundColor3 = T.bg, BorderSizePixel = 0,
+        Font = FONT, TextSize = opts.size or 12, TextColor3 = T.text,
+        PlaceholderText = opts.placeholder or "",
+        PlaceholderColor3 = T.dim,
+        Text = text or "", ClearTextOnFocus = false,
         TextXAlignment = Enum.TextXAlignment.Left,
-        AutoButtonColor = false,
-    }, navHolder)
-    corner(b, 8)
-    local s = outline(b, Theme.line, 1)
-    pad(b, 0, 8, 0, 11)
-    b.MouseEnter:Connect(function()
-        if State.page ~= item.Name then tween(b, 0.12, {BackgroundColor3 = Theme.panel2}) end
+    }, parent)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, box)
+    local s = stroke(box, T.border, 1)
+    box.Focused:Connect(function() s.Color = T.accent end)
+    box.FocusLost:Connect(function() s.Color = T.border end)
+    return box
+end
+
+local function toggle(parent, text, default, cb)
+    local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1 }, parent)
+    mk("TextLabel", {
+        Size = UDim2.new(1, -50, 1, 0), BackgroundTransparency = 1,
+        Font = FONT, TextSize = 12, TextColor3 = T.text,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = text,
+    }, row)
+    local on = default
+    local pill = mk("TextButton", {
+        Size = UDim2.fromOffset(38, 18), Position = UDim2.new(1, -38, 0.5, -9),
+        BackgroundColor3 = on and T.accent or T.bg3,
+        BorderSizePixel = 0, Text = "", AutoButtonColor = false,
+    }, row)
+    mk("UICorner", { CornerRadius = UDim.new(0, 9) }, pill)
+    stroke(pill, T.border, 1)
+    local knob = mk("Frame", {
+        Size = UDim2.fromOffset(14, 14),
+        Position = on and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
+        BackgroundColor3 = T.text, BorderSizePixel = 0,
+    }, pill)
+    mk("UICorner", { CornerRadius = UDim.new(0, 7) }, knob)
+    pill.MouseButton1Click:Connect(function()
+        on = not on
+        TweenService:Create(pill, TweenInfo.new(0.15), {
+            BackgroundColor3 = on and T.accent or T.bg3,
+        }):Play()
+        TweenService:Create(knob, TweenInfo.new(0.15), {
+            Position = on and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
+        }):Play()
+        if cb then cb(on) end
     end)
-    b.MouseLeave:Connect(function()
-        if State.page ~= item.Name then tween(b, 0.12, {BackgroundColor3 = Theme.panel}) end
+    return { row = row, get = function() return on end }
+end
+
+-- ============================================================
+-- GUI ROOT
+-- ============================================================
+local WIN_W, WIN_H = 520, 620
+
+local function build_gui()
+    if S.gui then pcall(function() S.gui:Destroy() end); S.gui = nil end
+
+    local gui = mk("ScreenGui", {
+        Name = "F01_GUI", ResetOnSpawn = false, IgnoreGuiInset = true,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999,
+    }, LP:WaitForChild("PlayerGui"))
+    S.gui = gui
+
+    local win = mk("Frame", {
+        Size = UDim2.fromOffset(WIN_W, WIN_H),
+        Position = UDim2.new(0.5, -WIN_W/2, 0.5, -WIN_H/2),
+        BackgroundColor3 = T.bg2, BorderSizePixel = 0, Active = true,
+    }, gui)
+    stroke(win, T.border, 1)
+
+    -- titlebar
+    local bar = mk("Frame", {
+        Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.bg3, BorderSizePixel = 0,
+    }, win)
+    mk("Frame", { Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = T.accent, BorderSizePixel = 0 }, bar)
+    mk("TextLabel", {
+        Size = UDim2.new(1, -120, 1, 0), Position = UDim2.new(0, 12, 0, 2),
+        BackgroundTransparency = 1, Font = FONT, TextSize = 13, TextColor3 = T.accent,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "JUNK MECHANICS // JM_CHEAT v2",
+    }, bar)
+    mk("TextLabel", {
+        Size = UDim2.new(0, 100, 1, 0), Position = UDim2.new(1, -190, 0, 2),
+        BackgroundTransparency = 1, Font = FONT, TextSize = 10, TextColor3 = T.dim,
+        TextXAlignment = Enum.TextXAlignment.Right, Text = "place 70435795041539",
+    }, bar)
+
+    local collapseBtn = mk("TextButton", {
+        Size = UDim2.new(0, 28, 1, 0), Position = UDim2.new(1, -60, 0, 2),
+        BackgroundColor3 = T.bg3, BorderSizePixel = 0, Font = FONT,
+        TextSize = 14, TextColor3 = T.dim, Text = "—", AutoButtonColor = false,
+    }, bar)
+    hoverTween(collapseBtn, T.bg3, T.bgHover)
+    local closeBtn = mk("TextButton", {
+        Size = UDim2.new(0, 28, 1, 0), Position = UDim2.new(1, -28, 0, 2),
+        BackgroundColor3 = T.bg3, BorderSizePixel = 0, Font = FONT,
+        TextSize = 14, TextColor3 = T.danger, Text = "×", AutoButtonColor = false,
+    }, bar)
+    hoverTween(closeBtn, T.bg3, T.bgHover)
+
+    -- drag
+    local dragging, dragStart, startPos
+    bar.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true; dragStart = inp.Position; startPos = win.Position
+            inp.Changed:Connect(function()
+                if inp.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
     end)
-    b.MouseButton1Click:Connect(function() selectPage(item.Name) end)
-    navButtons[item.Name] = b
-end
-
--- Scanners: inventory only, never dispatch actions.
-local function scanRemotes()
-    local found = {}
-    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-        if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("UnreliableRemoteEvent") then
-            table.insert(found, {
-                Name = obj.Name,
-                Class = obj.ClassName,
-                Path = obj:GetFullName(),
-            })
+    UserInputService.InputChanged:Connect(function(inp)
+        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = inp.Position - dragStart
+            win.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y
+            )
         end
-    end
-    table.sort(found, function(a, b) return a.Path < b.Path end)
-    State.remotes = found
-    remoteCountStat.Value.Text = tostring(#found)
-    log(("Remote inventory scanned: %d objects. No remotes were called."):format(#found), Theme.green)
-end
+    end)
 
-local function scanPrompts()
-    local found, tagCounts = {}, {}
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("ProximityPrompt") then
-            local tags = CollectionService:GetTags(obj)
-            for _, tag in ipairs(tags) do tagCounts[tag] = (tagCounts[tag] or 0) + 1 end
-            table.insert(found, {
-                Name = obj.Name,
-                Path = obj:GetFullName(),
-                Enabled = obj.Enabled,
-                Hold = obj.HoldDuration,
-                Distance = obj.MaxActivationDistance,
-                Tags = tags,
-            })
+    local collapsed, prev_h = false, WIN_H
+    collapseBtn.MouseButton1Click:Connect(function()
+        collapsed = not collapsed
+        if collapsed then
+            prev_h = win.Size.Y.Offset
+            win.Size = UDim2.fromOffset(WIN_W, 34)
+        else
+            win.Size = UDim2.fromOffset(WIN_W, prev_h)
         end
-    end
-    table.sort(found, function(a, b) return a.Path < b.Path end)
-    State.prompts = found
-    State.tags = tagCounts
-    promptCountStat.Value.Text = tostring(#found)
-    tagCountStat.Value.Text = tostring((function() local n=0 for _ in pairs(tagCounts) do n+=1 end return n end)())
-    promptStat.Value.Text = tostring(#found)
-    promptStat.Detail.Text = "Workspace prompt inventory"
-    State.lastScan = os.date("%H:%M:%S")
-    local uniqueTagCount = 0
-    for _ in pairs(tagCounts) do uniqueTagCount += 1 end
-    log(("Prompt scan complete: %d prompts, %d unique tags."):format(#found, uniqueTagCount), Theme.green)
-end
+    end)
+    closeBtn.MouseButton1Click:Connect(function() S.gui:Destroy(); S.gui = nil end)
 
-local function clearRows(frame)
-    for _, child in ipairs(frame:GetChildren()) do
-        if child:IsA("TextLabel") or child:IsA("Frame") then child:Destroy() end
-    end
-end
+    -- body
+    local body = mk("Frame", {
+        Size = UDim2.new(1, 0, 1, -34), Position = UDim2.new(0, 0, 0, 34),
+        BackgroundColor3 = T.bg2, BorderSizePixel = 0,
+    }, win)
+    local tabBar = mk("Frame", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.bg, BorderSizePixel = 0,
+    }, body)
+    local content = mk("Frame", {
+        Size = UDim2.new(1, 0, 1, -30 - 100 - 22),
+        Position = UDim2.new(0, 0, 0, 30),
+        BackgroundColor3 = T.bg2, BorderSizePixel = 0, ClipsDescendants = true,
+    }, body)
+    local console = mk("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 0, 100), Position = UDim2.new(0, 0, 1, -122),
+        BackgroundColor3 = T.bg, BorderSizePixel = 0,
+        ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, body)
+    mk("UIPadding", {
+        PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4),
+        PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
+    }, console)
+    mk("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, console)
 
-local function renderRemotes()
-    clearRows(remoteRows)
-    local query = string.lower(searchBox.Text or "")
-    local count = 0
-    for _, entry in ipairs(State.remotes) do
-        local haystack = string.lower(entry.Name .. " " .. entry.Class .. " " .. entry.Path)
-        if query == "" or string.find(haystack, query, 1, true) then
-            local row = create("Frame", {
-                Size = UDim2.new(1, 0, 0, 42),
-                BackgroundColor3 = Theme.panel2,
-                BorderSizePixel = 0,
-            }, remoteRows)
-            corner(row, 7)
-            create("TextLabel", {
-                Position = UDim2.fromOffset(10, 5),
-                Size = UDim2.new(1, -115, 0, 15),
-                BackgroundTransparency = 1,
-                Font = Enum.Font.GothamSemibold,
-                Text = entry.Name,
-                TextSize = 10,
-                TextColor3 = Theme.text,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-            }, row)
-            create("TextLabel", {
-                Position = UDim2.fromOffset(10, 22),
-                Size = UDim2.new(1, -20, 0, 13),
-                BackgroundTransparency = 1,
-                Font = Enum.Font.Code,
-                Text = entry.Path,
-                TextSize = 8,
-                TextColor3 = Theme.dim,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-            }, row)
-            local pill = create("TextLabel", {
-                AnchorPoint = Vector2.new(1, 0.5),
-                Position = UDim2.new(1, -8, 0.5, 0),
-                Size = UDim2.fromOffset(92, 20),
-                BackgroundColor3 = Theme.bg,
-                Text = entry.Class,
-                Font = Enum.Font.GothamBold,
-                TextSize = 8,
-                TextColor3 = Theme.blue,
-            }, row)
-            corner(pill, 6)
-            count += 1
-        end
-    end
-    if count == 0 then textLine(remoteRows, "No matching remotes. Run a scan first.", Theme.dim, 22) end
-end
+    local status = mk("Frame", {
+        Size = UDim2.new(1, 0, 0, 22), Position = UDim2.new(0, 0, 1, -22),
+        BackgroundColor3 = T.bg3, BorderSizePixel = 0,
+    }, body)
+    local statusText = mk("TextLabel", {
+        Size = UDim2.new(1, -8, 1, 0), Position = UDim2.new(0, 4, 0, 0),
+        BackgroundTransparency = 1, Font = FONT, TextSize = 11, TextColor3 = T.dim,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = "READY",
+    }, status)
 
-local function renderPrompts()
-    clearRows(promptRows)
-    for i, entry in ipairs(State.prompts) do
-        if i > 100 then
-            textLine(promptRows, ("Showing first 100 of %d prompts."):format(#State.prompts), Theme.dim, 20)
-            break
-        end
-        local tagText = #entry.Tags > 0 and table.concat(entry.Tags, ", ") or "No tags"
-        textLine(promptRows, string.format("%s  |  %s  |  hold %.2fs  |  %.0f studs", entry.Name, entry.Enabled and "Enabled" or "Disabled", entry.Hold, entry.Distance), entry.Enabled and Theme.text or Theme.red, 18)
-        textLine(promptRows, entry.Path .. "  ·  " .. tagText, Theme.dim, 16)
-    end
-    if #State.prompts == 0 then textLine(promptRows, "No prompts found. Run a scan first.", Theme.dim, 20) end
-end
-
-searchBox:GetPropertyChangedSignal("Text"):Connect(renderRemotes)
-
-local function scanSecurity()
-    clearRows(securityRows)
-    local attrs = Player:GetAttributes()
-    local rank = attrs.Rank
-    local denyCount, destroyCount = 0, 0
-    for key in pairs(attrs) do
-        if string.sub(key, 1, 11) == "DenyPrompt_" then denyCount += 1 end
-        if string.sub(key, 1, 14) == "DestroyPrompt_" then destroyCount += 1 end
-    end
-    local checks = {
-        {"Local Rank attribute", rank ~= nil and tostring(rank) or "Not present", Theme.muted},
-        {"DenyPrompt_* attributes", tostring(denyCount), Theme.muted},
-        {"DestroyPrompt_* attributes", tostring(destroyCount), Theme.muted},
-        {"Remote objects inventoried", tostring(#State.remotes), Theme.blue},
-        {"Proximity prompts inventoried", tostring(#State.prompts), Theme.blue},
-        {"Server validation status", "Unknown — client dump cannot confirm", Theme.amber},
-    }
-    for _, row in ipairs(checks) do
-        local line = create("Frame", {
-            Size = UDim2.new(1, 0, 0, 31),
-            BackgroundColor3 = Theme.panel2,
-            BorderSizePixel = 0,
-        }, securityRows)
-        corner(line, 7)
-        create("TextLabel", {
-            Position = UDim2.fromOffset(10, 0),
-            Size = UDim2.new(0.48, -10, 1, 0),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.GothamSemibold,
-            Text = row[1],
-            TextSize = 10,
-            TextColor3 = Theme.text,
+    local function ts() return os.date("%H:%M:%S") end
+    local function log(msg, color)
+        local line = string.format("[%s] %s", ts(), msg)
+        print("[JM_CHEAT] " .. line)
+        mk("TextLabel", {
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1, Font = FONT, TextSize = 11,
+            TextColor3 = color or T.text,
             TextXAlignment = Enum.TextXAlignment.Left,
-        }, line)
-        create("TextLabel", {
-            Position = UDim2.new(0.48, 0, 0, 0),
-            Size = UDim2.new(0.52, -10, 1, 0),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.Gotham,
-            Text = row[2],
-            TextSize = 9,
-            TextColor3 = row[3],
-            TextXAlignment = Enum.TextXAlignment.Right,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, line)
-    end
-    healthLines[1].Text = "Remote inventory: " .. tostring(#State.remotes) .. " objects"
-    healthLines[2].Text = "Prompt inventory: " .. tostring(#State.prompts) .. " objects"
-    healthLines[3].Text = "Player attributes: inspected"
-    healthLines[4].Text = "Security conclusion: server validation unknown"
-end
-
-local function getSnapshot()
-    Context = rawget(_G, "ZENX_CONTEXT")
-    if type(Context) ~= "table" or type(Context.GetProfile) ~= "function" then return nil end
-    local profile = safeCall(Context.GetProfile)
-    if type(profile) ~= "table" then return nil end
-
-    local economy = type(profile.Economy) == "table" and profile.Economy or {}
-    local garage = type(profile.Garage) == "table" and profile.Garage or {}
-    local vehicles = type(garage.Vehicles) == "table" and garage.Vehicles or {}
-    local count, totalValue = 0, 0
-    local vehicleRowsData = {}
-    local vehicleData = type(Context.VehicleData) == "table" and Context.VehicleData or {}
-    local pricing = type(Context.Pricing) == "table" and Context.Pricing or {}
-
-    for id, record in pairs(vehicles) do
-        if type(record) == "table" then
-            count += 1
-            local key = record.VehicleName
-            local info = key and vehicleData[key]
-            local display = info and tostring(info.DisplayName or key) or tostring(key or "Unknown vehicle")
-            local value, condition
-            if key and type(pricing.ComputeStoredValue) == "function" then
-                value = tonumber(safeCall(pricing.ComputeStoredValue, key, record))
-            end
-            if key and type(pricing.ComputeStoredCondition) == "function" then
-                condition = tonumber(safeCall(pricing.ComputeStoredCondition, key, record))
-            end
-            if value then totalValue += value end
-            table.insert(vehicleRowsData, {
-                Id = tostring(id),
-                Name = display,
-                Key = tostring(key or "?"),
-                Garage = tostring(record.Garage or "Default"),
-                Value = value,
-                Condition = condition,
-            })
+            TextYAlignment = Enum.TextYAlignment.Top,
+            TextWrapped = true, Text = line,
+        }, console)
+        local count = 0
+        for _, c in ipairs(console:GetChildren()) do
+            if c:IsA("TextLabel") then count += 1 end
         end
-    end
-    table.sort(vehicleRowsData, function(a, b) return a.Name < b.Name end)
-
-    local netWorth
-    if type(Context.Networth) == "table" and type(Context.Networth.Compute) == "function" then
-        netWorth = tonumber(safeCall(Context.Networth.Compute, profile))
-    end
-
-    local capacity
-    local generalData = Context.GeneralData
-    local slotData = type(generalData) == "table" and type(generalData.Garages) == "table" and generalData.Garages.Slots
-    if type(slotData) == "table" then
-        capacity = tonumber(type(slotData.Default) == "table" and slotData.Default.Slots) or 0
-        local owned = type(garage.OwnedGarages) == "table" and garage.OwnedGarages or {}
-        for k, v in pairs(owned) do
-            local garageName = type(k) == "string" and k or v
-            if type(garageName) == "string" and garageName ~= "Default" and v then
-                local info = slotData[garageName]
-                if type(info) == "table" then capacity += tonumber(info.Slots) or 0 end
+        if count > 150 then
+            for _, c in ipairs(console:GetChildren()) do
+                if c:IsA("TextLabel") then c:Destroy(); break end
             end
         end
+        task.defer(function() console.CanvasPosition = Vector2.new(0, console.AbsoluteCanvasSize.Y) end)
     end
+    S.log = log
+    S.status_text = statusText
 
-    local stats = type(Context.Stats) == "table" and Context.Stats or {}
-    local inventory = type(profile.Inventory) == "table" and profile.Inventory or {}
-    local parts = type(inventory.CarParts) == "table" and inventory.CarParts or {}
-    local partCount = 0
-    for _ in pairs(parts) do partCount += 1 end
+    -- ========================================================
+    -- TAB: MAIN
+    -- ========================================================
+    local function build_main_tab(root)
+        local scroll = mk("ScrollingFrame", {
+            Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(0, 0, 0, 0),
+        }, root)
+        mk("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+        mk("UIPadding", {
+            PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+            PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+        }, scroll)
 
-    return {
-        Money = tonumber(economy.Money),
-        NetWorth = netWorth,
-        GarageCount = count,
-        GarageCapacity = capacity,
-        GarageValue = totalValue,
-        Vehicles = vehicleRowsData,
-        PartCount = partCount,
-        Stats = stats,
-    }
-end
+        local vis = section(scroll, "VISUALS")
+        toggle(vis, "ESP (players + vehicles)", S.esp_on, function(v) S.esp_on = v end)
+        toggle(vis, "Sound rolloff boost", S.sound_on, function(v) S.sound_on = v end)
+        toggle(vis, "Swap engines → V12", S.swap_engine, function(v) S.swap_engine = v end)
 
-local function renderVehicles(snapshot)
-    clearRows(vehicleRows)
-    if not snapshot then
-        vehicleSummaryText.Text = "Context not connected. See the integration instructions at the top of this file."
-        textLine(vehicleRows, "No vehicle data available.", Theme.muted, 22)
-        return
-    end
-    vehicleSummaryText.Text = string.format("%d stored vehicles  ·  estimated stored value %s  ·  %d inventory parts", snapshot.GarageCount, money(snapshot.GarageValue), snapshot.PartCount)
-    for _, v in ipairs(snapshot.Vehicles) do
-        local row = create("Frame", {
-            Size = UDim2.new(1, 0, 0, 46),
-            BackgroundColor3 = Theme.panel2,
-            BorderSizePixel = 0,
-        }, vehicleRows)
-        corner(row, 7)
-        create("TextLabel", {
-            Position = UDim2.fromOffset(10, 5),
-            Size = UDim2.new(0.48, -10, 0, 16),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.GothamSemibold,
-            Text = v.Name,
-            TextSize = 10,
-            TextColor3 = Theme.text,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, row)
-        create("TextLabel", {
-            Position = UDim2.fromOffset(10, 23),
-            Size = UDim2.new(0.48, -10, 0, 13),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.Gotham,
-            Text = v.Garage .. "  ·  ID " .. v.Id,
-            TextSize = 8,
-            TextColor3 = Theme.dim,
-            TextXAlignment = Enum.TextXAlignment.Left,
-        }, row)
-        create("TextLabel", {
-            AnchorPoint = Vector2.new(1, 0.5),
-            Position = UDim2.new(1, -10, 0.5, 0),
-            Size = UDim2.new(0.48, -10, 0, 18),
-            BackgroundTransparency = 1,
-            Font = Enum.Font.GothamBold,
-            Text = v.Value and money(v.Value) or "Value unavailable",
-            TextSize = 10,
-            TextColor3 = Theme.green,
-            TextXAlignment = Enum.TextXAlignment.Right,
-        }, row)
-    end
-end
-
-local function scanMarket()
-    clearRows(marketRows)
-    local ctx = rawget(_G, "ZENX_CONTEXT")
-    local vehicleData = type(ctx) == "table" and type(ctx.VehicleData) == "table" and ctx.VehicleData or {}
-    local pricing = type(ctx) == "table" and type(ctx.Pricing) == "table" and ctx.Pricing or {}
-    local junkConstants = type(ctx) == "table" and type(ctx.JunkConstants) == "table" and ctx.JunkConstants or {}
-    local tag = junkConstants.JunkVehicleTag or "JunkVehicle"
-    local nameAttr = junkConstants.VehicleNameAttribute or "VehicleName"
-    local priceAttr = junkConstants.PriceAttribute or "JunkPrice"
-    local tierAttr = junkConstants.TierAttribute or "JunkTier"
-    local candidates = {}
-
-    for _, model in ipairs(CollectionService:GetTagged(tag)) do
-        if model:IsA("Model") and model:IsDescendantOf(Workspace) then
-            local key = model:GetAttribute(nameAttr)
-            local price = tonumber(model:GetAttribute(priceAttr))
-            local info = key and vehicleData[key]
-            if type(info) == "table" and price and price > 0 then
-                local sell
-                if type(pricing.ComputeSellPayout) == "function" then
-                    sell = tonumber(safeCall(pricing.ComputeSellPayout, key, 1, 1))
-                end
-                if not sell then
-                    local base = tonumber(info.Price) or 0
-                    local rate = math.clamp(tonumber(info.Profit) or 0, 0, 0.95)
-                    sell = math.floor(base * (1 + rate))
-                end
-                table.insert(candidates, {
-                    Name = tostring(info.DisplayName or key),
-                    Tier = tonumber(model:GetAttribute(tierAttr)) or tonumber(info.Tier) or 0,
-                    Price = price,
-                    Sell = sell,
-                    Profit = sell - price,
-                })
-            end
-        end
-    end
-    table.sort(candidates, function(a, b) return a.Profit > b.Profit end)
-    marketInfo.Text = ("Found %d visible tagged candidates. Values are estimates; no purchase actions are available."):format(#candidates)
-    if #candidates == 0 then
-        textLine(marketRows, "No candidates found, or game-data context is not connected.", Theme.muted, 22)
-    end
-    for i, entry in ipairs(candidates) do
-        if i > 60 then break end
-        local line = textLine(marketRows, string.format("%02d   %s   ·   T%d   ·   Cost %s   ·   Est. sale %s   ·   Margin %s",
-            i, entry.Name, entry.Tier, money(entry.Price), money(entry.Sell), money(entry.Profit)), entry.Profit >= 0 and Theme.green or Theme.red, 20)
-        line.TextSize = 9
-    end
-    log(("Market scan complete: %d visible candidates."):format(#candidates), Theme.green)
-end
-
-local function refreshDashboard()
-    Context = rawget(_G, "ZENX_CONTEXT")
-    local snapshot = getSnapshot()
-    State.snapshot = snapshot
-    if snapshot then
-        cashStat.Value.Text = money(snapshot.Money)
-        netStat.Value.Text = snapshot.NetWorth and money(snapshot.NetWorth) or "Unavailable"
-        garageStat.Value.Text = tostring(snapshot.GarageCount) .. " / " .. (snapshot.GarageCapacity and tostring(snapshot.GarageCapacity) or "?")
-        cashStat.Detail.Text = "Profile.Economy.Money"
-        netStat.Detail.Text = snapshot.NetWorth and "Game-provided Networth.Compute" or "Networth module unavailable"
-        garageStat.Detail.Text = money(snapshot.GarageValue) .. " estimated stored value"
-        local s = snapshot.Stats
-        activityLines[1].Text = string.format("Bought: %s   Sold: %s", tostring(s.Bought or 0), tostring(s.Sold or 0))
-        activityLines[2].Text = string.format("Spent: %s   Earned: %s", money(s.Spent), money(s.Earned))
-        activityLines[3].Text = string.format("Repairs: %s   Wheels: %s   Paints: %s", tostring(s.Repaired or 0), tostring(s.Wheels or 0), tostring(s.Painted or 0))
-        activityLines[4].Text = "Best recorded profit: " .. money(s.BestProfit)
-        activityLines[5].Text = "Profile status: Connected"
-        contextStatus.Text = "Context adapter: Connected"
-        renderVehicles(snapshot)
-    else
-        cashStat.Value.Text = "Not connected"
-        netStat.Value.Text = "Not connected"
-        garageStat.Value.Text = "Not connected"
-        activityLines[5].Text = "Profile status: Waiting for context"
-        contextStatus.Text = "Context adapter: Not connected"
-        renderVehicles(nil)
-    end
-    healthLines[1].Text = "Remote inventory: " .. tostring(#State.remotes) .. " objects"
-    healthLines[2].Text = "Prompt inventory: " .. tostring(#State.prompts) .. " objects"
-    healthLines[3].Text = "Player attributes: available"
-    healthLines[4].Text = "Security conclusion: server validation unknown"
-end
-
-State.RunAllScans = function()
-    if State.scanBusy then return end
-    State.scanBusy = true
-
-    local jobs = {
-        {"Remote scan", scanRemotes},
-        {"Prompt scan", scanPrompts},
-        {"Remote rendering", renderRemotes},
-        {"Prompt rendering", renderPrompts},
-        {"Security inspection", scanSecurity},
-        {"Market scan", scanMarket},
-        {"Dashboard refresh", refreshDashboard},
-    }
-
-    for _, job in ipairs(jobs) do
-        local ok, err = pcall(job[2])
-        if not ok then
-            log(job[1] .. " failed: " .. tostring(err), Theme.red)
-        end
-    end
-
-    State.scanBusy = false
-    log("Read-only scan cycle finished.", Theme.green)
-end
-
-refreshButton.MouseButton1Click:Connect(function()
-    refreshDashboard()
-    if State.page == "Recon" then
-        scanRemotes()
-        scanPrompts()
-        renderRemotes()
-        renderPrompts()
-    elseif State.page == "Security" then
-        scanSecurity()
-    elseif State.page == "Market" then
-        scanMarket()
-    end
-    log("Dashboard refreshed.", Theme.green)
-end)
-
-local collapsed = false
-minimize.MouseButton1Click:Connect(function()
-    collapsed = not collapsed
-    body.Visible = not collapsed
-    root.Size = collapsed and UDim2.fromOffset(1040, 65) or UDim2.fromOffset(1040, 690)
-    minimize.Text = collapsed and "+" or "—"
-end)
-close.MouseButton1Click:Connect(function()
-    gui:Destroy()
-    _G.__ZENX_GUI = nil
-end)
-
--- Drag window from titlebar
-local dragging, dragStart, startPosition
-topbar.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPosition = root.Position
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        local mv = section(scroll, "MOVEMENT")
+        toggle(mv, "Noclip", S.noclip_on, function(v)
+            S.noclip_on = v; if not v then un_noclip() end
         end)
-    end
-end)
-UserInputService.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - dragStart
-        root.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X, startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
-    end
-end)
+        toggle(mv, "Fly (F)", S.fly_on, function(v)
+            S.fly_on = v
+            if v then fly_on() else
+                fly_off(); local hum = get_humanoid(); if hum then hum.PlatformStand = false end
+            end
+        end)
+        toggle(mv, "Freecam", S.freecam_on, function(v)
+            S.freecam_on = v
+            if v then freecam_on() else freecam_off() end
+        end)
+        button(mv, "APPLY SPEED/JUMP  (" .. CFG.speed_value .. "/" .. CFG.jump_value .. ")", {
+            onClick = function() apply_speed_jump(); log("speed/jump applied", T.ok) end
+        })
 
-selectPage("Overview")
-refreshDashboard()
-task.delay(1, function()
-    if not gui.Parent then return end
-    State.RunAllScans()
-end)
-
--- Keep profile cards current without rescanning the whole world every frame.
-task.spawn(function()
-    while gui.Parent do
-        task.wait(2)
-        if not gui.Parent then break end
-        local ok, err = pcall(refreshDashboard)
-        if not ok then
-            log("Dashboard refresh failed: " .. tostring(err), Theme.red)
+        local tp = section(scroll, "TELEPORT")
+        button(tp, "TP → CURSOR (T)", { onClick = function() tp_to_cursor() end })
+        local plrHolder = mk("Frame", {
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        }, tp)
+        mk("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, plrHolder)
+        local player_btns = {}
+        local function refresh_players()
+            for _, b in player_btns do pcall(function() b:Destroy() end) end
+            player_btns = {}
+            for _, plr in Players:GetPlayers() do
+                if plr == LP then continue end
+                local b = button(plrHolder, "TP → " .. plr.Name, {
+                    height = 22, size = 11,
+                    onClick = function()
+                        if not tp_to_player(plr.Name) then log("no HRP for " .. plr.Name, T.danger) end
+                    end,
+                })
+                table.insert(player_btns, b)
+            end
         end
+        refresh_players()
+        track(Players.PlayerAdded:Connect(function() task.wait(0.5); refresh_players() end))
+        track(Players.PlayerRemoving:Connect(function() task.wait(0.1); refresh_players() end))
+
+        local ui = section(scroll, "GAME UI OPENS")
+        button(ui, "OPEN GARAGE PC", { onClick = function() open_garage_pc(); log("garage PC UI opened", T.ok) end })
+        button(ui, "OPEN MARKETPLACE", { onClick = function() open_marketplace(); log("marketplace opened", T.ok) end })
+        button(ui, "OPEN TELEPORT UI", { onClick = function() open_teleport(); log("teleport UI opened", T.ok) end })
+    end
+
+    -- ========================================================
+    -- TAB: PROMPTS
+    -- ========================================================
+    local function build_prompts_tab(root)
+        local scroll = mk("ScrollingFrame", {
+            Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(0, 0, 0, 0),
+        }, root)
+        mk("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+        mk("UIPadding", {
+            PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+            PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+        }, scroll)
+
+        -- tag
+        local tagCard = section(scroll, "TAG")
+        local tagBox = input(tagCard, S.tag, { placeholder = "tag string" })
+        tagBox:GetPropertyChangedSignal("Text"):Connect(function() S.tag = tagBox.Text end)
+
+        label(tagCard, "PRESETS — first 5 server-facing candidates; last 4 locally-handled by client listener",
+            { size = 10, color = T.dim, height = 14 })
+
+        local presetHolder = mk("Frame", {
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        }, tagCard)
+        mk("UIGridLayout", {
+            CellSize = UDim2.new(0, 84, 0, 24), CellPadding = UDim2.new(0, 4, 0, 4),
+            FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder,
+        }, presetHolder)
+        local presets = { "SellJunk", "BuyItem", "Repair", "Upgrade", "Use",
+                          "ExitGarage", "GaragePC", "OPEN_UI", "TradingHub" }
+        for i, tg in ipairs(presets) do
+            local b = mk("TextButton", {
+                Size = UDim2.new(0, 84, 0, 24), BackgroundColor3 = T.bg2,
+                BorderSizePixel = 0, Font = FONT, TextSize = 11, TextColor3 = T.text,
+                Text = tg, AutoButtonColor = false, LayoutOrder = i,
+            }, presetHolder)
+            stroke(b, T.border, 1)
+            hoverTween(b, T.bg2, T.bgHover)
+            b.MouseButton1Click:Connect(function()
+                tagBox.Text = tg; S.tag = tg; log("tag = " .. tg)
+            end)
+        end
+
+        -- prompt picker
+        local promptCard = section(scroll, "PROMPT TARGET")
+        local selectedLabel = label(promptCard,
+            S.prompt and ("SELECTED: " .. S.prompt.Name) or "SELECTED: — none —",
+            { size = 11, color = T.dim })
+        local filterBox = input(promptCard, S.filter, { placeholder = "filter prompts", height = 24 })
+        local list = mk("ScrollingFrame", {
+            Size = UDim2.new(1, 0, 0, 120), BackgroundColor3 = T.bg,
+            BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        }, promptCard)
+        mk("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+        mk("UIPadding", {
+            PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 2),
+            PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 2),
+        }, list)
+        stroke(list, T.border, 1)
+
+        local function refresh_list()
+            for _, c in ipairs(list:GetChildren()) do
+                if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end
+            end
+            local q = string.lower(S.filter or "")
+            local shown = 0
+            for _, p in ipairs(S.prompts) do
+                local path = p:GetFullName()
+                if q == "" or string.find(string.lower(path), q, 1, true) then
+                    local sel = (p == S.prompt)
+                    local row = mk("TextButton", {
+                        Size = UDim2.new(1, 0, 0, 20),
+                        BackgroundColor3 = sel and T.bg3 or T.bg,
+                        BorderSizePixel = 0, Font = FONT, TextSize = 11,
+                        TextColor3 = sel and T.accent or T.text,
+                        TextXAlignment = Enum.TextXAlignment.Left,
+                        Text = "  " .. path, AutoButtonColor = false,
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                    }, list)
+                    row.MouseButton1Click:Connect(function()
+                        S.prompt = p
+                        selectedLabel.Text = "SELECTED: " .. p.Name
+                        refresh_list()
+                    end)
+                    shown += 1
+                    if shown >= 300 then break end
+                end
+            end
+            if shown == 0 then
+                mk("TextLabel", {
+                    Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1,
+                    Font = FONT, TextSize = 11, TextColor3 = T.dim, Text = "  no matches",
+                }, list)
+            end
+        end
+        S.refresh_prompt_list = refresh_list
+        filterBox:GetPropertyChangedSignal("Text"):Connect(function()
+            S.filter = filterBox.Text; refresh_list()
+        end)
+
+        button(promptCard, "SCAN WORKSPACE FOR PROMPTS", {
+            onClick = function()
+                log("scanning workspace...")
+                task.spawn(function()
+                    local found = {}
+                    for _, d in ipairs(Workspace:GetDescendants()) do
+                        if d:IsA("ProximityPrompt") then table.insert(found, d) end
+                    end
+                    table.sort(found, function(a, b) return a:GetFullName() < b:GetFullName() end)
+                    S.prompts = found
+                    log(("found %d prompts"):format(#found), T.ok)
+                    refresh_list()
+                end)
+            end,
+        })
+
+        -- fire
+        local fireCard = section(scroll, "EXECUTE")
+        button(fireCard, "FIRE  →  net.ProximityPromptTriggered:Fire(tag, prompt)", {
+            height = 34, bg = T.accent2, hover = T.accent,
+            color = T.onAccent,
+            onClick = function()
+                if do_fire() and S.status_text then
+                    S.status_text.Text = ("LAST FIRE %s  tag=%s"):format(ts(), S.tag)
+                end
+            end,
+        })
+        toggle(fireCard, "SPAM LOOP", S.spam, function(v)
+            S.spam = v
+            if v then start_spam() end
+        end)
+        local intRow = mk("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1 }, fireCard)
+        mk("TextLabel", {
+            Size = UDim2.new(0, 120, 1, 0), BackgroundTransparency = 1,
+            Font = FONT, TextSize = 11, TextColor3 = T.dim,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Center, Text = "INTERVAL (s)",
+        }, intRow)
+        local intBox = mk("TextBox", {
+            Size = UDim2.new(0, 90, 0, 22), Position = UDim2.new(0, 120, 0.5, -11),
+            BackgroundColor3 = T.bg, BorderSizePixel = 0,
+            Font = FONT, TextSize = 12, TextColor3 = T.text,
+            Text = tostring(S.spam_interval), ClearTextOnFocus = false,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, intRow)
+        mk("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, intBox)
+        stroke(intBox, T.border, 1)
+        intBox:GetPropertyChangedSignal("Text"):Connect(function()
+            local n = tonumber(intBox.Text)
+            if n and n >= 0.02 then S.spam_interval = n end
+        end)
+
+        -- auto nearest
+        local autoCard = section(scroll, "AUTO NEAREST PROMPT")
+        toggle(autoCard, "Fire nearest prompt every 0.2s", S.auto_prompt, function(v)
+            S.auto_prompt = v
+        end)
+        button(autoCard, "FIRE NEAREST NOW", { onClick = function()
+            local n = fire_nearest_prompt()
+            log(("nearest fire: %d"):format(n), n > 0 and T.ok or T.danger)
+        end })
+
+        -- hold
+        local holdCard = section(scroll, "HOLD TRIGGER")
+        label(holdCard, "InputHoldBegin/End on selected prompt. Skips engine MaxActivationDistance UI gate.",
+            { size = 11, color = T.dim, wrap = true, height = 32 })
+        button(holdCard, "HOLD SELECTED PROMPT", { onClick = function()
+            local p = S.prompt
+            if not p then log("no prompt selected", T.danger); return end
+            local ok, err = pcall(function()
+                p:InputHoldBegin()
+                task.wait((p.HoldDuration or 0) + 0.05)
+                p:InputHoldEnd()
+            end)
+            if ok then log("hold fired on " .. p.Name, T.ok)
+            else log("hold failed: " .. tostring(err), T.danger) end
+        end })
+
+        refresh_list()
+    end
+
+    -- ========================================================
+    -- TAB: GATE
+    -- ========================================================
+    local function build_gate_tab(root)
+        local scroll = mk("ScrollingFrame", {
+            Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(0, 0, 0, 0),
+        }, root)
+        mk("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+        mk("UIPadding", {
+            PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+            PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+        }, scroll)
+
+        local card = section(scroll, "RANK SPOOF (F-04)")
+        label(card, "LocalPlayer:SetAttribute('Rank', N). Client-side gate on Cmdr UI — the server-side Cmdr Permission attribute is the real boundary.",
+            { size = 11, color = T.dim, wrap = true, height = 32 })
+        local rankBox = input(card, "99", { placeholder = "rank value" })
+        button(card, "SET RANK", { onClick = function()
+            local n = tonumber(rankBox.Text) or 99
+            spoof_rank(n); log(("set LocalPlayer.Rank = %d"):format(n), T.ok)
+        end })
+        button(card, "CLEAR RANK", { onClick = function() clear_rank(); log("cleared rank", T.ok) end })
+
+        local card2 = section(scroll, "DENY / DESTROY CLEAR (F-05)")
+        label(card2, "Removes DenyPrompt_* / DestroyPrompt_* local attributes; re-enables all replicated prompts.",
+            { size = 11, color = T.dim, wrap = true, height = 32 })
+        button(card2, "CLEAR DENY / DESTROY ATTRS", { onClick = function()
+            local n = clear_deny_destroy()
+            log(("cleared %d attributes"):format(n), T.ok)
+        end })
+        button(card2, "RE-ENABLE ALL PROMPTS", { onClick = function()
+            local n = re_enable_prompts()
+            log(("enabled %d prompts"):format(n), T.ok)
+        end })
+
+        local card3 = section(scroll, "AUTO CHAIN")
+        button(card3, "RANK 99 + CLEAR ATTRS + FIRE", {
+            height = 32, bg = T.accent2, hover = T.accent, color = T.onAccent,
+            onClick = function()
+                spoof_rank(99)
+                clear_deny_destroy()
+                do_fire()
+                if S.status_text then
+                    S.status_text.Text = ("AUTOCHAIN %s  tag=%s"):format(ts(), S.tag)
+                end
+            end,
+        })
+    end
+
+    -- ========================================================
+    -- TAB: RECON
+    -- ========================================================
+    local function build_recon_tab(root)
+        local scroll = mk("ScrollingFrame", {
+            Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(0, 0, 0, 0),
+        }, root)
+        mk("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+        mk("UIPadding", {
+            PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+            PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+        }, scroll)
+
+        local card = section(scroll, "LOCAL TAGS (client listener short-circuits)")
+        label(card, "ExitGarage · GaragePC · OPEN_UI · TradingHub", { size = 12, color = T.accent })
+        label(card, "Direct Fire() bypasses the client listener — all tags reach the server this way.",
+            { size = 11, color = T.dim, wrap = true, height = 32 })
+
+        local card2 = section(scroll, "TAG INVENTORY")
+        button(card2, "SCAN ALL PROMPT TAGS", { onClick = function()
+            local counts = {}
+            for _, d in ipairs(Workspace:GetDescendants()) do
+                if d:IsA("ProximityPrompt") then
+                    for _, t in ipairs(CollectionService:GetTags(d)) do
+                        counts[t] = (counts[t] or 0) + 1
+                    end
+                end
+            end
+            local arr = {}
+            for t, n in pairs(counts) do table.insert(arr, ("%s(%d)"):format(t, n)) end
+            table.sort(arr)
+            log(#arr > 0 and ("tags: " .. table.concat(arr, "  ")) or "tags: (none)", T.ok)
+        end })
+
+        local card3 = section(scroll, "RECON DUMP")
+        button(card3, "PRINT RECON JSON", { onClick = function()
+            local recon = {
+                placeId = game.PlaceId,
+                netRemoteKey = "ProximityPromptTriggered",
+                netLibraryPath = "ReplicatedStorage.Shared.Net",
+                locallyHandledTags = { "ExitGarage", "GaragePC", "OPEN_UI", "TradingHub" },
+                cmdrActivationKeys = { "F2", "Quote" },
+                cmdrPlaceName = "JUNK",
+                promptCount = #S.prompts,
+            }
+            log("RECON: " .. HttpService:JSONEncode(recon))
+        end })
+        button(card3, "OPEN CMDR CONSOLE (F2)", { onClick = function()
+            local CmdrClient = ReplicatedStorage:FindFirstChild("CmdrClient")
+            if not CmdrClient then log("CmdrClient not found", T.danger); return end
+            local ok, cmdr = pcall(require, CmdrClient)
+            if not ok or not cmdr then log("require(CmdrClient) failed", T.danger); return end
+            pcall(function() cmdr:SetEnabled(true) end)
+            pcall(function() cmdr:Toggle() end)
+            log("Cmdr console toggled", T.ok)
+        end })
+    end
+
+    -- ========================================================
+    -- TAB ROUTER
+    -- ========================================================
+    local tabDefs = {
+        { name = "MAIN",    build = build_main_tab    },
+        { name = "PROMPTS", build = build_prompts_tab },
+        { name = "GATE",    build = build_gate_tab    },
+        { name = "RECON",   build = build_recon_tab   },
+    }
+    local tabFrames, tabButtons = {}, {}
+    local currentTab = nil
+    local function selectTab(idx)
+        if currentTab == idx then return end
+        for i, f in ipairs(tabFrames) do
+            f.Visible = (i == idx)
+            local active = (i == idx)
+            tabButtons[i].TextColor3 = active and T.accent or T.dim
+            tabButtons[i].BackgroundColor3 = active and T.bg3 or T.bg
+            tabButtons[i].Text = active and ("[" .. tabDefs[i].name .. "]") or tabDefs[i].name
+        end
+        currentTab = idx
+    end
+    for i, def in ipairs(tabDefs) do
+        local frame = mk("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Visible = false }, content)
+        table.insert(tabFrames, frame)
+        def.build(frame)
+        local btn = mk("TextButton", {
+            Size = UDim2.new(0, 110, 1, 0), Position = UDim2.new(0, (i - 1) * 110, 0, 0),
+            BackgroundColor3 = T.bg, BorderSizePixel = 0, Font = FONT,
+            TextSize = 11, TextColor3 = T.dim, Text = def.name, AutoButtonColor = false,
+        }, tabBar)
+        table.insert(tabButtons, btn)
+        local idx = i
+        btn.MouseButton1Click:Connect(function() selectTab(idx) end)
+    end
+    selectTab(1)
+    return gui
+end
+
+-- ============================================================
+-- INPUT BINDS
+-- ============================================================
+local function bind_input()
+    track(UserInputService.InputBegan:Connect(function(input, processed)
+        if processed then return end
+        if input.KeyCode == CFG.bind_toggle_ui then
+            if S.gui then S.gui.Enabled = not S.gui.Enabled; S.ui_visible = S.gui.Enabled end
+        elseif input.KeyCode == CFG.bind_fly then
+            S.fly_on = not S.fly_on
+            if S.fly_on then fly_on() else
+                fly_off(); local hum = get_humanoid(); if hum then hum.PlatformStand = false end
+            end
+        elseif input.KeyCode == CFG.bind_tp_cursor then
+            tp_to_cursor()
+        end
+    end))
+end
+
+-- ============================================================
+-- DESTROY
+-- ============================================================
+local function destroy()
+    stop_loops()
+    for _, c in S.conns do pcall(function() c:Disconnect() end) end
+    S.conns = {}
+    fly_off(); freecam_off()
+    if S.spam_thread then pcall(function() task.cancel(S.spam_thread) end); S.spam_thread = nil end
+    for inst in S.highlights do clear_esp_for(inst) end
+    if S.gui then pcall(function() S.gui:Destroy() end); S.gui = nil end
+    if getgenv then getgenv().JM_CHEAT = nil end
+end
+S.Destroy = destroy
+
+-- ============================================================
+-- BOOT
+-- ============================================================
+refresh_modules()
+build_gui()
+bind_input()
+start_loops()
+
+task.spawn(function()
+    while true do
+        task.wait(2)
+        pcall(refresh_modules)
+        pcall(apply_speed_jump)
     end
 end)
 
-log("Use Recon to inspect object names and paths; no remote calls are made.", Theme.muted)
+if getgenv then getgenv().JM_CHEAT = S end
+if S.log then
+    S.log("JM_CHEAT v2 ready · place=" .. tostring(game.PlaceId), T.ok)
+    S.log("F1 panel · F fly · T tp-cursor · PROMPTS tab for tag/prompt fires")
+end
