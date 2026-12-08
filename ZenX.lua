@@ -1,6 +1,7 @@
 -- ============================================================
--- Junk Mechanics Hub — JM_CHEAT v5 (delta fix)
--- fixes: widget_button onClick no-arg, S.log nil fallback
+-- Junk Mechanics Hub — JM_CHEAT v6 (mobile fit)
+-- mobile: auto-scale 0.65–0.72 · touch drag · pill top-right
+-- desktop: unchanged, scale 1.0
 -- bind: F1 toggle · F fly · T tp-cursor
 -- ============================================================
 
@@ -16,8 +17,32 @@ local TweenService      = game:GetService("TweenService")
 local RunService        = game:GetService("RunService")
 local HttpService       = game:GetService("HttpService")
 local Workspace         = game:GetService("Workspace")
+local GuiService        = game:GetService("GuiService")
 
 local LP = Players.LocalPlayer
+
+-- ============================================================
+-- MOBILE DETECTION + SCALE
+-- ============================================================
+local MOBILE = UserInputService.TouchEnabled
+    and (not UserInputService.KeyboardEnabled or not UserInputService.MouseEnabled)
+
+-- logical window size (pre-scale)
+local LOGICAL_W, LOGICAL_H = 720, 580
+local SIDEBAR_W = 160
+local HEADER_H = 40
+local CONSOLE_H = 120
+
+local function compute_scale(viewport)
+    if not MOBILE then return 1.0 end
+    -- try to fill 92% width / 85% height, capped at 0.72
+    local sx = (viewport.X * 0.92) / LOGICAL_W
+    local sy = (viewport.Y * 0.85) / LOGICAL_H
+    local s = math.min(sx, sy, 0.72)
+    return math.clamp(s, 0.55, 0.72)
+end
+
+local UI_SCALE = compute_scale(Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720))
 
 -- ============================================================
 -- THEME
@@ -36,6 +61,12 @@ local T = {
 local FONT = Enum.Font.Code
 local FONTB = Enum.Font.GothamBold
 local FONTS = Enum.Font.GothamMedium
+
+-- text sizes (bumped slightly so scaled-down mobile is still readable)
+local SZ_LABEL   = 12
+local SZ_BUTTON  = 12
+local SZ_SECTION = 13
+local SZ_TINY    = 11
 
 -- ============================================================
 -- HELPERS
@@ -62,6 +93,15 @@ local function hoverTween(btn, base, hov)
     btn.MouseLeave:Connect(function()
         TweenService:Create(btn, TweenInfo.new(0.08), { BackgroundColor3 = base }):Play() end)
 end
+-- universal drag helper (mouse + touch)
+local function is_primary_press(inp)
+    return inp.UserInputType == Enum.UserInputType.MouseButton1
+        or inp.UserInputType == Enum.UserInputType.Touch
+end
+local function is_move(inp)
+    return inp.UserInputType == Enum.UserInputType.MouseMovement
+        or inp.UserInputType == Enum.UserInputType.Touch
+end
 
 -- ============================================================
 -- STATE
@@ -86,14 +126,15 @@ local S = {
     highlights=setmetatable({}, {__mode="k"}),
     billboards=setmetatable({}, {__mode="k"}),
     fly_bv=nil, fly_bg=nil, freecam_cam=nil, freecam_conn=nil,
-    gui=nil, win=nil, pill=nil, net=nil, ui_ctrl=nil, garage_const=nil,
+    gui=nil, win=nil, pill=nil, win_scale=nil, pill_scale=nil,
+    net=nil, ui_ctrl=nil, garage_const=nil,
     log_lines={}, current_section="critical",
     hijack_target_tag="SellJunk", hijack_payload=nil, hijack_throttle=0.03,
     prompt_cache={ by_tag={}, all={}, last=0 },
+    ui_scale=UI_SCALE,
+    mobile=MOBILE,
 }
--- FALLBACK LOG (fixes nil-call bug when refresh_modules runs before build_gui)
 S.log = print
-
 local Net, UIController, GarageConst = nil, nil, nil
 local function track(c) table.insert(S.conns, c); return c end
 
@@ -173,7 +214,7 @@ local function find_prompts_by_tag(tag)
 end
 
 -- ============================================================
--- CRITICAL HIJACK
+-- HIJACK
 -- ============================================================
 local function hijack_fire(tag, prompt)
     if not Net then
@@ -256,7 +297,7 @@ local function cross_map_fire(tag, prompt)
 end
 
 -- ============================================================
--- ESP / TELEPORT / MOVEMENT
+-- ESP / MOVEMENT / TELEPORT
 -- ============================================================
 local ESP_SELF = Color3.fromRGB(80,200,255)
 local ESP_PLR  = Color3.fromRGB(255,90,90)
@@ -529,40 +570,38 @@ local function section_card(parent, title, subtitle)
     corner(card, 6); stroke(card, T.border, 1)
     mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, card)
     pad(card, 12, 10, 12, 12)
-    local head = mk("Frame", { Size = UDim2.new(1,0,0, subtitle and 30 or 16),
+    local head = mk("Frame", { Size = UDim2.new(1,0,0, subtitle and 32 or 18),
         BackgroundTransparency = 1, LayoutOrder = -1 }, card)
-    mk("TextLabel", { Size = UDim2.new(1,0,0,16), BackgroundTransparency = 1,
-        Font = FONTB, TextSize = 12, TextColor3 = T.accent,
+    mk("TextLabel", { Size = UDim2.new(1,0,0,18), BackgroundTransparency = 1,
+        Font = FONTB, TextSize = SZ_SECTION, TextColor3 = T.accent,
         TextXAlignment = Enum.TextXAlignment.Left, Text = title }, head)
     if subtitle then
-        mk("TextLabel", { Size = UDim2.new(1,0,0,12), Position = UDim2.new(0,0,0,16),
-            BackgroundTransparency = 1, Font = FONTS, TextSize = 10, TextColor3 = T.dim,
-            TextXAlignment = Enum.TextXAlignment.Left, Text = subtitle }, head)
+        mk("TextLabel", { Size = UDim2.new(1,0,0,12), Position = UDim2.new(0,0,0,18),
+            BackgroundTransparency = 1, Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
+            TextXAlignment = Enum.TextXAlignment.Left, Text = subtitle,
+            TextTruncate = Enum.TextTruncate.AtEnd }, head)
     end
     return card
 end
 local function widget_label(parent, text, opts)
     opts = opts or {}
     return mk("TextLabel", {
-        Size = UDim2.new(1,0,0, opts.height or 16), BackgroundTransparency = 1,
-        Font = opts.font or FONTS, TextSize = opts.size or 11,
+        Size = UDim2.new(1,0,0, opts.height or 18), BackgroundTransparency = 1,
+        Font = opts.font or FONTS, TextSize = opts.size or SZ_LABEL,
         TextColor3 = opts.color or T.text2,
         TextXAlignment = Enum.TextXAlignment.Left,
         TextYAlignment = Enum.TextYAlignment.Top,
         TextWrapped = opts.wrap or false, Text = text,
     }, parent)
 end
-
--- ============================================================
--- WIDGET BUTTON — FIXED: onClick receives the button as first arg
--- ============================================================
 local function widget_button(parent, text, opts)
     opts = opts or {}
     local b = mk("TextButton", {
-        Size = UDim2.new(opts.width or 1, 0, 0, opts.height or 26),
+        Size = UDim2.new(opts.width or 1, 0, 0, opts.height or 28),
         BackgroundColor3 = opts.bg or T.bg2, BorderSizePixel = 0,
-        Font = FONT, TextSize = opts.size or 11,
+        Font = FONT, TextSize = opts.size or SZ_BUTTON,
         TextColor3 = opts.color or T.text, Text = text, AutoButtonColor = false,
+        TextTruncate = Enum.TextTruncate.AtEnd,
     }, parent)
     corner(b, 4); stroke(b, opts.border_col or T.border, opts.border_thick or 1)
     hoverTween(b, opts.bg or T.bg2, opts.hover or T.bgHover)
@@ -574,13 +613,12 @@ local function widget_button(parent, text, opts)
     end
     return b
 end
-
 local function widget_input(parent, text, opts)
     opts = opts or {}
     local box = mk("TextBox", {
-        Size = UDim2.new(opts.width or 1, 0, 0, opts.height or 26),
+        Size = UDim2.new(opts.width or 1, 0, 0, opts.height or 28),
         BackgroundColor3 = T.bg, BorderSizePixel = 0,
-        Font = FONT, TextSize = opts.size or 11, TextColor3 = T.text,
+        Font = FONT, TextSize = opts.size or SZ_BUTTON, TextColor3 = T.text,
         PlaceholderText = opts.placeholder or "", PlaceholderColor3 = T.dim,
         Text = text or "", ClearTextOnFocus = false,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -592,28 +630,29 @@ local function widget_input(parent, text, opts)
     return box
 end
 local function widget_toggle(parent, text, default, cb)
-    local row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundColor3 = T.bg2, BorderSizePixel = 0 }, parent)
+    local row = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundColor3 = T.bg2, BorderSizePixel = 0 }, parent)
     corner(row, 4); stroke(row, T.border, 1)
-    mk("TextLabel", { Size = UDim2.new(1,-50,1,0), Position = UDim2.new(0,10,0,0),
-        BackgroundTransparency = 1, Font = FONTS, TextSize = 11, TextColor3 = T.text,
-        TextXAlignment = Enum.TextXAlignment.Left, Text = text }, row)
+    mk("TextLabel", { Size = UDim2.new(1,-54,1,0), Position = UDim2.new(0,10,0,0),
+        BackgroundTransparency = 1, Font = FONTS, TextSize = SZ_LABEL, TextColor3 = T.text,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = text,
+        TextTruncate = Enum.TextTruncate.AtEnd }, row)
     local on = default
     local pill = mk("TextButton", {
-        Size = UDim2.fromOffset(34,16), Position = UDim2.new(1,-44,0.5,-8),
+        Size = UDim2.fromOffset(36,18), Position = UDim2.new(1,-46,0.5,-9),
         BackgroundColor3 = on and T.accent or T.bg4, BorderSizePixel = 0,
         Text = "", AutoButtonColor = false }, row)
-    corner(pill, 8); stroke(pill, on and T.accent2 or T.border, 1)
+    corner(pill, 9); stroke(pill, on and T.accent2 or T.border, 1)
     local knob = mk("Frame", {
-        Size = UDim2.fromOffset(12,12),
-        Position = on and UDim2.new(1,-14,0.5,-6) or UDim2.new(0,2,0.5,-6),
+        Size = UDim2.fromOffset(14,14),
+        Position = on and UDim2.new(1,-16,0.5,-7) or UDim2.new(0,2,0.5,-7),
         BackgroundColor3 = T.text, BorderSizePixel = 0 }, pill)
-    corner(knob, 6)
+    corner(knob, 7)
     pill.MouseButton1Click:Connect(function()
         on = not on
         TweenService:Create(pill, TweenInfo.new(0.12), {
             BackgroundColor3 = on and T.accent or T.bg4 }):Play()
         TweenService:Create(knob, TweenInfo.new(0.12), {
-            Position = on and UDim2.new(1,-14,0.5,-6) or UDim2.new(0,2,0.5,-6) }):Play()
+            Position = on and UDim2.new(1,-16,0.5,-7) or UDim2.new(0,2,0.5,-7) }):Play()
         if cb then pcall(cb, on) end
     end)
     return { row = row, get = function() return on end }
@@ -622,11 +661,6 @@ end
 -- ============================================================
 -- GUI BUILD
 -- ============================================================
-local WIN_W, WIN_H = 720, 580
-local SIDEBAR_W = 160
-local HEADER_H = 40
-local CONSOLE_H = 120
-
 local function build_gui()
     if S.gui then pcall(function() S.gui:Destroy() end); S.gui = nil end
 
@@ -636,11 +670,16 @@ local function build_gui()
     S.gui = gui
 
     local win = mk("Frame", {
-        Size = UDim2.fromOffset(WIN_W, WIN_H),
-        Position = UDim2.new(0.5, -WIN_W/2, 0.5, -WIN_H/2),
+        Size = UDim2.fromOffset(LOGICAL_W, LOGICAL_H),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
         BackgroundColor3 = T.bg2, BorderSizePixel = 0, Active = true }, gui)
     corner(win, 8); stroke(win, T.border2, 1)
     S.win = win
+
+    -- APPLY SCALE
+    local win_scale = mk("UIScale", { Scale = S.ui_scale }, win)
+    S.win_scale = win_scale
 
     -- HEADER
     local header = mk("Frame", { Size = UDim2.new(1,0,0,HEADER_H),
@@ -653,37 +692,37 @@ local function build_gui()
         BackgroundColor3 = T.accent, BorderSizePixel = 0 }, header)
     corner(dot, 5)
     mk("TextLabel", { Size = UDim2.new(0,400,1,0), Position = UDim2.new(0,32,0,2),
-        BackgroundTransparency = 1, Font = FONTB, TextSize = 13, TextColor3 = T.text,
+        BackgroundTransparency = 1, Font = FONTB, TextSize = 14, TextColor3 = T.text,
         TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "JUNK MECHANICS · HUB v5" }, header)
+        Text = "JM_CHEAT v6" }, header)
     mk("TextLabel", { Size = UDim2.new(0,300,1,0), Position = UDim2.new(0,32,0,2),
-        BackgroundTransparency = 1, Font = FONTS, TextSize = 10, TextColor3 = T.dim,
+        BackgroundTransparency = 1, Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
         TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "  ·  " .. tostring(game.PlaceId) }, header)
+        Text = "  ·  " .. (S.mobile and "mobile " .. tostring(math.floor(S.ui_scale * 100)) .. "%" or tostring(game.PlaceId)) }, header)
 
     local closeBtn = mk("TextButton", { Size = UDim2.new(0,32,1,0),
         Position = UDim2.new(1,-32,0,0), BackgroundColor3 = T.bg3,
-        BorderSizePixel = 0, Font = FONTB, TextSize = 14,
+        BorderSizePixel = 0, Font = FONTB, TextSize = 16,
         TextColor3 = T.dim, Text = "×", AutoButtonColor = false }, header)
     hoverTween(closeBtn, T.bg3, T.bgHover)
     closeBtn.MouseButton1Click:Connect(function() gui.Enabled = false end)
 
     local minBtn = mk("TextButton", { Size = UDim2.new(0,32,1,0),
         Position = UDim2.new(1,-64,0,0), BackgroundColor3 = T.bg3,
-        BorderSizePixel = 0, Font = FONTB, TextSize = 14,
+        BorderSizePixel = 0, Font = FONTB, TextSize = 16,
         TextColor3 = T.dim, Text = "—", AutoButtonColor = false }, header)
     hoverTween(minBtn, T.bg3, T.bgHover)
 
     local collapseBtn = mk("TextButton", { Size = UDim2.new(0,32,1,0),
         Position = UDim2.new(1,-96,0,0), BackgroundColor3 = T.bg3,
-        BorderSizePixel = 0, Font = FONTB, TextSize = 12,
+        BorderSizePixel = 0, Font = FONTB, TextSize = 14,
         TextColor3 = T.dim, Text = "▾", AutoButtonColor = false }, header)
     hoverTween(collapseBtn, T.bg3, T.bgHover)
 
-    -- drag
+    -- DRAG — accepts mouse AND touch
     local dragging, dragStart, startPos
     header.InputBegan:Connect(function(inp)
-        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        if is_primary_press(inp) then
             dragging = true; dragStart = inp.Position; startPos = win.Position
             inp.Changed:Connect(function()
                 if inp.UserInputState == Enum.UserInputState.End then dragging = false end
@@ -691,45 +730,52 @@ local function build_gui()
         end
     end)
     UserInputService.InputChanged:Connect(function(inp)
-        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+        if dragging and is_move(inp) then
             local d = inp.Position - dragStart
             win.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
                 startPos.Y.Scale, startPos.Y.Offset + d.Y)
         end
     end)
 
-    local collapsed, prev_h = false, WIN_H
+    local collapsed, prev_h = false, LOGICAL_H
     collapseBtn.MouseButton1Click:Connect(function()
         collapsed = not collapsed
         if collapsed then
             prev_h = win.Size.Y.Offset
-            win.Size = UDim2.fromOffset(WIN_W, HEADER_H)
+            win.Size = UDim2.fromOffset(LOGICAL_W, HEADER_H)
         else
-            win.Size = UDim2.fromOffset(WIN_W, prev_h)
+            win.Size = UDim2.fromOffset(LOGICAL_W, prev_h)
         end
         collapseBtn.Text = collapsed and "▴" or "▾"
     end)
 
-    -- MINIMIZE PILL
+    -- PILL (minimize)
     local function build_pill()
         if S.pill and S.pill.Parent then return end
+        -- mobile: top-right so it doesn't fight the joystick
+        -- desktop: bottom-left
+        local pill_pos = S.mobile
+            and UDim2.new(1, -200, 0, 60)
+            or UDim2.new(0, 16, 1, -48)
         local pill = mk("Frame", {
-            Size = UDim2.fromOffset(180, 32),
-            Position = UDim2.new(0, 16, 1, -48),
+            Size = UDim2.fromOffset(180, 34),
+            Position = pill_pos,
             BackgroundColor3 = T.bg2, BorderSizePixel = 0,
             Visible = false, Active = true,
         }, gui)
-        corner(pill, 16); stroke(pill, T.accent2, 1)
-        local pdot = mk("Frame", { Size = UDim2.fromOffset(8,8), Position = UDim2.new(0,12,0.5,-4),
+        corner(pill, 17); stroke(pill, T.accent2, 1)
+        local pill_scale = mk("UIScale", { Scale = math.max(S.ui_scale, 0.85) }, pill)
+        S.pill_scale = pill_scale
+        local pdot = mk("Frame", { Size = UDim2.fromOffset(10,10), Position = UDim2.new(0,12,0.5,-5),
             BackgroundColor3 = T.accent, BorderSizePixel = 0 }, pill)
-        corner(pdot, 4)
-        mk("TextLabel", { Size = UDim2.new(1,-52,1,0), Position = UDim2.new(0,26,0,0),
-            BackgroundTransparency = 1, Font = FONTB, TextSize = 11,
+        corner(pdot, 5)
+        mk("TextLabel", { Size = UDim2.new(1,-52,1,0), Position = UDim2.new(0,28,0,0),
+            BackgroundTransparency = 1, Font = FONTB, TextSize = 12,
             TextColor3 = T.accent, TextXAlignment = Enum.TextXAlignment.Left,
             Text = "JM_CHEAT" }, pill)
-        local restoreBtn = mk("TextButton", { Size = UDim2.fromOffset(26,26),
-            Position = UDim2.new(1,-32,0.5,-13), BackgroundColor3 = T.bg3,
-            BorderSizePixel = 0, Font = FONTB, TextSize = 12,
+        local restoreBtn = mk("TextButton", { Size = UDim2.fromOffset(28,28),
+            Position = UDim2.new(1,-34,0.5,-14), BackgroundColor3 = T.bg3,
+            BorderSizePixel = 0, Font = FONTB, TextSize = 14,
             TextColor3 = T.accent, Text = "□", AutoButtonColor = false }, pill)
         corner(restoreBtn, 6); stroke(restoreBtn, T.border, 1)
         hoverTween(restoreBtn, T.bg3, T.bgHover)
@@ -739,7 +785,7 @@ local function build_gui()
         end)
         local pdrag, pstart
         pill.InputBegan:Connect(function(inp)
-            if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            if is_primary_press(inp) then
                 pdrag = true
                 pstart = inp.Position - Vector3.new(pill.AbsolutePosition.X, pill.AbsolutePosition.Y, 0)
                 inp.Changed:Connect(function()
@@ -748,7 +794,7 @@ local function build_gui()
             end
         end)
         UserInputService.InputChanged:Connect(function(inp)
-            if pdrag and inp.UserInputType == Enum.UserInputType.MouseMovement then
+            if pdrag and is_move(inp) then
                 local p = inp.Position - pstart
                 pill.Position = UDim2.fromOffset(p.X, p.Y)
             end
@@ -765,19 +811,24 @@ local function build_gui()
     local body = mk("Frame", { Size = UDim2.new(1,0,1,-HEADER_H),
         Position = UDim2.new(0,0,0,HEADER_H), BackgroundColor3 = T.bg2,
         BorderSizePixel = 0 }, win)
-    local sidebar = mk("Frame", { Size = UDim2.new(0,SIDEBAR_W,1,-CONSOLE_H),
+
+    -- sidebar width: shrink on mobile so content isn't squeezed
+    local sidebar_w = S.mobile and 130 or SIDEBAR_W
+
+    local sidebar = mk("Frame", { Size = UDim2.new(0, sidebar_w, 1, -CONSOLE_H),
         BackgroundColor3 = T.bg, BorderSizePixel = 0 }, body)
     mk("UIListLayout", { Padding = UDim.new(0,2), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
     pad(sidebar, 8, 10, 8, 10)
 
-    local content = mk("Frame", { Size = UDim2.new(1,-SIDEBAR_W,1,-CONSOLE_H),
-        Position = UDim2.new(0,SIDEBAR_W,0,0), BackgroundColor3 = T.bg2,
+    local content = mk("Frame", { Size = UDim2.new(1, -sidebar_w, 1, -CONSOLE_H),
+        Position = UDim2.new(0, sidebar_w, 0, 0), BackgroundColor3 = T.bg2,
         BorderSizePixel = 0, ClipsDescendants = true }, body)
 
     local console = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,CONSOLE_H),
         Position = UDim2.new(0,0,1,-CONSOLE_H), BackgroundColor3 = T.bg,
-        BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
-        CanvasSize = UDim2.new(0,0,0,0), AutomaticCanvasSize = Enum.AutomaticSize.Y }, body)
+        BorderSizePixel = 0, ScrollBarThickness = 6, ScrollBarImageColor3 = T.accent,
+        CanvasSize = UDim2.new(0,0,0,0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y }, body)
     mk("Frame", { Size = UDim2.new(1,0,0,1), BackgroundColor3 = T.border,
         BorderSizePixel = 0, ZIndex = 2 }, console)
     pad(console, 10, 8, 10, 6)
@@ -790,7 +841,7 @@ local function build_gui()
         table.insert(S.log_lines, line)
         if #S.log_lines > 200 then table.remove(S.log_lines, 1) end
         mk("TextLabel", { Size = UDim2.new(1,0,0,0), AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1, Font = FONT, TextSize = 11,
+            BackgroundTransparency = 1, Font = FONT, TextSize = SZ_TINY,
             TextColor3 = color or T.text2,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextYAlignment = Enum.TextYAlignment.Top,
@@ -813,18 +864,19 @@ local function build_gui()
     local function make_section(key, name, builder)
         local frame = mk("ScrollingFrame", {
             Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1,
-            BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+            BorderSizePixel = 0, ScrollBarThickness = 6, ScrollBarImageColor3 = T.accent,
             CanvasSize = UDim2.new(0,0,0,0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            Visible = false }, content)
+            ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false }, content)
         mk("UIListLayout", { Padding = UDim.new(0,8), SortOrder = Enum.SortOrder.LayoutOrder }, frame)
-        pad(frame, 14, 14, 14, 14)
+        pad(frame, 12, 12, 12, 12)
         section_frames[key] = frame
         builder(frame)
 
-        local btn = mk("TextButton", { Size = UDim2.new(1,0,0,32),
+        local btn = mk("TextButton", { Size = UDim2.new(1,0,0,36),
             BackgroundColor3 = T.bg, BorderSizePixel = 0,
-            Font = FONTS, TextSize = 11, TextColor3 = T.text2,
+            Font = FONTS, TextSize = SZ_BUTTON, TextColor3 = T.text2,
             TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
             Text = "  " .. name, AutoButtonColor = false }, sidebar)
         corner(btn, 4)
         btn.MouseEnter:Connect(function()
@@ -837,8 +889,8 @@ local function build_gui()
                 TweenService:Create(btn, TweenInfo.new(0.08), { BackgroundColor3 = T.bg }):Play()
             end
         end)
-        local stripe = mk("Frame", { Name = "Stripe", Size = UDim2.new(0,3,0,18),
-            Position = UDim2.new(0,0,0.5,-9), BackgroundColor3 = T.accent,
+        local stripe = mk("Frame", { Name = "Stripe", Size = UDim2.new(0,3,0,20),
+            Position = UDim2.new(0,0,0.5,-10), BackgroundColor3 = T.accent,
             BorderSizePixel = 0, Visible = false }, btn)
         corner(stripe, 2)
         section_buttons[key] = btn
@@ -855,61 +907,50 @@ local function build_gui()
         end)
     end
 
-    -- ========================================================
-    -- CRITICAL TAB
-    -- ========================================================
+    -- CRITICAL
     make_section("critical", "⚡ Critical", function(root)
-        local head = section_card(root, "CRITICAL EXPLOIT",
-            "server trusts client-fired prompt payload — dump 4bb044c6…")
+        local head = section_card(root, "CRITICAL EXPLOIT", "dump 4bb044c6…")
         widget_label(head,
-            "ProximityPromptListener fires Net.ProximityPromptTriggered:Fire(tag, prompt) from the client. Tag AND prompt instance are attacker-controlled. Bypasses proximity, PromptGate Deny/Destroy, OwnerGateTag — all client-only gates.",
-            { size = 10, color = T.dim, wrap = true, height = 66 })
+            "Client fires Net.ProximityPromptTriggered:Fire(tag, prompt). Tag AND prompt instance are attacker-controlled. Bypasses proximity, PromptGate Deny/Destroy, OwnerGateTag.",
+            { size = SZ_TINY, color = T.dim, wrap = true, height = 60 })
 
         local god = section_card(root, "GOD HIJACK", "one-click full takeover")
-        widget_label(god,
-            "rank 999 → clear Deny/Destroy → re-enable → scan → bulk fire ALL server tags.",
-            { size = 10, color = T.dim, wrap = true, height = 32 })
         widget_button(god, "⚡ RUN GOD HIJACK", {
-            height = 38, bg = T.danger, hover = T.danger2, color = T.onAccent,
+            height = 40, bg = T.danger, hover = T.danger2, color = T.onAccent,
             border_col = T.danger2, border_thick = 2,
-            onClick = function() task.spawn(function() god_hijack(log) end) end,
-        })
+            onClick = function() task.spawn(function() god_hijack(log) end) end })
 
         local xmap = section_card(root, "CROSS-MAP PAYLOAD", "fire tag A on prompt B")
-        widget_label(xmap,
-            "Pick a tag. Pick any prompt in the world. Server executes the tag handler on that prompt instance.",
-            { size = 10, color = T.dim, wrap = true, height = 32 })
-
-        local tag_row = mk("Frame", { Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1 }, xmap)
-        mk("TextLabel", { Size = UDim2.new(0,40,1,0), BackgroundTransparency = 1,
-            Font = FONTS, TextSize = 11, TextColor3 = T.dim,
+        local tag_row = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1 }, xmap)
+        mk("TextLabel", { Size = UDim2.new(0,44,1,0), BackgroundTransparency = 1,
+            Font = FONTS, TextSize = SZ_LABEL, TextColor3 = T.dim,
             TextXAlignment = Enum.TextXAlignment.Left, Text = "TAG" }, tag_row)
-        local tag_box = widget_input(tag_row, S.hijack_target_tag, { width = 200, height = 22 })
-        tag_box.Size = UDim2.new(0,200,0,22); tag_box.Position = UDim2.new(0,40,0.5,-11)
+        local tag_box = widget_input(tag_row, S.hijack_target_tag, { width = 200, height = 24 })
+        tag_box.Size = UDim2.new(0,200,0,24); tag_box.Position = UDim2.new(0,44,0.5,-12)
         tag_box:GetPropertyChangedSignal("Text"):Connect(function() S.hijack_target_tag = tag_box.Text end)
 
         local preset_row = mk("Frame", { Size = UDim2.new(1,0,0,0),
             AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, xmap)
-        mk("UIGridLayout", { CellSize = UDim2.new(0.25,-3,0,22), CellPadding = UDim2.new(0,4,0,4),
+        mk("UIGridLayout", { CellSize = UDim2.new(0.33,-3,0,26), CellPadding = UDim.new(0,4,0,4),
             SortOrder = Enum.SortOrder.LayoutOrder }, preset_row)
         for i, tg in ipairs(SERVER_TAGS) do
             local b = mk("TextButton", { BackgroundColor3 = T.bg2, BorderSizePixel = 0,
-                Font = FONT, TextSize = 10, TextColor3 = T.text2,
+                Font = FONT, TextSize = SZ_TINY, TextColor3 = T.text2,
+                TextTruncate = Enum.TextTruncate.AtEnd,
                 Text = tg, AutoButtonColor = false, LayoutOrder = i }, preset_row)
             corner(b, 4); stroke(b, T.border, 1); hoverTween(b, T.bg2, T.bgHover)
             b.MouseButton1Click:Connect(function()
-                tag_box.Text = tg; S.hijack_target_tag = tg
-            end)
+                tag_box.Text = tg; S.hijack_target_tag = tg end)
         end
 
-        widget_label(xmap, "PAYLOAD PROMPT — scan then click a row",
-            { size = 10, color = T.dim, height = 14 })
-        local search_box = widget_input(xmap, "", { placeholder = "filter prompt by path", height = 22 })
+        widget_label(xmap, "PAYLOAD PROMPT — scan then tap a row",
+            { size = SZ_TINY, color = T.dim, height = 14 })
+        local search_box = widget_input(xmap, "", { placeholder = "filter", height = 24 })
         local payload_label = widget_label(xmap, "payload: — none —",
-            { size = 10, color = T.accent, height = 14 })
+            { size = SZ_TINY, color = T.accent, height = 16 })
         local plist = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,140),
             BackgroundColor3 = T.bg, BorderSizePixel = 0,
-            ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+            ScrollBarThickness = 6, ScrollBarImageColor3 = T.accent,
             CanvasSize = UDim2.new(0,0,0,0), AutomaticCanvasSize = Enum.AutomaticSize.Y }, xmap)
         corner(plist, 4); stroke(plist, T.border, 1)
         mk("UIListLayout", { Padding = UDim.new(0,1), SortOrder = Enum.SortOrder.LayoutOrder }, plist)
@@ -926,9 +967,9 @@ local function build_gui()
                 local path = root_inst and root_inst:GetFullName() or p:GetFullName()
                 if q == "" or string.find(string.lower(path), q, 1, true) then
                     local sel = (p == S.hijack_payload)
-                    local row = mk("TextButton", { Size = UDim2.new(1,0,0,20),
+                    local row = mk("TextButton", { Size = UDim2.new(1,0,0,24),
                         BackgroundColor3 = sel and T.bg4 or T.bg,
-                        BorderSizePixel = 0, Font = FONT, TextSize = 10,
+                        BorderSizePixel = 0, Font = FONT, TextSize = SZ_TINY,
                         TextColor3 = sel and T.accent or T.text2,
                         TextXAlignment = Enum.TextXAlignment.Left,
                         Text = "  " .. path, AutoButtonColor = false,
@@ -943,25 +984,25 @@ local function build_gui()
                 end
             end
             if shown == 0 then
-                mk("TextLabel", { Size = UDim2.new(1,0,0,20), BackgroundTransparency = 1,
-                    Font = FONT, TextSize = 10, TextColor3 = T.dim,
+                mk("TextLabel", { Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1,
+                    Font = FONT, TextSize = SZ_TINY, TextColor3 = T.dim,
                     Text = "  no prompts — scan first" }, plist)
             end
         end
         S.refresh_payload_list = refresh_payload_list
         search_box:GetPropertyChangedSignal("Text"):Connect(refresh_payload_list)
 
-        local scan_row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1 }, xmap)
+        local scan_row = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1 }, xmap)
         mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal,
             Padding = UDim.new(0,6), SortOrder = Enum.SortOrder.LayoutOrder }, scan_row)
-        widget_button(scan_row, "SCAN WORLD", { width = 0.5,
+        widget_button(scan_row, "SCAN", { width = 0.5,
             onClick = function()
                 scan_prompts(true)
                 log(("scanned %d prompts"):format(#S.prompts), T.ok)
                 refresh_payload_list()
                 if S.refresh_prompt_list then S.refresh_prompt_list() end
             end })
-        widget_button(scan_row, "CLEAR PAYLOAD", { width = 0.5,
+        widget_button(scan_row, "CLEAR", { width = 0.5,
             onClick = function()
                 S.hijack_payload = nil
                 payload_label.Text = "payload: — none —"
@@ -969,22 +1010,22 @@ local function build_gui()
             end })
 
         widget_button(xmap, "⚡ FIRE TAG ON PAYLOAD", {
-            height = 32, bg = T.accent2, hover = T.accent, color = T.onAccent,
+            height = 36, bg = T.accent2, hover = T.accent, color = T.onAccent,
             onClick = function()
                 if not S.hijack_payload then log("no payload selected", T.danger); return end
                 cross_map_fire(S.hijack_target_tag, S.hijack_payload)
             end })
 
-        local bulk = section_card(root, "BULK FIRE", "fire every prompt per tag")
+        local bulk = section_card(root, "BULK FIRE", "")
         local bulk_grid = mk("Frame", { Size = UDim2.new(1,0,0,0),
             AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, bulk)
-        mk("UIGridLayout", { CellSize = UDim2.new(0.25,-3,0,24), CellPadding = UDim2.new(0,4,0,4),
+        mk("UIGridLayout", { CellSize = UDim2.new(0.33,-3,0,28), CellPadding = UDim2.new(0,4,0,4),
             SortOrder = Enum.SortOrder.LayoutOrder }, bulk_grid)
         local bulk_sel = {}
         for i, tg in ipairs(SERVER_TAGS) do
             bulk_sel[tg] = true
             local b = mk("TextButton", { BackgroundColor3 = T.accentDim, BorderSizePixel = 0,
-                Font = FONT, TextSize = 10, TextColor3 = T.accent,
+                Font = FONT, TextSize = SZ_TINY, TextColor3 = T.accent,
                 Text = "☑ " .. tg, AutoButtonColor = false, LayoutOrder = i }, bulk_grid)
             corner(b, 4); stroke(b, T.accent2, 1)
             b.MouseButton1Click:Connect(function()
@@ -994,8 +1035,8 @@ local function build_gui()
                 b.TextColor3 = bulk_sel[tg] and T.accent or T.text2
             end)
         end
-        widget_button(bulk, "FIRE ALL SELECTED TAGS", {
-            height = 30, bg = T.accent2, hover = T.accent, color = T.onAccent,
+        widget_button(bulk, "FIRE ALL SELECTED", {
+            height = 34, bg = T.accent2, hover = T.accent, color = T.onAccent,
             onClick = function()
                 task.spawn(function()
                     scan_prompts(true)
@@ -1010,40 +1051,26 @@ local function build_gui()
                 end)
             end })
 
-        local throttle_row = mk("Frame", { Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1 }, bulk)
+        local throttle_row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1 }, bulk)
         mk("TextLabel", { Size = UDim2.new(0,120,1,0), BackgroundTransparency = 1,
-            Font = FONTS, TextSize = 10, TextColor3 = T.dim,
+            Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
             TextXAlignment = Enum.TextXAlignment.Left, Text = "THROTTLE (s)" }, throttle_row)
         local throttle_box = widget_input(throttle_row, tostring(S.hijack_throttle), { width = 80 })
-        throttle_box.Size = UDim2.new(0,80,0,20); throttle_box.Position = UDim2.new(0,120,0.5,-10)
+        throttle_box.Size = UDim2.new(0,80,0,22); throttle_box.Position = UDim2.new(0,120,0.5,-11)
         throttle_box:GetPropertyChangedSignal("Text"):Connect(function()
             local n = tonumber(throttle_box.Text)
-            if n and n >= 0 then S.hijack_throttle = n end
-        end)
-
-        local notes = section_card(root, "TRUST ANALYSIS", "what the dumps show")
-        for _, line in ipairs({
-            "▸ ProximityPromptListener (4bb044c6…) fires remote from CLIENT — no server relay check.",
-            "▸ PromptGate (fad2e0a8…) gates on client attrs — Deny/Destroy LOCAL, cleared client-side.",
-            "▸ OwnerGateTag reads ancestor attr → Enabled = (attr == LocalPlayer.UserId). Client-only.",
-            "▸ Cmdr (d2376fca…) checks LocalPlayer.Rank > 0 — client attribute, spoofable.",
-        }) do
-            widget_label(notes, line, { size = 10, color = T.text2, wrap = true, height = 26 })
-        end
+            if n and n >= 0 then S.hijack_throttle = n end end)
 
         refresh_payload_list()
     end)
 
-    -- ========================================================
     -- DASHBOARD
-    -- ========================================================
     make_section("dashboard", "Dashboard", function(root)
-        local hero = section_card(root, "QUICK ACTIONS", "hot toggles")
+        local hero = section_card(root, "QUICK ACTIONS", "")
         local grid = mk("Frame", { Size = UDim2.new(1,0,0,0),
             AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, hero)
-        mk("UIGridLayout", { CellSize = UDim2.new(0.5,-4,0,34), CellPadding = UDim2.new(0,8,0,8),
+        mk("UIGridLayout", { CellSize = UDim2.new(0.5,-4,0,40), CellPadding = UDim2.new(0,8,0,8),
             SortOrder = Enum.SortOrder.LayoutOrder }, grid)
-        -- FIXED: no `function(self)` — use button arg passed by widget_button
         widget_button(grid, "TOGGLE ESP", {
             bg = S.esp_on and T.accentDim or T.bg2,
             onClick = function(btn)
@@ -1073,14 +1100,14 @@ local function build_gui()
             border_col = T.danger2, border_thick = 2,
             onClick = function() task.spawn(function() god_hijack(S.log) end) end })
 
-        local stat = section_card(root, "SESSION", "live snapshot")
+        local stat = section_card(root, "SESSION", "")
         local function srow(label, fn, col)
-            local row = mk("Frame", { Size = UDim2.new(1,0,0,20), BackgroundTransparency = 1 }, stat)
-            mk("TextLabel", { Size = UDim2.new(0.6,0,1,0), BackgroundTransparency = 1,
-                Font = FONTS, TextSize = 11, TextColor3 = T.dim,
+            local row = mk("Frame", { Size = UDim2.new(1,0,0,22), BackgroundTransparency = 1 }, stat)
+            mk("TextLabel", { Size = UDim2.new(0.55,0,1,0), BackgroundTransparency = 1,
+                Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
                 TextXAlignment = Enum.TextXAlignment.Left, Text = label }, row)
-            mk("TextLabel", { Size = UDim2.new(0.4,0,1,0), Position = UDim2.new(0.6,0,0,0),
-                BackgroundTransparency = 1, Font = FONTB, TextSize = 11,
+            mk("TextLabel", { Size = UDim2.new(0.45,0,1,0), Position = UDim2.new(0.55,0,0,0),
+                BackgroundTransparency = 1, Font = FONTB, TextSize = SZ_TINY,
                 TextColor3 = col or T.text, TextXAlignment = Enum.TextXAlignment.Right,
                 Text = tostring(fn()) }, row)
         end
@@ -1088,22 +1115,21 @@ local function build_gui()
         srow("net", function() return Net and "bound" or "unbound" end)
         srow("prompts", function() return #S.prompts end)
         srow("rank", function() return LP:GetAttribute("Rank") or 0 end)
+        srow("scale", function() return math.floor(S.ui_scale * 100) .. "%" end, T.accent2)
 
         local binds = section_card(root, "BINDINGS", "")
         for _, kv in ipairs({ {"F1","toggle hub"},{"F","fly"},{"T","tp cursor"},{"F2","cmdr"} }) do
-            local row = mk("Frame", { Size = UDim2.new(1,0,0,18), BackgroundTransparency = 1 }, binds)
+            local row = mk("Frame", { Size = UDim2.new(1,0,0,20), BackgroundTransparency = 1 }, binds)
             mk("TextLabel", { Size = UDim2.new(0,40,1,0), BackgroundTransparency = 1,
-                Font = FONTB, TextSize = 11, TextColor3 = T.accent,
+                Font = FONTB, TextSize = SZ_TINY, TextColor3 = T.accent,
                 TextXAlignment = Enum.TextXAlignment.Left, Text = kv[1] }, row)
             mk("TextLabel", { Size = UDim2.new(1,-40,1,0), Position = UDim2.new(0,40,0,0),
-                BackgroundTransparency = 1, Font = FONTS, TextSize = 11,
+                BackgroundTransparency = 1, Font = FONTS, TextSize = SZ_TINY,
                 TextColor3 = T.text2, TextXAlignment = Enum.TextXAlignment.Left, Text = kv[2] }, row)
         end
     end)
 
-    -- ========================================================
     -- PLAYER
-    -- ========================================================
     make_section("player", "Player", function(root)
         local mv = section_card(root, "MOVEMENT", "client physics")
         widget_toggle(mv, "Noclip", S.noclip_on, function(v)
@@ -1111,38 +1137,35 @@ local function build_gui()
         widget_toggle(mv, "Fly (F)", S.fly_on, function(v)
             S.fly_on = v
             if v then fly_on() else fly_off()
-                local h = get_humanoid(); if h then h.PlatformStand = false end end
-        end)
+                local h = get_humanoid(); if h then h.PlatformStand = false end end end)
         widget_toggle(mv, "Freecam", S.freecam_on, function(v)
             S.freecam_on = v; if v then freecam_on() else freecam_off() end end)
 
         local sp = section_card(root, "SPEED / JUMP", "")
-        local row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1 }, sp)
-        mk("TextLabel", { Size = UDim2.new(0,60,1,0), BackgroundTransparency = 1,
-            Font = FONTS, TextSize = 11, TextColor3 = T.dim,
+        local row = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1 }, sp)
+        mk("TextLabel", { Size = UDim2.new(0,64,1,0), BackgroundTransparency = 1,
+            Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
             TextXAlignment = Enum.TextXAlignment.Left, Text = "SPEED" }, row)
-        local spb = widget_input(row, tostring(CFG.speed_value), { width = 60 })
-        spb.Size = UDim2.new(0,60,0,22); spb.Position = UDim2.new(0,60,0.5,-11)
-        mk("TextLabel", { Size = UDim2.new(0,60,1,0), Position = UDim2.new(0,130,0,0),
-            BackgroundTransparency = 1, Font = FONTS, TextSize = 11, TextColor3 = T.dim,
+        local spb = widget_input(row, tostring(CFG.speed_value), { width = 60, height = 24 })
+        spb.Size = UDim2.new(0,60,0,24); spb.Position = UDim2.new(0,64,0.5,-12)
+        mk("TextLabel", { Size = UDim2.new(0,60,1,0), Position = UDim2.new(0,132,0,0),
+            BackgroundTransparency = 1, Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
             TextXAlignment = Enum.TextXAlignment.Left, Text = "JUMP" }, row)
-        local jpb = widget_input(row, tostring(CFG.jump_value), { width = 60 })
-        jpb.Size = UDim2.new(0,60,0,22); jpb.Position = UDim2.new(0,190,0.5,-11)
+        local jpb = widget_input(row, tostring(CFG.jump_value), { width = 60, height = 24 })
+        jpb.Size = UDim2.new(0,60,0,24); jpb.Position = UDim2.new(0,196,0.5,-12)
         spb:GetPropertyChangedSignal("Text"):Connect(function()
             local n = tonumber(spb.Text); if n then CFG.speed_value = n end end)
         jpb:GetPropertyChangedSignal("Text"):Connect(function()
             local n = tonumber(jpb.Text); if n then CFG.jump_value = n end end)
         widget_button(sp, "APPLY TO HUMANOID", {
-            bg = T.accent2, hover = T.accent, color = T.onAccent,
+            bg = T.accent2, hover = T.accent, color = T.onAccent, height = 32,
             onClick = function() apply_speed_jump(); S.log("applied", T.ok) end })
     end)
 
-    -- ========================================================
     -- TELEPORT
-    -- ========================================================
     make_section("teleport", "Teleport", function(root)
         local tp = section_card(root, "TELEPORT", "")
-        widget_button(tp, "TP → CURSOR (T)", { onClick = function()
+        widget_button(tp, "TP → CURSOR (T)", { height = 32, onClick = function()
             tp_to_cursor(); S.log("tp cursor", T.ok) end })
         local pl = section_card(root, "PLAYERS", "")
         local holder = mk("Frame", { Size = UDim2.new(1,0,0,0),
@@ -1154,7 +1177,7 @@ local function build_gui()
             for _, plr in Players:GetPlayers() do
                 if plr == LP then continue end
                 local b = widget_button(holder, "→  " .. plr.Name, {
-                    height = 24, size = 11,
+                    height = 28, size = SZ_TINY,
                     onClick = function()
                         if tp_to_player(plr.Name) then S.log("tp " .. plr.Name, T.ok)
                         else S.log("no HRP " .. plr.Name, T.danger) end
@@ -1167,11 +1190,9 @@ local function build_gui()
         track(Players.PlayerRemoving:Connect(function() task.wait(0.1); refresh() end))
     end)
 
-    -- ========================================================
     -- VISUALS
-    -- ========================================================
     make_section("visuals", "Visuals", function(root)
-        local esp = section_card(root, "ESP", "world highlights")
+        local esp = section_card(root, "ESP", "")
         widget_toggle(esp, "Enable ESP", S.esp_on, function(v) S.esp_on = v end)
         widget_toggle(esp, "Players", S.esp_players, function(v) S.esp_players = v end)
         widget_toggle(esp, "Vehicles", S.esp_vehicles, function(v) S.esp_vehicles = v end)
@@ -1180,36 +1201,36 @@ local function build_gui()
         widget_toggle(snd, "Swap engines → V12", S.swap_engine, function(v) S.swap_engine = v end)
     end)
 
-    -- ========================================================
     -- PROMPTS
-    -- ========================================================
     make_section("prompts", "Prompts", function(root)
-        local tag_card = section_card(root, "TAG", "dispatch key")
-        local tag_box = widget_input(tag_card, S.tag, { placeholder = "tag" })
+        local tag_card = section_card(root, "TAG", "")
+        local tag_box = widget_input(tag_card, S.tag, { placeholder = "tag", height = 26 })
         tag_box:GetPropertyChangedSignal("Text"):Connect(function() S.tag = tag_box.Text end)
         local preset_row = mk("Frame", { Size = UDim2.new(1,0,0,0),
             AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, tag_card)
-        mk("UIGridLayout", { CellSize = UDim2.new(0.33,-4,0,24), CellPadding = UDim2.new(0,4,0,4),
+        mk("UIGridLayout", { CellSize = UDim2.new(0.33,-4,0,26), CellPadding = UDim.new(0,4,0,4),
             SortOrder = Enum.SortOrder.LayoutOrder }, preset_row)
         for i, tg in ipairs(SERVER_TAGS) do
             local b = mk("TextButton", { BackgroundColor3 = T.bg2, BorderSizePixel = 0,
-                Font = FONT, TextSize = 10, TextColor3 = T.text2,
+                Font = FONT, TextSize = SZ_TINY, TextColor3 = T.text2,
+                TextTruncate = Enum.TextTruncate.AtEnd,
                 Text = tg, AutoButtonColor = false, LayoutOrder = i }, preset_row)
             corner(b, 4); stroke(b, T.border, 1); hoverTween(b, T.bg2, T.bgHover)
             b.MouseButton1Click:Connect(function() tag_box.Text = tg; S.tag = tg end)
         end
         for i, tg in ipairs(CLIENT_TAGS) do
             local b = mk("TextButton", { BackgroundColor3 = T.bg3, BorderSizePixel = 0,
-                Font = FONT, TextSize = 10, TextColor3 = T.dim,
+                Font = FONT, TextSize = SZ_TINY, TextColor3 = T.dim,
+                TextTruncate = Enum.TextTruncate.AtEnd,
                 Text = tg, AutoButtonColor = false, LayoutOrder = i + 10 }, preset_row)
             corner(b, 4); stroke(b, T.border, 1); hoverTween(b, T.bg3, T.bgHover)
             b.MouseButton1Click:Connect(function() tag_box.Text = tg; S.tag = tg end)
         end
 
-        local target = section_card(root, "TARGET PROMPT", "select for single fire")
-        local selLabel = widget_label(target, "selected: — none —", { size = 10, color = T.dim, height = 14 })
+        local target = section_card(root, "TARGET PROMPT", "")
+        local selLabel = widget_label(target, "selected: — none —", { size = SZ_TINY, color = T.dim, height = 16 })
         local list = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,130), BackgroundColor3 = T.bg,
-            BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+            BorderSizePixel = 0, ScrollBarThickness = 6, ScrollBarImageColor3 = T.accent,
             CanvasSize = UDim2.new(0,0,0,0), AutomaticCanvasSize = Enum.AutomaticSize.Y }, target)
         corner(list, 4); stroke(list, T.border, 1)
         mk("UIListLayout", { Padding = UDim.new(0,1), SortOrder = Enum.SortOrder.LayoutOrder }, list)
@@ -1220,9 +1241,9 @@ local function build_gui()
             end
             for _, p in ipairs(S.prompts) do
                 local sel = (p == S.prompt)
-                local row = mk("TextButton", { Size = UDim2.new(1,0,0,20),
+                local row = mk("TextButton", { Size = UDim2.new(1,0,0,24),
                     BackgroundColor3 = sel and T.bg4 or T.bg, BorderSizePixel = 0,
-                    Font = FONT, TextSize = 10, TextColor3 = sel and T.accent or T.text2,
+                    Font = FONT, TextSize = SZ_TINY, TextColor3 = sel and T.accent or T.text2,
                     TextXAlignment = Enum.TextXAlignment.Left,
                     Text = "  " .. p:GetFullName(), AutoButtonColor = false,
                     TextTruncate = Enum.TextTruncate.AtEnd }, list)
@@ -1233,24 +1254,24 @@ local function build_gui()
             end
         end
         S.refresh_prompt_list = refresh_list
-        widget_button(target, "SCAN WORKSPACE", { onClick = function()
+        widget_button(target, "SCAN WORKSPACE", { height = 30, onClick = function()
             scan_prompts(true); S.log(("scanned %d"):format(#S.prompts), T.ok); refresh_list() end })
 
-        local fire = section_card(root, "EXECUTE", "fire single")
+        local fire = section_card(root, "EXECUTE", "")
         widget_button(fire, "FIRE tag+prompt", {
-            height = 32, bg = T.accent2, hover = T.accent, color = T.onAccent,
+            height = 36, bg = T.accent2, hover = T.accent, color = T.onAccent,
             onClick = function()
                 local p = pick_prompt()
                 if not p then S.log("no prompt", T.danger); return end
                 hijack_fire(S.tag, p)
             end })
         widget_toggle(fire, "Spam loop", S.spam, function(v) S.spam = v; if v then start_spam() end end)
-        local irow = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1 }, fire)
+        local irow = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1 }, fire)
         mk("TextLabel", { Size = UDim2.new(0,110,1,0), BackgroundTransparency = 1,
-            Font = FONTS, TextSize = 11, TextColor3 = T.dim,
+            Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
             TextXAlignment = Enum.TextXAlignment.Left, Text = "INTERVAL (s)" }, irow)
-        local ibox = widget_input(irow, tostring(S.spam_interval), { width = 90 })
-        ibox.Size = UDim2.new(0,90,0,22); ibox.Position = UDim2.new(0,110,0.5,-11)
+        local ibox = widget_input(irow, tostring(S.spam_interval), { width = 90, height = 24 })
+        ibox.Size = UDim2.new(0,90,0,24); ibox.Position = UDim2.new(0,110,0.5,-12)
         ibox:GetPropertyChangedSignal("Text"):Connect(function()
             local n = tonumber(ibox.Text); if n and n >= 0.02 then S.spam_interval = n end end)
 
@@ -1258,7 +1279,7 @@ local function build_gui()
         widget_toggle(auto, "Auto-fire nearest every 0.2s", S.auto_prompt, function(v) S.auto_prompt = v end)
 
         local hold = section_card(root, "HOLD TRIGGER", "")
-        widget_button(hold, "HOLD SELECTED PROMPT", { onClick = function()
+        widget_button(hold, "HOLD SELECTED PROMPT", { height = 32, onClick = function()
             local p = S.prompt
             if not p then S.log("no prompt", T.danger); return end
             pcall(function()
@@ -1269,48 +1290,43 @@ local function build_gui()
         refresh_list()
     end)
 
-    -- ========================================================
     -- EXPLOITS
-    -- ========================================================
     make_section("exploits", "Exploits", function(root)
-        local rk = section_card(root, "RANK SPOOF", "local attr — dump d2376fca…")
-        widget_label(rk,
-            "Sets LocalPlayer.Rank. Unlocks Cmdr UI client-side; server Permission is separate.",
-            { size = 10, color = T.dim, wrap = true, height = 32 })
-        local row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1 }, rk)
+        local rk = section_card(root, "RANK SPOOF", "dump d2376fca…")
+        widget_label(rk, "Sets LocalPlayer.Rank client-side. Cmdr server permission is separate.",
+            { size = SZ_TINY, color = T.dim, wrap = true, height = 30 })
+        local row = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1 }, rk)
         mk("TextLabel", { Size = UDim2.new(0,60,1,0), BackgroundTransparency = 1,
-            Font = FONTS, TextSize = 11, TextColor3 = T.dim,
+            Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
             TextXAlignment = Enum.TextXAlignment.Left, Text = "RANK" }, row)
-        local rank_box = widget_input(row, "99", { width = 90 })
-        rank_box.Size = UDim2.new(0,90,0,22); rank_box.Position = UDim2.new(0,60,0.5,-11)
-        widget_button(rk, "SET RANK", { onClick = function()
+        local rank_box = widget_input(row, "99", { width = 90, height = 24 })
+        rank_box.Size = UDim2.new(0,90,0,24); rank_box.Position = UDim2.new(0,60,0.5,-12)
+        widget_button(rk, "SET RANK", { height = 30, onClick = function()
             local n = tonumber(rank_box.Text) or 99
             spoof_rank(n); S.log(("rank = %d"):format(n), T.ok) end })
-        widget_button(rk, "CLEAR RANK", { onClick = function()
+        widget_button(rk, "CLEAR RANK", { height = 30, onClick = function()
             clear_rank(); S.log("rank cleared", T.ok) end })
 
         local dd = section_card(root, "PROMPT GATE CLEAR", "dump fad2e0a8…")
-        widget_label(dd, "Clears DenyPrompt_* / DestroyPrompt_* client attributes; re-enables prompts.",
-            { size = 10, color = T.dim, wrap = true, height = 32 })
-        widget_button(dd, "CLEAR ATTRS", { onClick = function()
+        widget_label(dd, "Clears DenyPrompt_* / DestroyPrompt_* client attrs; re-enables prompts.",
+            { size = SZ_TINY, color = T.dim, wrap = true, height = 30 })
+        widget_button(dd, "CLEAR ATTRS", { height = 30, onClick = function()
             local n = clear_deny_destroy(); S.log(("cleared %d"):format(n), T.ok) end })
-        widget_button(dd, "RE-ENABLE PROMPTS", { onClick = function()
+        widget_button(dd, "RE-ENABLE PROMPTS", { height = 30, onClick = function()
             local n = re_enable_prompts(); S.log(("enabled %d"):format(n), T.ok) end })
     end)
 
-    -- ========================================================
     -- GAME UI
-    -- ========================================================
     make_section("gameui", "Game UI", function(root)
-        local c = section_card(root, "INTERNAL UIS", "via UIController")
-        widget_button(c, "OPEN GARAGE PC", { onClick = function()
+        local c = section_card(root, "INTERNAL UIS", "")
+        widget_button(c, "OPEN GARAGE PC", { height = 32, onClick = function()
             open_garage_pc(); S.log("garage PC opened", T.ok) end })
-        widget_button(c, "OPEN MARKETPLACE", { onClick = function()
+        widget_button(c, "OPEN MARKETPLACE", { height = 32, onClick = function()
             open_marketplace(); S.log("marketplace opened", T.ok) end })
-        widget_button(c, "OPEN TELEPORT UI", { onClick = function()
+        widget_button(c, "OPEN TELEPORT UI", { height = 32, onClick = function()
             open_teleport(); S.log("teleport UI opened", T.ok) end })
-        local cm = section_card(root, "CMDR", "developer console")
-        widget_button(cm, "OPEN CMDR (F2)", { onClick = function()
+        local cm = section_card(root, "CMDR", "")
+        widget_button(cm, "OPEN CMDR (F2)", { height = 32, onClick = function()
             local CmdrClient = ReplicatedStorage:FindFirstChild("CmdrClient")
             if not CmdrClient then S.log("CmdrClient not found", T.danger); return end
             local ok, m = pcall(require, CmdrClient)
@@ -1321,12 +1337,10 @@ local function build_gui()
         end })
     end)
 
-    -- ========================================================
     -- RECON
-    -- ========================================================
     make_section("recon", "Recon", function(root)
-        local tags = section_card(root, "TAG INVENTORY", "counts by tag")
-        widget_button(tags, "SCAN ALL TAGS", { onClick = function()
+        local tags = section_card(root, "TAG INVENTORY", "")
+        widget_button(tags, "SCAN ALL TAGS", { height = 32, onClick = function()
             scan_prompts(true)
             local counts = {}
             for tag, ps in pairs(S.prompt_cache.by_tag) do counts[tag] = #ps end
@@ -1335,44 +1349,72 @@ local function build_gui()
             table.sort(arr)
             S.log(#arr > 0 and ("tags: " .. table.concat(arr, "  ")) or "tags: (none)", T.ok)
         end })
-        local dump = section_card(root, "RECON DUMP", "json")
-        widget_button(dump, "PRINT RECON", { onClick = function()
+        local dump = section_card(root, "RECON DUMP", "")
+        widget_button(dump, "PRINT RECON", { height = 32, onClick = function()
             S.log("RECON: " .. HttpService:JSONEncode({
                 placeId = game.PlaceId,
                 netRemoteKey = "ProximityPromptTriggered",
                 netLibraryPath = "ReplicatedStorage.Shared.Net",
-                serverTags = SERVER_TAGS,
-                clientTags = CLIENT_TAGS,
-                promptCount = #S.prompts,
-                dumpRecordPromptListener = "4bb044c6…",
-                dumpRecordPromptGate = "fad2e0a8…",
-                dumpRecordCmdr = "d2376fca…",
+                serverTags = SERVER_TAGS, clientTags = CLIENT_TAGS,
+                promptCount = #S.prompts, mobile = S.mobile, scale = S.ui_scale,
             }), T.ok)
         end })
     end)
 
-    -- ========================================================
-    -- SETTINGS
-    -- ========================================================
+    -- SETTINGS (with mobile scale slider)
     make_section("settings", "Settings", function(root)
-        local cfg = section_card(root, "CONFIG", "live")
+        local cfg = section_card(root, "UI SCALE", S.mobile and "mobile: 55–85%" or "desktop: fixed at 100%")
+        local scale_row = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundTransparency = 1 }, cfg)
+        local scale_label = mk("TextLabel", { Size = UDim2.new(0, 100, 1, 0),
+            BackgroundTransparency = 1, Font = FONTB, TextSize = SZ_LABEL,
+            TextColor3 = T.accent, TextXAlignment = Enum.TextXAlignment.Left,
+            Text = math.floor(S.ui_scale * 100) .. "%" }, scale_row)
+        local minus_btn = mk("TextButton", { Size = UDim2.fromOffset(32, 32),
+            Position = UDim2.new(0.4, 0, 0.5, -16), BackgroundColor3 = T.bg2,
+            BorderSizePixel = 0, Font = FONTB, TextSize = 18,
+            TextColor3 = T.text, Text = "−", AutoButtonColor = false }, scale_row)
+        corner(minus_btn, 4); stroke(minus_btn, T.border, 1)
+        local plus_btn = mk("TextButton", { Size = UDim2.fromOffset(32, 32),
+            Position = UDim2.new(0.4, 40, 0.5, -16), BackgroundColor3 = T.bg2,
+            BorderSizePixel = 0, Font = FONTB, TextSize = 18,
+            TextColor3 = T.text, Text = "+", AutoButtonColor = false }, scale_row)
+        corner(plus_btn, 4); stroke(plus_btn, T.border, 1)
+        local function apply_scale()
+            if S.win_scale then S.win_scale.Scale = S.ui_scale end
+            if S.pill_scale then S.pill_scale.Scale = math.max(S.ui_scale, 0.85) end
+            scale_label.Text = math.floor(S.ui_scale * 100) .. "%"
+        end
+        minus_btn.MouseButton1Click:Connect(function()
+            S.ui_scale = math.clamp(S.ui_scale - 0.05, 0.5, 1.0)
+            apply_scale()
+        end)
+        plus_btn.MouseButton1Click:Connect(function()
+            S.ui_scale = math.clamp(S.ui_scale + 0.05, 0.5, 1.0)
+            apply_scale()
+        end)
+        widget_button(cfg, "RESET TO AUTO", { height = 28, onClick = function()
+            S.ui_scale = compute_scale(Workspace.CurrentCamera.ViewportSize)
+            apply_scale()
+        end })
+
+        local cfg2 = section_card(root, "CONFIG", "live")
         for _, r in ipairs({
             {"speed", CFG.speed_value, function(v) CFG.speed_value = v; apply_speed_jump() end},
             {"jump", CFG.jump_value, function(v) CFG.jump_value = v; apply_speed_jump() end},
             {"fly", CFG.fly_speed, function(v) CFG.fly_speed = v end},
             {"sound", CFG.sound_rolloff, function(v) CFG.sound_rolloff = v end},
         }) do
-            local row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1 }, cfg)
+            local row = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1 }, cfg2)
             mk("TextLabel", { Size = UDim2.new(0,90,1,0), BackgroundTransparency = 1,
-                Font = FONTS, TextSize = 11, TextColor3 = T.dim,
+                Font = FONTS, TextSize = SZ_TINY, TextColor3 = T.dim,
                 TextXAlignment = Enum.TextXAlignment.Left, Text = r[1] }, row)
-            local box = widget_input(row, tostring(r[2]), { width = 110 })
-            box.Size = UDim2.new(0,110,0,22); box.Position = UDim2.new(1,-110,0.5,-11)
+            local box = widget_input(row, tostring(r[2]), { width = 110, height = 24 })
+            box.Size = UDim2.new(0,110,0,24); box.Position = UDim2.new(1,-110,0.5,-12)
             box:GetPropertyChangedSignal("Text"):Connect(function()
                 local n = tonumber(box.Text); if n then r[3](n) end end)
         end
         widget_button(root, "UNLOAD HUB", {
-            bg = T.danger, hover = T.danger2, color = T.onAccent,
+            height = 34, bg = T.danger, hover = T.danger2, color = T.onAccent,
             onClick = function() destroy() end })
     end)
 
@@ -1382,6 +1424,17 @@ local function build_gui()
     section_buttons["critical"].TextColor3 = T.accent
     section_buttons["critical"].BackgroundColor3 = T.bg3
     local st = section_buttons["critical"]:FindFirstChild("Stripe"); if st then st.Visible = true end
+
+    -- clamp on screen after size settles
+    task.defer(function()
+        local abs = win.AbsoluteSize
+        local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+        if abs.X > vp.X * 0.98 or abs.Y > vp.Y * 0.98 then
+            local s = math.min((vp.X * 0.95) / (abs.X / S.ui_scale), (vp.Y * 0.95) / (abs.Y / S.ui_scale))
+            S.ui_scale = math.clamp(s, 0.45, 1.0)
+            if S.win_scale then S.win_scale.Scale = S.ui_scale end
+        end
+    end)
 
     return gui
 end
@@ -1420,7 +1473,7 @@ end
 S.Destroy = destroy
 
 -- ============================================================
--- BOOT (with step diagnostics)
+-- BOOT (with diagnostics)
 -- ============================================================
 local function boot_step(name, fn)
     local ok, err = pcall(fn)
@@ -1429,7 +1482,8 @@ local function boot_step(name, fn)
         warn("[JM_CHEAT] error: " .. tostring(err))
         return false
     end
-    print("[JM_CHEAT] boot: " .. name .. " OK")
+    print(("[JM_CHEAT] boot: %s OK  (mode=%s scale=%.2f)"):format(
+        name, S.mobile and "mobile" or "desktop", S.ui_scale))
     return true
 end
 
@@ -1448,6 +1502,7 @@ end)
 
 if getgenv then getgenv().JM_CHEAT = S end
 if S.log then
-    S.log("JM_CHEAT v5 ready · place " .. tostring(game.PlaceId), T.ok)
-    S.log("F1 toggle · F fly · T tp-cursor · CRITICAL tab default", T.dim)
+    S.log(("JM_CHEAT v6 ready · %s · scale %.0f%%"):format(
+        S.mobile and "mobile" or "desktop", S.ui_scale * 100), T.ok)
+    S.log("Settings → UI SCALE to fine-tune (55–100%)", T.dim)
 end
