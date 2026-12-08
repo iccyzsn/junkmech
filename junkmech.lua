@@ -2,17 +2,15 @@
 -- car_esp_v13.luau
 -- game: [UPD] Junk Mechanics | PlaceId 70435795041539
 --
--- v13 PATCH
---   * MOVING CARS HIDDEN: buyable gate hardened — linear + angular velocity checked.
---     Moving/settling cars never appear in ESP while onlyStationary is on.
---   * TELEPORT ALWAYS FILTERS BY BUYABLE — a car you can't buy isn't a teleport
---     target, regardless of the onlyStationary toggle.
---   * HIGHLIGHT FIXED: outline transparency floored at 0.35 (was 0.0 — that was the
---     solid black band). Outline uses tier color, never gray. Fill driven by slider.
---     No more black-thick ESP look.
---   * ANDROID UI: window 0.90w x 0.55h portrait (was 0.93 x 0.65); sidebar 44-100
---     (was 58-150); topbar 36 (was 42); thumbnails 44 (was 54); fewer sections open.
---   * Smaller default ESP label text and tighter distance scale.
+-- v13.1 PATCH
+--   * SIDEBAR FIXED: min width bumped from 44-100 to 130-170. "Teleport" no
+--     longer wraps into "Tel ep ort". Icons visible again.
+--   * ACTIONS COLLAPSED: Teleport and Deals action buttons start closed so the
+--     vehicle list shows immediately.
+--   * ESP THINNED: outline floor raised to 0.50 (faint tint), fill floor at 0.02.
+--     No more solid black band — tier color only, heavily transparent.
+--   * MOBILE LANDSCAPE: width ratio 0.90, height 0.55 (was 0.86 / 0.50).
+--   * TEXT SIZE default 10 (was 11).
 --════════════════════════════════════════════════════════════════════════
 
 local Players      = game:GetService("Players")
@@ -175,8 +173,8 @@ local S = {
     tierFlags         = {true,true,true,true,true},
     showUnknown       = true,
     maxDist           = 2000,
-    textSize          = 11,
-    labelScale        = 0.78,
+    textSize          = 10,
+    labelScale        = 0.75,
     showName          = true,
     showTier          = true,
     showPrice         = false,
@@ -195,8 +193,8 @@ local S = {
     blurEnabled       = false,
     updateRate        = 0.1,
     accentIndex       = 1,
-    highlightFill     = 0.04,
-    outlineFloor      = 0.35,
+    highlightFill     = 0.02,
+    outlineFloor      = 0.50,
     depthMode         = "AlwaysOnTop",
     keybindUI         = Enum.KeyCode.RightShift,
     keybindESP        = Enum.KeyCode.Delete,
@@ -204,13 +202,13 @@ local S = {
 
 local DEFAULTS = {
     enabled = true, tierFlags = {true,true,true,true,true}, showUnknown = true,
-    maxDist = 2000, textSize = 11, labelScale = 0.78,
+    maxDist = 2000, textSize = 10, labelScale = 0.75,
     showName = true, showTier = true, showPrice = false, showDist = true,
     showWeight = false, showSpeed = false, showDealEconomics = true,
     onlyStationary = true, velocityThreshold = 2, spinThreshold = 0.6, settleTime = 1.5,
     junkyardBoost = true, maxVisibleLabels = 12, labelPos = "Above",
     nameFilter = "", blurEnabled = false, updateRate = 0.1, accentIndex = 1,
-    highlightFill = 0.04, outlineFloor = 0.35, depthMode = "AlwaysOnTop",
+    highlightFill = 0.02, outlineFloor = 0.50, depthMode = "AlwaysOnTop",
     keybindUI = Enum.KeyCode.RightShift, keybindESP = Enum.KeyCode.Delete,
 }
 
@@ -497,7 +495,7 @@ WS.DescendantRemoving:Connect(function(inst)
 end)
 
 --════════════════════════════════════════════════════════════════════════
--- BUYABLE  (hardened: linear + angular velocity)
+-- BUYABLE
 --════════════════════════════════════════════════════════════════════════
 local function isBuyable(model, e, now)
     if e.yard == nil or (now - e.yardAt) > 5 then
@@ -560,9 +558,9 @@ local function ensureLabel(e)
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.fromScale(1, 1)
     lbl.BackgroundColor3 = Color3.fromRGB(12, 14, 15)
-    lbl.BackgroundTransparency = 0.30
+    lbl.BackgroundTransparency = 0.40
     lbl.BorderSizePixel = 0
-    lbl.TextStrokeTransparency = 0.50
+    lbl.TextStrokeTransparency = 0.60
     lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
     lbl.TextTruncate = Enum.TextTruncate.None
     lbl.TextWrapped = true
@@ -570,25 +568,25 @@ local function ensureLabel(e)
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.TextYAlignment = Enum.TextYAlignment.Center
     lbl.Font = Enum.Font.GothamSemibold
-    lbl.TextSize = 11
+    lbl.TextSize = 10
     lbl.TextColor3 = Color3.fromRGB(246, 248, 247)
     lbl.Parent = bb
 
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 8)
+    c.CornerRadius = UDim.new(0, 6)
     c.Parent = lbl
 
     local pad = Instance.new("UIPadding")
-    pad.PaddingLeft = UDim.new(0, 8)
-    pad.PaddingRight = UDim.new(0, 8)
+    pad.PaddingLeft = UDim.new(0, 6)
+    pad.PaddingRight = UDim.new(0, 6)
     pad.PaddingTop = UDim.new(0, 2)
     pad.PaddingBottom = UDim.new(0, 2)
     pad.Parent = lbl
 
     local edge = Instance.new("UIStroke")
     edge.Color = Color3.fromRGB(70, 232, 205)
-    edge.Thickness = 1.0
-    edge.Transparency = 0.55
+    edge.Thickness = 0.8
+    edge.Transparency = 0.65
     edge.Parent = lbl
 
     local bgGradient = Instance.new("UIGradient")
@@ -608,8 +606,8 @@ local function ensureHighlight(e)
     local hl = Instance.new("Highlight")
     hl.Name = "ZenX_ESP_HL"
     hl.Adornee = e.model
-    hl.FillTransparency = 0.96
-    hl.OutlineTransparency = 0.55
+    hl.FillTransparency = 0.98
+    hl.OutlineTransparency = 0.65
     hl.DepthMode = S.depthMode == "Occluded"
         and Enum.HighlightDepthMode.Occluded
         or Enum.HighlightDepthMode.AlwaysOnTop
@@ -656,7 +654,7 @@ local function buildText(e)
 end
 
 --════════════════════════════════════════════════════════════════════════
--- UI SIZING (Android-tuned)
+-- UI SIZING
 --════════════════════════════════════════════════════════════════════════
 local ACCENTS = {
     {name = "ZenX",    a = Color3.fromRGB(70, 232, 205), b = Color3.fromRGB(255, 139, 91)},
@@ -681,15 +679,16 @@ end)
 local safeW = math.max(260, viewX - insetLeftX - insetRightX - 20)
 local safeH = math.max(260, viewY - insetTopY - insetBottomY - 20)
 local MOBILE_PORTRAIT = IS_MOBILE and viewY > viewX
--- v13: tighter mobile window so the game isn't buried under the panel.
+-- v13.1: wider landscape mobile, taller portrait
 local WIN_W = IS_MOBILE
-    and math.min(safeW, math.floor(safeW * (MOBILE_PORTRAIT and 0.90 or 0.86)))
+    and math.min(safeW, math.floor(safeW * (MOBILE_PORTRAIT and 0.90 or 0.90)))
     or math.min(safeW, math.max(620, math.floor(safeW * 0.76)))
 local WIN_H = IS_MOBILE
     and math.min(safeH, math.max(MOBILE_PORTRAIT and 320 or 240,
-        math.floor(safeH * (MOBILE_PORTRAIT and 0.55 or 0.50))))
+        math.floor(safeH * (MOBILE_PORTRAIT and 0.60 or 0.55))))
     or math.min(safeH, math.max(520, math.floor(safeH * 0.76)))
-local MOBILE_SIDE_W = math.clamp(math.floor(WIN_W * 0.13), 44, 100)
+-- v13.1: bumped sidebar min so "Teleport" doesn't wrap into 3 lines
+local MOBILE_SIDE_W = math.clamp(math.floor(WIN_W * 0.18), 130, 170)
 
 local function findPath(root, path)
     local current = root
@@ -1557,7 +1556,7 @@ if WindUI then
 
     Window = WindUI:CreateWindow({
         Title = "ZenX",
-        Author = "JUNK MECHANICS · v13",
+        Author = "JUNK MECHANICS · v13.1",
         Icon = "hexagon",
         Folder = "ZenX_CarESP_v13",
         Size = UDim2.fromOffset(WIN_W, WIN_H),
@@ -1570,7 +1569,7 @@ if WindUI then
         SideBarWidth = IS_MOBILE and MOBILE_SIDE_W or 180,
         HideSearchBar = true,
         ScrollBarEnabled = true,
-        Topbar = {Height = IS_MOBILE and 36 or 44, ButtonsType = "Mac"},
+        Topbar = {Height = IS_MOBILE and 38 or 44, ButtonsType = "Mac"},
         OpenButton = {
             Enabled = true, Draggable = true, OnlyMobile = false, Title = "ZenX",
             CornerRadius = UDim.new(1, 0), StrokeThickness = 1.2,
@@ -1686,7 +1685,7 @@ if WindUI then
 
         -- TELEPORT (buyable only)
         local teleportStatus = TeleportTab:Paragraph({Title = "TRACKED", Desc = "Waiting..."})
-        local tpActions = addSection(TeleportTab, "ACTIONS", true)
+        local tpActions = addSection(TeleportTab, "ACTIONS", false)
         tpActions:Button({Title = "Nearest", Icon = "navigation", Callback = teleportNearest})
         local tpCards = {}
         local tpLastRefresh = 0
@@ -1697,7 +1696,6 @@ if WindUI then
             local now = os.clock()
             for model, entry in pairs(tracked) do
                 if model.Parent and entry.root and entry.root.Parent and entry.slug then
-                    -- buyable gate is ALWAYS applied on teleport — running cars aren't targets
                     local buyable = isBuyable(model, entry, now)
                     if buyable then
                         local distance = root and (entry.root.Position - root.Position).Magnitude or (entry._dist or 0)
@@ -2031,7 +2029,7 @@ if WindUI then
             S.textSize = math.floor(safeNumber(value))
         end, function() return S.textSize end)
         addSlider(labelSection, "Far scale", 0.5, 1.0, 0.02, S.labelScale, function(value)
-            S.labelScale = math.clamp(safeNumber(value, 0.78), 0.5, 1.0)
+            S.labelScale = math.clamp(safeNumber(value, 0.75), 0.5, 1.0)
         end, function() return S.labelScale end)
         local labelPositionControl = DisplayTab:Dropdown({
             Title = "Label position",
@@ -2055,10 +2053,10 @@ if WindUI then
 
         local visualSection = addSection(DisplayTab, "HIGHLIGHT", true)
         addSlider(visualSection, "Fill amount", 0, 0.5, 0.01, S.highlightFill, function(value)
-            S.highlightFill = math.clamp(safeNumber(value, 0.04), 0, 0.5)
+            S.highlightFill = math.clamp(safeNumber(value, 0.02), 0, 0.5)
         end, function() return S.highlightFill end)
         addSlider(visualSection, "Outline min alpha", 0.20, 0.75, 0.01, S.outlineFloor, function(value)
-            S.outlineFloor = math.clamp(safeNumber(value, 0.35), 0.20, 0.75)
+            S.outlineFloor = math.clamp(safeNumber(value, 0.50), 0.20, 0.75)
         end, function() return S.outlineFloor end)
         local depthControl = DisplayTab:Dropdown({
             Title = "Depth mode",
@@ -2255,8 +2253,6 @@ task.spawn(function()
 
             ensureHighlight(e)
 
-            -- v13: outline uses tier color, floor at S.outlineFloor so it's never a
-            -- solid black band. Fill is the slider-scaled brightness.
             local baseColor = e.color or TIER_COLOR[0]
             local tint = e._buyable and baseColor
                 or Color3.new(baseColor.R * 0.72, baseColor.G * 0.72, baseColor.B * 0.72)
@@ -2268,10 +2264,8 @@ task.spawn(function()
                 or Enum.HighlightDepthMode.AlwaysOnTop
             if e.hl.DepthMode ~= wantDepth then e.hl.DepthMode = wantDepth end
 
-            -- outline: 0.35 (close) → ~0.90 (far). Never fully opaque.
             local wantOutlineT = math.clamp(S.outlineFloor + (1 - alpha) * 0.55,
                 S.outlineFloor, 0.95)
-            -- fill: user slider, scaled by distance so close cars get the brightest fill
             local wantFillT = 1 - math.clamp(S.highlightFill * alpha, 0, 0.5)
 
             if math.abs(e.hl.OutlineTransparency - wantOutlineT) > 0.005 then
@@ -2313,9 +2307,9 @@ task.spawn(function()
                     if e.labelEdge.Color ~= edgeColor then e.labelEdge.Color = edgeColor end
                 end
                 local fade = math.clamp(1 - alpha, 0, 0.85)
-                e.lbl.BackgroundTransparency = 0.30 + (fade * 0.45)
+                e.lbl.BackgroundTransparency = 0.40 + (fade * 0.45)
                 e.lbl.TextTransparency = fade * 0.40
-                e.lbl.TextStrokeTransparency = 0.50 + (fade * 0.35)
+                e.lbl.TextStrokeTransparency = 0.60 + (fade * 0.30)
             else
                 if e.bb and e.bb.Enabled then e.bb.Enabled = false end
             end
@@ -2332,5 +2326,5 @@ end)
 
 return {
     settings = S, tracked = tracked, catalog = CATALOG, weights = WEIGHTS,
-    analytics = Analytics, stats = hubStats, window = Window, version = "13.0-ZenX",
+    analytics = Analytics, stats = hubStats, window = Window, version = "13.1-ZenX",
 }
