@@ -1,7 +1,6 @@
 -- ============================================================
--- Junk Mechanics Hub — JM_CHEAT v4
--- language: Lua 5.1 / Luau, target: Roblox client (executor)
--- critical: cross-map ProximityPromptTriggered fire with payload trust
+-- Junk Mechanics Hub — JM_CHEAT v5 (delta fix)
+-- fixes: widget_button onClick no-arg, S.log nil fallback
 -- bind: F1 toggle · F fly · T tp-cursor
 -- ============================================================
 
@@ -9,9 +8,6 @@ if getgenv and type(getgenv().JM_CHEAT) == "table" and type(getgenv().JM_CHEAT.D
     pcall(getgenv().JM_CHEAT.Destroy)
 end
 
--- ============================================================
--- SERVICES
--- ============================================================
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
@@ -77,13 +73,8 @@ local CFG = {
     speed_value = 60, jump_value = 120, fly_speed = 120, sound_rolloff = 5000,
     v12_asset = "rbxassetid://108477032280162",
 }
-
--- Tag taxonomy derived from dump records (PromptGate / ProximityPromptListener)
 local SERVER_TAGS = { "SellJunk", "BuyItem", "Repair", "Upgrade", "Use" }
 local CLIENT_TAGS = { "ExitGarage", "GaragePC", "OPEN_UI", "TradingHub" }
-local ALL_KNOWN_TAGS = {}
-for _, t in ipairs(SERVER_TAGS) do ALL_KNOWN_TAGS[t] = true end
-for _, t in ipairs(CLIENT_TAGS) do ALL_KNOWN_TAGS[t] = true end
 
 local S = {
     esp_on=false, esp_players=true, esp_vehicles=true,
@@ -97,12 +88,12 @@ local S = {
     fly_bv=nil, fly_bg=nil, freecam_cam=nil, freecam_conn=nil,
     gui=nil, win=nil, pill=nil, net=nil, ui_ctrl=nil, garage_const=nil,
     log_lines={}, current_section="critical",
-    -- critical state
-    hijack_target_tag="SellJunk",
-    hijack_payload=nil,
-    hijack_throttle=0.03,
+    hijack_target_tag="SellJunk", hijack_payload=nil, hijack_throttle=0.03,
     prompt_cache={ by_tag={}, all={}, last=0 },
 }
+-- FALLBACK LOG (fixes nil-call bug when refresh_modules runs before build_gui)
+S.log = print
+
 local Net, UIController, GarageConst = nil, nil, nil
 local function track(c) table.insert(S.conns, c); return c end
 
@@ -111,7 +102,10 @@ local function track(c) table.insert(S.conns, c); return c end
 -- ============================================================
 local function get_child(root, ...)
     local cur = root
-    for i = 1, select("#", ...) do if not cur then return nil end; cur = cur:FindFirstChild((select(i, ...))) end
+    for i = 1, select("#", ...) do
+        if not cur then return nil end
+        cur = cur:FindFirstChild((select(i, ...)))
+    end
     return cur
 end
 local function resolve_net()
@@ -150,7 +144,7 @@ local function get_hrp() local c = get_char(); return c and c:FindFirstChild("Hu
 local function get_humanoid() local c = get_char(); return c and c:FindFirstChildOfClass("Humanoid") end
 
 -- ============================================================
--- PROMPT SCAN CACHE  (critical for the hijack)
+-- PROMPT SCAN
 -- ============================================================
 local function scan_prompts(force)
     if not force and os.clock() - S.prompt_cache.last < 3 then return S.prompt_cache end
@@ -179,13 +173,8 @@ local function find_prompts_by_tag(tag)
 end
 
 -- ============================================================
--- CRITICAL HIJACK PRIMITIVES
+-- CRITICAL HIJACK
 -- ============================================================
--- From dump `4bb044c6…` ProximityPromptListener: the client fires
--- Net.ProximityPromptTriggered:Fire(tag, prompt) with both the tag
--- and the prompt instance attacker-controlled. Server handler executes
--- based on tag; prompt is the payload. Bypasses proximity, PromptGate
--- DenyTag/DestroyTag, and OwnerGateTag — all client-only gates.
 local function hijack_fire(tag, prompt)
     if not Net then
         local lib = resolve_net()
@@ -193,10 +182,10 @@ local function hijack_fire(tag, prompt)
         Net = lib
     end
     if not prompt or not prompt.Parent then return false, "prompt dead" end
+    if not Net.ProximityPromptTriggered then return false, "no remote" end
     local ok, err = pcall(function() Net.ProximityPromptTriggered:Fire(tag, prompt) end)
     return ok, err
 end
-
 local function get_prompt_root(p)
     if not p then return nil end
     local root = p.Parent
@@ -206,8 +195,6 @@ local function get_prompt_root(p)
     end
     return root or p.Parent
 end
-
--- Bulk fire: for each server tag, fire every prompt that has it
 local function bulk_hijack(tags, throttle)
     throttle = throttle or S.hijack_throttle
     local report = {}
@@ -223,56 +210,44 @@ local function bulk_hijack(tags, throttle)
     end
     return report
 end
-
--- God chain: spoof rank, clear client prompt gates, re-enable,
--- then bulk-fire every server tag with every matching prompt
 local function god_hijack(log_fn)
-    log_fn = log_fn or S.log
-    log_fn and log_fn("═══ GOD HIJACK ═══", T.accent)
-    -- 1. Cmdr rank spoof (dump d2376fca…: local Rank attr gates Cmdr UI)
+    log_fn = log_fn or S.log or print
+    log_fn("═══ GOD HIJACK ═══", T.accent)
     pcall(function() LP:SetAttribute("Rank", 999) end)
-    log_fn and log_fn("rank spoofed → 999", T.ok)
-    -- 2. Clear client prompt gates (dump fad2e0a8…: DenyPrompt_* / DestroyPrompt_*)
+    log_fn("rank spoofed → 999", T.ok)
     local cleared = 0
     for k in pairs(LP:GetAttributes()) do
         if string.sub(k, 1, 11) == "DenyPrompt_" or string.sub(k, 1, 14) == "DestroyPrompt_" then
             pcall(function() LP:SetAttribute(k, nil) end); cleared += 1
         end
     end
-    log_fn and log_fn(("cleared %d gate attrs"):format(cleared), T.ok)
-    -- 3. Re-enable all prompts still alive
+    log_fn(("cleared %d gate attrs"):format(cleared), T.ok)
     local enabled = 0
     for _, d in Workspace:GetDescendants() do
         if d:IsA("ProximityPrompt") and not d.Enabled then
             pcall(function() d.Enabled = true; enabled += 1 end)
         end
     end
-    log_fn and log_fn(("re-enabled %d prompts"):format(enabled), T.ok)
-    -- 4. Fresh scan
+    log_fn(("re-enabled %d prompts"):format(enabled), T.ok)
     scan_prompts(true)
-    log_fn and log_fn(("scanned %d prompts"):format(#S.prompts), T.ok)
-    -- 5. Bulk fire every server tag
+    log_fn(("scanned %d prompts"):format(#S.prompts), T.ok)
     task.wait(0.1)
     local report = bulk_hijack(SERVER_TAGS, S.hijack_throttle)
-    local total_ok, total_fail = 0, 0
+    local total_ok = 0
     for tag, r in pairs(report) do
-        log_fn and log_fn(("%s → %d ok / %d fail"):format(tag, r.ok, r.fail), r.ok > 0 and T.ok or T.danger)
-        total_ok = total_ok + r.ok; total_fail = total_fail + r.fail
+        log_fn(("%s → %d ok / %d fail"):format(tag, r.ok, r.fail), r.ok > 0 and T.ok or T.danger)
+        total_ok = total_ok + r.ok
     end
-    log_fn and log_fn(("═══ complete: %d fires issued ═══"):format(total_ok), T.accent)
+    log_fn(("═══ complete: %d fires ═══"):format(total_ok), T.accent)
     return total_ok
 end
-
--- Cross-map payload substitution: fire tag A but with a prompt instance B
--- that has nothing to do with A — the server handler executes A on B
 local function cross_map_fire(tag, prompt)
-    if not prompt then return false, "no payload selected" end
+    if not prompt then return false, "no payload" end
     local ok, err = hijack_fire(tag, prompt)
     if S.log then
         if ok then
             local root = get_prompt_root(prompt)
-            local path = root and root:GetFullName() or prompt:GetFullName()
-            S.log(("HIJACK %s ← %s"):format(tag, path), T.ok)
+            S.log(("HIJACK %s ← %s"):format(tag, root and root:GetFullName() or prompt:GetFullName()), T.ok)
         else
             S.log(("hijack fail: " .. tostring(err)), T.danger)
         end
@@ -281,7 +256,7 @@ local function cross_map_fire(tag, prompt)
 end
 
 -- ============================================================
--- ESP / TELEPORT / UI OPENERS / MOVEMENT / FLY / FREECAM
+-- ESP / TELEPORT / MOVEMENT
 -- ============================================================
 local ESP_SELF = Color3.fromRGB(80,200,255)
 local ESP_PLR  = Color3.fromRGB(255,90,90)
@@ -382,18 +357,6 @@ local function force_prompt(p)
         p:InputHoldBegin(); task.wait(math.max(0.05, p.HoldDuration or 0)); p:InputHoldEnd()
     end)
     return true
-end
-local function fire_prompt_tag(tag)
-    refresh_modules(); local n = 0
-    for _, p in CollectionService:GetTagged(tag) do
-        if p:IsA("ProximityPrompt") then
-            if Net and Net.ProximityPromptTriggered then
-                pcall(function() Net.ProximityPromptTriggered:Fire(tag, p) end)
-            end
-            force_prompt(p); n += 1
-        end
-    end
-    return n
 end
 local function pick_prompt()
     if S.prompt and S.prompt.Parent then return S.prompt end
@@ -589,6 +552,10 @@ local function widget_label(parent, text, opts)
         TextWrapped = opts.wrap or false, Text = text,
     }, parent)
 end
+
+-- ============================================================
+-- WIDGET BUTTON — FIXED: onClick receives the button as first arg
+-- ============================================================
 local function widget_button(parent, text, opts)
     opts = opts or {}
     local b = mk("TextButton", {
@@ -599,9 +566,15 @@ local function widget_button(parent, text, opts)
     }, parent)
     corner(b, 4); stroke(b, opts.border_col or T.border, opts.border_thick or 1)
     hoverTween(b, opts.bg or T.bg2, opts.hover or T.bgHover)
-    if opts.onClick then b.MouseButton1Click:Connect(opts.onClick) end
+    if opts.onClick then
+        b.MouseButton1Click:Connect(function()
+            local ok, err = pcall(opts.onClick, b)
+            if not ok then warn("[JM_CHEAT] button error: " .. tostring(err)) end
+        end)
+    end
     return b
 end
+
 local function widget_input(parent, text, opts)
     opts = opts or {}
     local box = mk("TextBox", {
@@ -641,7 +614,7 @@ local function widget_toggle(parent, text, default, cb)
             BackgroundColor3 = on and T.accent or T.bg4 }):Play()
         TweenService:Create(knob, TweenInfo.new(0.12), {
             Position = on and UDim2.new(1,-14,0.5,-6) or UDim2.new(0,2,0.5,-6) }):Play()
-        if cb then cb(on) end
+        if cb then pcall(cb, on) end
     end)
     return { row = row, get = function() return on end }
 end
@@ -682,13 +655,12 @@ local function build_gui()
     mk("TextLabel", { Size = UDim2.new(0,400,1,0), Position = UDim2.new(0,32,0,2),
         BackgroundTransparency = 1, Font = FONTB, TextSize = 13, TextColor3 = T.text,
         TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "JUNK MECHANICS · HUB" }, header)
+        Text = "JUNK MECHANICS · HUB v5" }, header)
     mk("TextLabel", { Size = UDim2.new(0,300,1,0), Position = UDim2.new(0,32,0,2),
         BackgroundTransparency = 1, Font = FONTS, TextSize = 10, TextColor3 = T.dim,
         TextXAlignment = Enum.TextXAlignment.Left,
         Text = "  ·  " .. tostring(game.PlaceId) }, header)
 
-    -- header buttons: close / minimize / collapse
     local closeBtn = mk("TextButton", { Size = UDim2.new(0,32,1,0),
         Position = UDim2.new(1,-32,0,0), BackgroundColor3 = T.bg3,
         BorderSizePixel = 0, Font = FONTB, TextSize = 14,
@@ -726,7 +698,6 @@ local function build_gui()
         end
     end)
 
-    -- collapse (fold to header)
     local collapsed, prev_h = false, WIN_H
     collapseBtn.MouseButton1Click:Connect(function()
         collapsed = not collapsed
@@ -739,9 +710,9 @@ local function build_gui()
         collapseBtn.Text = collapsed and "▴" or "▾"
     end)
 
-    -- minimize (dock to pill)
+    -- MINIMIZE PILL
     local function build_pill()
-        if S.pill then return end
+        if S.pill and S.pill.Parent then return end
         local pill = mk("Frame", {
             Size = UDim2.fromOffset(180, 32),
             Position = UDim2.new(0, 16, 1, -48),
@@ -749,9 +720,9 @@ local function build_gui()
             Visible = false, Active = true,
         }, gui)
         corner(pill, 16); stroke(pill, T.accent2, 1)
-        mk("Frame", { Size = UDim2.fromOffset(8,8), Position = UDim2.new(0,12,0.5,-4),
+        local pdot = mk("Frame", { Size = UDim2.fromOffset(8,8), Position = UDim2.new(0,12,0.5,-4),
             BackgroundColor3 = T.accent, BorderSizePixel = 0 }, pill)
-        corner(pill:FindFirstChildWhichIsA("Frame"), 4)
+        corner(pdot, 4)
         mk("TextLabel", { Size = UDim2.new(1,-52,1,0), Position = UDim2.new(0,26,0,0),
             BackgroundTransparency = 1, Font = FONTB, TextSize = 11,
             TextColor3 = T.accent, TextXAlignment = Enum.TextXAlignment.Left,
@@ -763,13 +734,14 @@ local function build_gui()
         corner(restoreBtn, 6); stroke(restoreBtn, T.border, 1)
         hoverTween(restoreBtn, T.bg3, T.bgHover)
         restoreBtn.MouseButton1Click:Connect(function()
-            pill.Visible = false; win.Visible = true
+            pill.Visible = false
+            if S.win then S.win.Visible = true end
         end)
-        -- pill drag
         local pdrag, pstart
         pill.InputBegan:Connect(function(inp)
             if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-                pdrag = true; pstart = inp.Position - Vector3.new(pill.AbsolutePosition.X, pill.AbsolutePosition.Y, 0)
+                pdrag = true
+                pstart = inp.Position - Vector3.new(pill.AbsolutePosition.X, pill.AbsolutePosition.Y, 0)
                 inp.Changed:Connect(function()
                     if inp.UserInputState == Enum.UserInputState.End then pdrag = false end
                 end)
@@ -793,21 +765,18 @@ local function build_gui()
     local body = mk("Frame", { Size = UDim2.new(1,0,1,-HEADER_H),
         Position = UDim2.new(0,0,0,HEADER_H), BackgroundColor3 = T.bg2,
         BorderSizePixel = 0 }, win)
-
-    local sidebar = mk("Frame", {
-        Size = UDim2.new(0,SIDEBAR_W,1,-CONSOLE_H), Position = UDim2.new(0,0,0,0),
+    local sidebar = mk("Frame", { Size = UDim2.new(0,SIDEBAR_W,1,-CONSOLE_H),
         BackgroundColor3 = T.bg, BorderSizePixel = 0 }, body)
     mk("UIListLayout", { Padding = UDim.new(0,2), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
     pad(sidebar, 8, 10, 8, 10)
 
-    local content = mk("Frame", {
-        Size = UDim2.new(1,-SIDEBAR_W,1,-CONSOLE_H), Position = UDim2.new(0,SIDEBAR_W,0,0),
-        BackgroundColor3 = T.bg2, BorderSizePixel = 0, ClipsDescendants = true }, body)
+    local content = mk("Frame", { Size = UDim2.new(1,-SIDEBAR_W,1,-CONSOLE_H),
+        Position = UDim2.new(0,SIDEBAR_W,0,0), BackgroundColor3 = T.bg2,
+        BorderSizePixel = 0, ClipsDescendants = true }, body)
 
-    local console = mk("ScrollingFrame", {
-        Size = UDim2.new(1,0,0,CONSOLE_H), Position = UDim2.new(0,0,1,-CONSOLE_H),
-        BackgroundColor3 = T.bg, BorderSizePixel = 0,
-        ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
+    local console = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,CONSOLE_H),
+        Position = UDim2.new(0,0,1,-CONSOLE_H), BackgroundColor3 = T.bg,
+        BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.dim,
         CanvasSize = UDim2.new(0,0,0,0), AutomaticCanvasSize = Enum.AutomaticSize.Y }, body)
     mk("Frame", { Size = UDim2.new(1,0,0,1), BackgroundColor3 = T.border,
         BorderSizePixel = 0, ZIndex = 2 }, console)
@@ -849,7 +818,8 @@ local function build_gui()
             Visible = false }, content)
         mk("UIListLayout", { Padding = UDim.new(0,8), SortOrder = Enum.SortOrder.LayoutOrder }, frame)
         pad(frame, 14, 14, 14, 14)
-        section_frames[key] = frame; builder(frame)
+        section_frames[key] = frame
+        builder(frame)
 
         local btn = mk("TextButton", { Size = UDim2.new(1,0,0,32),
             BackgroundColor3 = T.bg, BorderSizePixel = 0,
@@ -886,18 +856,18 @@ local function build_gui()
     end
 
     -- ========================================================
-    -- CRITICAL TAB  (most critical — this is the default)
+    -- CRITICAL TAB
     -- ========================================================
     make_section("critical", "⚡ Critical", function(root)
         local head = section_card(root, "CRITICAL EXPLOIT",
-            "server trusts client-fired prompt payload — dump record 4bb044c6…")
+            "server trusts client-fired prompt payload — dump 4bb044c6…")
         widget_label(head,
-            "ProximityPromptListener fires Net.ProximityPromptTriggered:Fire(tag, prompt) from the client. The tag AND the prompt instance are attacker-controlled. Direct fire bypasses proximity, PromptGate Deny/Destroy, and OwnerGateTag. The server handler executes tag logic on whatever prompt we hand it — cross-map payload substitution.",
+            "ProximityPromptListener fires Net.ProximityPromptTriggered:Fire(tag, prompt) from the client. Tag AND prompt instance are attacker-controlled. Bypasses proximity, PromptGate Deny/Destroy, OwnerGateTag — all client-only gates.",
             { size = 10, color = T.dim, wrap = true, height = 66 })
 
-        local god = section_card(root, "GOD HIJACK", "one-click full prompt takeover")
+        local god = section_card(root, "GOD HIJACK", "one-click full takeover")
         widget_label(god,
-            "rank 999 → clear Deny/Destroy client gates → re-enable prompts → scan → bulk fire ALL server tags.",
+            "rank 999 → clear Deny/Destroy → re-enable → scan → bulk fire ALL server tags.",
             { size = 10, color = T.dim, wrap = true, height = 32 })
         widget_button(god, "⚡ RUN GOD HIJACK", {
             height = 38, bg = T.danger, hover = T.danger2, color = T.onAccent,
@@ -905,12 +875,11 @@ local function build_gui()
             onClick = function() task.spawn(function() god_hijack(log) end) end,
         })
 
-        local xmap = section_card(root, "CROSS-MAP PAYLOAD", "fire tag A on prompt B from anywhere")
+        local xmap = section_card(root, "CROSS-MAP PAYLOAD", "fire tag A on prompt B")
         widget_label(xmap,
-            "Pick a tag. Pick a prompt instance anywhere in the world. Server executes the tag handler on that prompt.",
+            "Pick a tag. Pick any prompt in the world. Server executes the tag handler on that prompt instance.",
             { size = 10, color = T.dim, wrap = true, height = 32 })
 
-        -- tag picker
         local tag_row = mk("Frame", { Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1 }, xmap)
         mk("TextLabel", { Size = UDim2.new(0,40,1,0), BackgroundTransparency = 1,
             Font = FONTS, TextSize = 11, TextColor3 = T.dim,
@@ -919,9 +888,8 @@ local function build_gui()
         tag_box.Size = UDim2.new(0,200,0,22); tag_box.Position = UDim2.new(0,40,0.5,-11)
         tag_box:GetPropertyChangedSignal("Text"):Connect(function() S.hijack_target_tag = tag_box.Text end)
 
-        -- preset tags for hijack
-        local preset_row = mk("Frame", { Size = UDim2.new(1,0,0,0), AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1 }, xmap)
+        local preset_row = mk("Frame", { Size = UDim2.new(1,0,0,0),
+            AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, xmap)
         mk("UIGridLayout", { CellSize = UDim2.new(0.25,-3,0,22), CellPadding = UDim2.new(0,4,0,4),
             SortOrder = Enum.SortOrder.LayoutOrder }, preset_row)
         for i, tg in ipairs(SERVER_TAGS) do
@@ -934,7 +902,6 @@ local function build_gui()
             end)
         end
 
-        -- payload prompt list
         widget_label(xmap, "PAYLOAD PROMPT — scan then click a row",
             { size = 10, color = T.dim, height = 14 })
         local search_box = widget_input(xmap, "", { placeholder = "filter prompt by path", height = 22 })
@@ -993,23 +960,20 @@ local function build_gui()
                 log(("scanned %d prompts"):format(#S.prompts), T.ok)
                 refresh_payload_list()
                 if S.refresh_prompt_list then S.refresh_prompt_list() end
-            end,
-        })
+            end })
         widget_button(scan_row, "CLEAR PAYLOAD", { width = 0.5,
             onClick = function()
                 S.hijack_payload = nil
                 payload_label.Text = "payload: — none —"
                 refresh_payload_list()
-            end,
-        })
+            end })
 
         widget_button(xmap, "⚡ FIRE TAG ON PAYLOAD", {
             height = 32, bg = T.accent2, hover = T.accent, color = T.onAccent,
             onClick = function()
                 if not S.hijack_payload then log("no payload selected", T.danger); return end
                 cross_map_fire(S.hijack_target_tag, S.hijack_payload)
-            end,
-        })
+            end })
 
         local bulk = section_card(root, "BULK FIRE", "fire every prompt per tag")
         local bulk_grid = mk("Frame", { Size = UDim2.new(1,0,0,0),
@@ -1044,8 +1008,7 @@ local function build_gui()
                             r.ok > 0 and T.ok or T.danger)
                     end
                 end)
-            end,
-        })
+            end })
 
         local throttle_row = mk("Frame", { Size = UDim2.new(1,0,0,24), BackgroundTransparency = 1 }, bulk)
         mk("TextLabel", { Size = UDim2.new(0,120,1,0), BackgroundTransparency = 1,
@@ -1059,18 +1022,14 @@ local function build_gui()
         end)
 
         local notes = section_card(root, "TRUST ANALYSIS", "what the dumps show")
-        widget_label(notes,
-            "▸ ProximityPromptListener (4bb044c6…) fires the remote from CLIENT — no server-side relay check.",
-            { size = 10, color = T.text2, wrap = true, height = 26 })
-        widget_label(notes,
-            "▸ PromptGate (fad2e0a8…) gates on client attrs — Deny/Destroy are LOCAL, cleared client-side.",
-            { size = 10, color = T.text2, wrap = true, height = 26 })
-        widget_label(notes,
-            "▸ OwnerGateTag reads ancestor attr → Enabled = (attr == LocalPlayer.UserId). Client-only visibility gate.",
-            { size = 10, color = T.text2, wrap = true, height = 26 })
-        widget_label(notes,
+        for _, line in ipairs({
+            "▸ ProximityPromptListener (4bb044c6…) fires remote from CLIENT — no server relay check.",
+            "▸ PromptGate (fad2e0a8…) gates on client attrs — Deny/Destroy LOCAL, cleared client-side.",
+            "▸ OwnerGateTag reads ancestor attr → Enabled = (attr == LocalPlayer.UserId). Client-only.",
             "▸ Cmdr (d2376fca…) checks LocalPlayer.Rank > 0 — client attribute, spoofable.",
-            { size = 10, color = T.text2, wrap = true, height = 26 })
+        }) do
+            widget_label(notes, line, { size = 10, color = T.text2, wrap = true, height = 26 })
+        end
 
         refresh_payload_list()
     end)
@@ -1084,34 +1043,35 @@ local function build_gui()
             AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, hero)
         mk("UIGridLayout", { CellSize = UDim2.new(0.5,-4,0,34), CellPadding = UDim2.new(0,8,0,8),
             SortOrder = Enum.SortOrder.LayoutOrder }, grid)
+        -- FIXED: no `function(self)` — use button arg passed by widget_button
         widget_button(grid, "TOGGLE ESP", {
             bg = S.esp_on and T.accentDim or T.bg2,
-            onClick = function(self)
+            onClick = function(btn)
                 S.esp_on = not S.esp_on
-                self.BackgroundColor3 = S.esp_on and T.accentDim or T.bg2
-                self.TextColor3 = S.esp_on and T.accent or T.text
+                btn.BackgroundColor3 = S.esp_on and T.accentDim or T.bg2
+                btn.TextColor3 = S.esp_on and T.accent or T.text
             end })
         widget_button(grid, "TOGGLE NOCLIP", {
             bg = S.noclip_on and T.accentDim or T.bg2,
-            onClick = function(self)
+            onClick = function(btn)
                 S.noclip_on = not S.noclip_on
                 if not S.noclip_on then un_noclip() end
-                self.BackgroundColor3 = S.noclip_on and T.accentDim or T.bg2
-                self.TextColor3 = S.noclip_on and T.accent or T.text
+                btn.BackgroundColor3 = S.noclip_on and T.accentDim or T.bg2
+                btn.TextColor3 = S.noclip_on and T.accent or T.text
             end })
         widget_button(grid, "TOGGLE FLY (F)", {
             bg = S.fly_on and T.accentDim or T.bg2,
-            onClick = function(self)
+            onClick = function(btn)
                 S.fly_on = not S.fly_on
                 if S.fly_on then fly_on() else fly_off()
                     local h = get_humanoid(); if h then h.PlatformStand = false end end
-                self.BackgroundColor3 = S.fly_on and T.accentDim or T.bg2
-                self.TextColor3 = S.fly_on and T.accent or T.text
+                btn.BackgroundColor3 = S.fly_on and T.accentDim or T.bg2
+                btn.TextColor3 = S.fly_on and T.accent or T.text
             end })
         widget_button(grid, "⚡ GOD HIJACK", {
             bg = T.danger, color = T.onAccent, hover = T.danger2,
             border_col = T.danger2, border_thick = 2,
-            onClick = function() task.spawn(function() god_hijack(log) end) end })
+            onClick = function() task.spawn(function() god_hijack(S.log) end) end })
 
         local stat = section_card(root, "SESSION", "live snapshot")
         local function srow(label, fn, col)
@@ -1146,15 +1106,16 @@ local function build_gui()
     -- ========================================================
     make_section("player", "Player", function(root)
         local mv = section_card(root, "MOVEMENT", "client physics")
-        widget_toggle(mv, "Noclip", S.noclip_on, function(v) S.noclip_on = v; if not v then un_noclip() end end)
+        widget_toggle(mv, "Noclip", S.noclip_on, function(v)
+            S.noclip_on = v; if not v then un_noclip() end end)
         widget_toggle(mv, "Fly (F)", S.fly_on, function(v)
             S.fly_on = v
             if v then fly_on() else fly_off()
                 local h = get_humanoid(); if h then h.PlatformStand = false end end
         end)
         widget_toggle(mv, "Freecam", S.freecam_on, function(v)
-            S.freecam_on = v; if v then freecam_on() else freecam_off() end
-        end)
+            S.freecam_on = v; if v then freecam_on() else freecam_off() end end)
+
         local sp = section_card(root, "SPEED / JUMP", "")
         local row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1 }, sp)
         mk("TextLabel", { Size = UDim2.new(0,60,1,0), BackgroundTransparency = 1,
@@ -1173,7 +1134,7 @@ local function build_gui()
             local n = tonumber(jpb.Text); if n then CFG.jump_value = n end end)
         widget_button(sp, "APPLY TO HUMANOID", {
             bg = T.accent2, hover = T.accent, color = T.onAccent,
-            onClick = function() apply_speed_jump(); log("applied", T.ok) end })
+            onClick = function() apply_speed_jump(); S.log("applied", T.ok) end })
     end)
 
     -- ========================================================
@@ -1181,7 +1142,8 @@ local function build_gui()
     -- ========================================================
     make_section("teleport", "Teleport", function(root)
         local tp = section_card(root, "TELEPORT", "")
-        widget_button(tp, "TP → CURSOR (T)", { onClick = function() tp_to_cursor(); log("tp cursor", T.ok) end })
+        widget_button(tp, "TP → CURSOR (T)", { onClick = function()
+            tp_to_cursor(); S.log("tp cursor", T.ok) end })
         local pl = section_card(root, "PLAYERS", "")
         local holder = mk("Frame", { Size = UDim2.new(1,0,0,0),
             AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, pl)
@@ -1194,8 +1156,8 @@ local function build_gui()
                 local b = widget_button(holder, "→  " .. plr.Name, {
                     height = 24, size = 11,
                     onClick = function()
-                        if tp_to_player(plr.Name) then log("tp " .. plr.Name, T.ok)
-                        else log("no HRP " .. plr.Name, T.danger) end
+                        if tp_to_player(plr.Name) then S.log("tp " .. plr.Name, T.ok)
+                        else S.log("no HRP " .. plr.Name, T.danger) end
                     end })
                 table.insert(btns, b)
             end
@@ -1272,15 +1234,14 @@ local function build_gui()
         end
         S.refresh_prompt_list = refresh_list
         widget_button(target, "SCAN WORKSPACE", { onClick = function()
-            scan_prompts(true); log(("scanned %d"):format(#S.prompts), T.ok); refresh_list()
-        end })
+            scan_prompts(true); S.log(("scanned %d"):format(#S.prompts), T.ok); refresh_list() end })
 
-        local fire = section_card(root, "EXECUTE", "fire single tag+prompt")
-        widget_button(fire, "FIRE  →  net.ProximityPromptTriggered:Fire(tag, prompt)", {
+        local fire = section_card(root, "EXECUTE", "fire single")
+        widget_button(fire, "FIRE tag+prompt", {
             height = 32, bg = T.accent2, hover = T.accent, color = T.onAccent,
             onClick = function()
                 local p = pick_prompt()
-                if not p then log("no prompt", T.danger); return end
+                if not p then S.log("no prompt", T.danger); return end
                 hijack_fire(S.tag, p)
             end })
         widget_toggle(fire, "Spam loop", S.spam, function(v) S.spam = v; if v then start_spam() end end)
@@ -1299,22 +1260,22 @@ local function build_gui()
         local hold = section_card(root, "HOLD TRIGGER", "")
         widget_button(hold, "HOLD SELECTED PROMPT", { onClick = function()
             local p = S.prompt
-            if not p then log("no prompt", T.danger); return end
+            if not p then S.log("no prompt", T.danger); return end
             pcall(function()
                 p:InputHoldBegin(); task.wait((p.HoldDuration or 0) + 0.05); p:InputHoldEnd()
             end)
-            log("hold fired on " .. p.Name, T.ok)
+            S.log("hold fired on " .. p.Name, T.ok)
         end })
         refresh_list()
     end)
 
     -- ========================================================
-    -- EXPLOITS (rank / gate)
+    -- EXPLOITS
     -- ========================================================
     make_section("exploits", "Exploits", function(root)
-        local rk = section_card(root, "RANK SPOOF", "local attribute — dump d2376fca…")
+        local rk = section_card(root, "RANK SPOOF", "local attr — dump d2376fca…")
         widget_label(rk,
-            "Sets LocalPlayer.Rank. Unlocks Cmdr UI client-side; server Cmdr Permission is separate.",
+            "Sets LocalPlayer.Rank. Unlocks Cmdr UI client-side; server Permission is separate.",
             { size = 10, color = T.dim, wrap = true, height = 32 })
         local row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1 }, rk)
         mk("TextLabel", { Size = UDim2.new(0,60,1,0), BackgroundTransparency = 1,
@@ -1324,17 +1285,17 @@ local function build_gui()
         rank_box.Size = UDim2.new(0,90,0,22); rank_box.Position = UDim2.new(0,60,0.5,-11)
         widget_button(rk, "SET RANK", { onClick = function()
             local n = tonumber(rank_box.Text) or 99
-            spoof_rank(n); log(("rank = %d"):format(n), T.ok)
-        end })
-        widget_button(rk, "CLEAR RANK", { onClick = function() clear_rank(); log("rank cleared", T.ok) end })
+            spoof_rank(n); S.log(("rank = %d"):format(n), T.ok) end })
+        widget_button(rk, "CLEAR RANK", { onClick = function()
+            clear_rank(); S.log("rank cleared", T.ok) end })
 
         local dd = section_card(root, "PROMPT GATE CLEAR", "dump fad2e0a8…")
         widget_label(dd, "Clears DenyPrompt_* / DestroyPrompt_* client attributes; re-enables prompts.",
             { size = 10, color = T.dim, wrap = true, height = 32 })
         widget_button(dd, "CLEAR ATTRS", { onClick = function()
-            local n = clear_deny_destroy(); log(("cleared %d"):format(n), T.ok) end })
+            local n = clear_deny_destroy(); S.log(("cleared %d"):format(n), T.ok) end })
         widget_button(dd, "RE-ENABLE PROMPTS", { onClick = function()
-            local n = re_enable_prompts(); log(("enabled %d"):format(n), T.ok) end })
+            local n = re_enable_prompts(); S.log(("enabled %d"):format(n), T.ok) end })
     end)
 
     -- ========================================================
@@ -1343,20 +1304,20 @@ local function build_gui()
     make_section("gameui", "Game UI", function(root)
         local c = section_card(root, "INTERNAL UIS", "via UIController")
         widget_button(c, "OPEN GARAGE PC", { onClick = function()
-            open_garage_pc(); log("garage PC opened", T.ok) end })
+            open_garage_pc(); S.log("garage PC opened", T.ok) end })
         widget_button(c, "OPEN MARKETPLACE", { onClick = function()
-            open_marketplace(); log("marketplace opened", T.ok) end })
+            open_marketplace(); S.log("marketplace opened", T.ok) end })
         widget_button(c, "OPEN TELEPORT UI", { onClick = function()
-            open_teleport(); log("teleport UI opened", T.ok) end })
+            open_teleport(); S.log("teleport UI opened", T.ok) end })
         local cm = section_card(root, "CMDR", "developer console")
         widget_button(cm, "OPEN CMDR (F2)", { onClick = function()
             local CmdrClient = ReplicatedStorage:FindFirstChild("CmdrClient")
-            if not CmdrClient then log("CmdrClient not found", T.danger); return end
+            if not CmdrClient then S.log("CmdrClient not found", T.danger); return end
             local ok, m = pcall(require, CmdrClient)
-            if not ok or not m then log("require failed", T.danger); return end
+            if not ok or not m then S.log("require failed", T.danger); return end
             pcall(function() m:SetEnabled(true) end)
             pcall(function() m:Toggle() end)
-            log("Cmdr toggled", T.ok)
+            S.log("Cmdr toggled", T.ok)
         end })
     end)
 
@@ -1372,11 +1333,11 @@ local function build_gui()
             local arr = {}
             for t, n in pairs(counts) do table.insert(arr, ("%s(%d)"):format(t, n)) end
             table.sort(arr)
-            log(#arr > 0 and ("tags: " .. table.concat(arr, "  ")) or "tags: (none)", T.ok)
+            S.log(#arr > 0 and ("tags: " .. table.concat(arr, "  ")) or "tags: (none)", T.ok)
         end })
         local dump = section_card(root, "RECON DUMP", "json")
         widget_button(dump, "PRINT RECON", { onClick = function()
-            log("RECON: " .. HttpService:JSONEncode({
+            S.log("RECON: " .. HttpService:JSONEncode({
                 placeId = game.PlaceId,
                 netRemoteKey = "ProximityPromptTriggered",
                 netLibraryPath = "ReplicatedStorage.Shared.Net",
@@ -1459,12 +1420,23 @@ end
 S.Destroy = destroy
 
 -- ============================================================
--- BOOT
+-- BOOT (with step diagnostics)
 -- ============================================================
-refresh_modules()
-build_gui()
-bind_input()
-start_loops()
+local function boot_step(name, fn)
+    local ok, err = pcall(fn)
+    if not ok then
+        warn("[JM_CHEAT] BOOT FAILED at step: " .. name)
+        warn("[JM_CHEAT] error: " .. tostring(err))
+        return false
+    end
+    print("[JM_CHEAT] boot: " .. name .. " OK")
+    return true
+end
+
+if not boot_step("refresh_modules", refresh_modules) then return end
+if not boot_step("build_gui", build_gui) then return end
+if not boot_step("bind_input", bind_input) then return end
+if not boot_step("start_loops", start_loops) then return end
 
 task.spawn(function()
     while true do
@@ -1476,6 +1448,6 @@ end)
 
 if getgenv then getgenv().JM_CHEAT = S end
 if S.log then
-    S.log("JM_CHEAT v4 hub ready · place " .. tostring(game.PlaceId), T.ok)
-    S.log("CRITICAL tab default · F1 toggle · F fly · T tp-cursor", T.dim)
+    S.log("JM_CHEAT v5 ready · place " .. tostring(game.PlaceId), T.ok)
+    S.log("F1 toggle · F fly · T tp-cursor · CRITICAL tab default", T.dim)
 end
