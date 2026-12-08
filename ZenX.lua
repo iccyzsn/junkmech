@@ -27,6 +27,19 @@ for _, c in ipairs({LP:FindFirstChildOfClass("Backpack"), LP.Character}) do
   end
 end
 
+-- Re-execution guard: fully tear down a previous instance so its scan loop,
+-- RenderStepped loop and input connections don't stack (major FPS-kill).
+local SHUTDOWN = false
+local CONNS = {}
+local function conn(signal, fn)
+  local c = signal:Connect(fn)
+  CONNS[#CONNS + 1] = c
+  return c
+end
+if type(_G.ZENX_PHONE_UNLOAD) == "function" then
+  pcall(_G.ZENX_PHONE_UNLOAD)
+end
+
 -- ============================================================
 -- THEME
 -- ============================================================
@@ -153,42 +166,57 @@ end)
 -- VEHICLE SCAN
 -- ============================================================
 local function norm(s) return (tostring(s):lower():gsub("[%s%-_%.]", "")) end
-local SlugIndex, NameToSlug = {}, {}
+local SlugIndex, NameToSlug, SLUG_LIST = {}, {}, {}
 for slug, info in pairs(CATALOG) do
   SlugIndex[slug] = info
-  NameToSlug[norm(slug)] = slug
-  NameToSlug[norm(info.name)] = slug
+  local ns, nn = norm(slug), norm(info.name)
+  NameToSlug[ns] = slug
+  NameToSlug[nn] = slug
+  -- Precomputed once: avoids re-normalizing 74 slugs per model on every scan.
+  SLUG_LIST[#SLUG_LIST + 1] = { slug = slug, ns = ns, nn = nn }
 end
 
+-- Identification cache: models persist between scans, so identifying work
+-- is only ever done once per model instead of on every scan cycle.
+local IDENT_CACHE = {}
+
 local function identifyVehicle(model)
+  local cached = IDENT_CACHE[model]
+  if cached ~= nil then return cached end
+  local slug
   for _, key in ipairs({"CarId","Slug","Type","Id","VehicleId","Model","Car","Name","Vehicle"}) do
     local v = model:GetAttribute(key)
     if type(v) == "string" then
-      local s = SlugIndex[v] and v or NameToSlug[norm(v)]
-      if s then return s end
+      slug = SlugIndex[v] and v or NameToSlug[norm(v)]
+      if slug then break end
     end
   end
-  for _, d in ipairs(model:GetDescendants()) do
-    if d:IsA("StringValue") or d:IsA("ObjectValue") then
-      local val = d.Value
-      local s
-      if type(val) == "string" then
-        s = SlugIndex[val] and val or NameToSlug[norm(val)]
-      elseif typeof(val) == "Instance" then
-        s = SlugIndex[val.Name] and val.Name or NameToSlug[norm(val.Name)]
+  if not slug then
+    for _, d in ipairs(model:GetDescendants()) do
+      if d:IsA("StringValue") or d:IsA("ObjectValue") then
+        local val = d.Value
+        if type(val) == "string" then
+          slug = SlugIndex[val] and val or NameToSlug[norm(val)]
+        elseif typeof(val) == "Instance" then
+          slug = SlugIndex[val.Name] and val.Name or NameToSlug[norm(val.Name)]
+        end
+        if slug then break end
       end
-      if s then return s end
     end
   end
-  local n = norm(model.Name)
-  if NameToSlug[n] then return NameToSlug[n] end
-  local best, len = nil, 0
-  for slug, info in pairs(SlugIndex) do
-    local ns, nn = norm(slug), norm(info.name)
-    if #ns > len and n:find(ns, 1, true) then best, len = slug, #ns end
-    if #nn > len and n:find(nn, 1, true) then best, len = slug, #nn end
+  if not slug then
+    local n = norm(model.Name)
+    slug = NameToSlug[n]
+    if not slug then
+      local len = 0
+      for _, e in ipairs(SLUG_LIST) do
+        if #e.ns > len and n:find(e.ns, 1, true) then slug, len = e.slug, #e.ns end
+        if #e.nn > len and n:find(e.nn, 1, true) then slug, len = e.slug, #e.nn end
+      end
+    end
   end
-  return best
+  IDENT_CACHE[model] = slug
+  return slug
 end
 
 local function getVehicleModel(inst)
@@ -200,18 +228,21 @@ local function getVehicleModel(inst)
     end
   end
   if inst:IsA("Model") then
-    if inst:FindFirstChildWhichIsA("VehicleSeat", true) then return inst end
+    -- Fast path: name match (covers the vast majority, no deep scans).
+    local n = norm(inst.Name)
+    if NameToSlug[n] then return inst end
+    for _, e in ipairs(SLUG_LIST) do
+      if n:find(e.ns, 1, true) or n:find(e.nn, 1, true) then return inst end
+    end
+    -- Cheap structural check before any recursive descendant scans.
+    if not inst:FindFirstChildWhichIsA("BasePart") then return nil end
     if inst:FindFirstChild("DriveSeat") then return inst end
     local pr = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
     if pr then
       local at = tostring(pr.ActionText):lower()
       if at:find("drive") or at:find("enter") then return inst end
     end
-    local n = norm(inst.Name)
-    if NameToSlug[n] then return inst end
-    for slug, info in pairs(SlugIndex) do
-      if n:find(norm(slug), 1, true) or n:find(norm(info.name), 1, true) then return inst end
-    end
+    if inst:FindFirstChildWhichIsA("VehicleSeat", true) then return inst end
   end
   return nil
 end
@@ -256,19 +287,20 @@ local function buildVehicle(model, slug, playerPos)
   local dist = 0
   if playerPos and root then dist = math.floor((root.Position - playerPos).Magnitude) end
   local occ = seat and seat.Occupant
+  local jy = isInJunkyard(model)
   local status = "PARKED"
   local velocity = 0
   if root then velocity = root.AssemblyLinearVelocity.Magnitude end
   if occ then status = "OCCUPIED"
   elseif velocity > 2 then status = "MOVING"
-  elseif isInJunkyard(model) then status = "AVAILABLE" end
+  elseif jy then status = "AVAILABLE" end
   return {
     model = model, slug = slug,
     name = info.name, tier = info.tier, price = info.price,
     color = TIER_COLOR[info.tier] or TIER_COLOR[0],
     root = root, seat = seat,
     distance = dist, status = status,
-    junkyard = isInJunkyard(model),
+    junkyard = jy,
     weight = slug and WEIGHTS[slug] or nil,
     velocity = velocity,
   }
@@ -287,6 +319,11 @@ local function scanVehicles()
       local model = getVehicleModel(inst)
       if model and not seen[model] then
         seen[model] = true
+        -- Skip all nested sub-models of a detected vehicle: they were being
+        -- re-evaluated as candidate vehicles on every scan (wasted deep scans).
+        for _, d in ipairs(model:GetDescendants()) do
+          if d:IsA("Model") then seen[d] = true end
+        end
         local slug = identifyVehicle(model)
         local v = buildVehicle(model, slug, playerPos)
         if v.root then out[#out+1] = v end
@@ -375,7 +412,7 @@ theme = THEMES[config.theme] or THEMES.Ocean
 
 local TOGGLE_KEY = Enum.KeyCode.RightShift
 local dashboardRefs = { pulse = nil }
-local ESP = { active = {}, acc = 0 }
+local ESP = { active = {}, acc = 0, count = 0 }
 
 local CONFIG_FILE = "zenx_phone.json"
 local HAS_FS = (writefile ~= nil) and (readfile ~= nil)
@@ -521,7 +558,7 @@ local function makeScrollPage(parent, key)
   return viewport, canvas
 end
 
-UIS.InputChanged:Connect(function(input)
+conn(UIS.InputChanged, function(input)
   if not activeScroll then return end
   local ok = input.UserInputType == Enum.UserInputType.Touch
            or input.UserInputType == Enum.UserInputType.MouseMovement
@@ -538,7 +575,7 @@ UIS.InputChanged:Connect(function(input)
   end
 end)
 
-UIS.InputEnded:Connect(function(input)
+conn(UIS.InputEnded, function(input)
   if not activeScroll then return end
   if input.UserInputType == Enum.UserInputType.Touch
   or input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -549,7 +586,7 @@ UIS.InputEnded:Connect(function(input)
   end
 end)
 
-UIS.InputChanged:Connect(function(input)
+conn(UIS.InputChanged, function(input)
   if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
   for _, st in pairs(ScrollRegistry) do
     if st.mouseOver and st.viewport.Visible and st.viewport.AbsoluteSize.Y > 0 then
@@ -559,34 +596,35 @@ UIS.InputChanged:Connect(function(input)
   end
 end)
 
-RunService.RenderStepped:Connect(function(dt)
+conn(RunService.RenderStepped, function(dt)
   for _, st in pairs(ScrollRegistry) do
-    if not (st.canvas and st.canvas.Parent) then continue end
-    if st.viewport.AbsoluteSize.Y < 1 then continue end
-    local contentH = st.canvas.AbsoluteSize.Y
-    local viewH = st.viewport.AbsoluteSize.Y
-    local minY = -math.max(0, contentH - viewH)
-    local maxY = 0
-    local desired
-    if st.isDragging then
-      if st.target > maxY then
-        desired = maxY + (st.target - maxY) * SCROLL_RUBBER
-      elseif st.target < minY then
-        desired = minY + (st.target - minY) * SCROLL_RUBBER
+    -- Guard instead of `continue`: some executor Lua parsers don't accept it.
+    if st.canvas and st.canvas.Parent and st.viewport.AbsoluteSize.Y >= 1 then
+      local contentH = st.canvas.AbsoluteSize.Y
+      local viewH = st.viewport.AbsoluteSize.Y
+      local minY = -math.max(0, contentH - viewH)
+      local maxY = 0
+      local desired
+      if st.isDragging then
+        if st.target > maxY then
+          desired = maxY + (st.target - maxY) * SCROLL_RUBBER
+        elseif st.target < minY then
+          desired = minY + (st.target - minY) * SCROLL_RUBBER
+        else
+          desired = st.target
+        end
       else
+        st.target = math.clamp(st.target, minY, maxY)
         desired = st.target
       end
-    else
-      st.target = math.clamp(st.target, minY, maxY)
-      desired = st.target
+      local diff = desired - st.current
+      if math.abs(diff) > 0.5 then
+        st.current = st.current + diff * math.min(1, dt * SCROLL_LERP)
+      else
+        st.current = desired
+      end
+      st.canvas.Position = UDim2.new(0, 0, 0, st.current)
     end
-    local diff = desired - st.current
-    if math.abs(diff) > 0.5 then
-      st.current = st.current + diff * math.min(1, dt * SCROLL_LERP)
-    else
-      st.current = desired
-    end
-    st.canvas.Position = UDim2.new(0, 0, 0, st.current)
   end
 end)
 
@@ -775,15 +813,20 @@ local function sliderRow(parent, key, title, min, max, step, suffix, order)
       dragging = true; updateFromX(i.Position.X)
     end
   end)
-  UIS.InputChanged:Connect(function(i)
+  -- These hang off UIS (not the row), so they outlive the destroyed row and
+  -- stack up on every page rebuild. Disconnect on destroy.
+  local c1 = UIS.InputChanged:Connect(function(i)
     if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement
     or i.UserInputType == Enum.UserInputType.Touch) then
       updateFromX(i.Position.X)
     end
   end)
-  UIS.InputEnded:Connect(function(i)
+  local c2 = UIS.InputEnded:Connect(function(i)
     if i.UserInputType == Enum.UserInputType.MouseButton1
     or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+  end)
+  row.Destroying:Connect(function()
+    c1:Disconnect(); c2:Disconnect()
   end)
   return row
 end
@@ -956,9 +999,12 @@ lb({ Parent = topBar, Size = UDim2.new(0, 120, 0, 10), Position = UDim2.new(0, 4
   TextXAlignment = Enum.TextXAlignment.Left })
 
 -- Forward declarations (page builders + notifications) must come before
--- the top-bar buttons that reference them.
+-- the top-bar buttons that reference them. `navigateTo` MUST be forward-declared
+-- here too: the gear/nav buttons below are created before its definition, and
+-- without the upvalue they resolved a nil GLOBAL and errored on click.
 local buildDashboard, buildVehicles, buildDeals, buildGarage, buildESP, buildSettings
 local openNotifications
+local navigateTo
 
 local gearBtn = tapButton({
   Parent = topBar, Size = UDim2.fromOffset(28, 28),
@@ -1154,7 +1200,7 @@ local function clearCanvas(key)
   end
 end
 
-local function navigateTo(key)
+function navigateTo(key)
   if not pages[key] then return end
   for k, p in pairs(pages) do p.host.Visible = (k == key) end
   currentPage = key
@@ -2125,7 +2171,7 @@ buildSettings = function()
     Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = B.muted,
     TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1 })
   lb({ Parent = sessList, Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
-    Text = "ESP: " .. (config.espEnabled and "on" or "off") .. " · " .. (#ESP.active) .. " labels drawn",
+    Text = "ESP: " .. (config.espEnabled and "on" or "off") .. " · " .. tostring(ESP.count) .. " labels drawn",
     Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = B.muted,
     TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 2 })
 end
@@ -2255,6 +2301,11 @@ local function updateESP()
     e.label.Text = espLine(v)
     e.label.TextColor3 = v.color
   end
+  -- ESP.active is keyed by model instance: `#` on a dictionary is undefined
+  -- and reported 0. Count properly for the settings-page readout.
+  local n = 0
+  for _ in pairs(ESP.active) do n = n + 1 end
+  ESP.count = n
 end
 
 -- ============================================================
@@ -2294,7 +2345,7 @@ local function setPhoneOpen(open)
   end
 end
 
-UIS.InputBegan:Connect(function(input, gp)
+conn(UIS.InputBegan, function(input, gp)
   if gp then return end
   if input.KeyCode == TOGGLE_KEY then
     setPhoneOpen(not phoneOpen)
@@ -2305,27 +2356,43 @@ end)
 pcall(refreshData)
 navigateTo("dashboard")
 
--- Scan loop: refresh cache on interval, keep the pulse label honest.
+-- Scan loop. The full Workspace:GetDescendants() scan is the most expensive
+-- operation in the script; it was running every 0.5s and reading the whole
+-- map. Split it: heavy scan on a slow cadence, cheap ESP reconcile fast.
+local SCAN_MIN_INTERVAL = 2.0
 task.spawn(function()
-  while true do
-    local ok = pcall(refreshData)
-    if ok and dashboardRefs.pulse and dashboardRefs.pulse.Parent then
-      dashboardRefs.pulse.Text = "LIVE · " .. #vehiclesCache .. " VEHICLES · " .. #garageCache .. " GARAGE"
+  local lastScan = 0
+  while not SHUTDOWN do
+    local now = tick()
+    if now - lastScan >= math.max(SCAN_MIN_INTERVAL, config.interval or 1) then
+      lastScan = now
+      local ok = pcall(refreshData)
+      if ok and dashboardRefs.pulse and dashboardRefs.pulse.Parent then
+        dashboardRefs.pulse.Text = "LIVE · " .. #vehiclesCache .. " VEHICLES · " .. #garageCache .. " GARAGE"
+      end
     end
-    -- ESP reconcile
     pcall(updateESP)
-    task.wait(math.max(0.5, config.interval))
+    task.wait(0.3)
   end
 end)
 
 -- Respawn: re-warm cache once the new character has a root.
-LP.CharacterAdded:Connect(function(char)
+conn(LP.CharacterAdded, function(char)
   char:WaitForChild("HumanoidRootPart", 10)
   task.wait(1)
-  pcall(refreshData)
+  if not SHUTDOWN then pcall(refreshData) end
 end)
 
--- Cleanup on unload
-if _G.__ZENX_PHONE_CONN then
-  pcall(function() _G.__ZENX_PHONE_CONN:Disconnect() end)
+-- Cleanup on unload / re-execution. (The original only disconnected an
+-- _G variable this script never set, so nothing ever unloaded and
+-- re-executing stacked duplicate loops — a major FPS drain.)
+_G.ZENX_PHONE_UNLOAD = function()
+  SHUTDOWN = true
+  for _, c in ipairs(CONNS) do
+    pcall(function() c:Disconnect() end)
+  end
+  table.clear(CONNS)
+  pcall(clearESP)
+  pcall(function() screenGui:Destroy() end)
+  _G.ZENX_PHONE_UNLOAD = nil
 end
