@@ -4,12 +4,19 @@
 --  Game: [UPD] Junk Mechanics (PlaceId 70435795041539)
 --
 --  Single-file client script. No external libraries, no loadstring, no
---  HttpGet, no RemoteEvents. Bigger iPad-style tablet body (3:4 portrait,
---  ~600px wide on a 1080p viewport) rendering a fixed 460-wide design
---  canvas through a UIScale. Open with the "ZENX Pad" tool in your
---  backpack, or press P. Escape closes the tablet.
+--  HttpGet, no RemoteEvents. Big iPad Pro M2-class tablet body (1:1.4
+--  portrait, ~760px wide on a 1080p viewport) rendering a fixed 560-wide
+--  design canvas through a UIScale. Open with the "ZENX Pad" tool in your
+--  backpack, or press P. Escape closes the tablet. Works on PC, Android
+--  and iOS: every list scrolls by drag/fling through a single global
+--  touch hit-test (touch may begin on any card or button).
 --
 --  * 6 pages: Dashboard / Vehicles / Deals / Garage / ESP / Settings
+--  * Catalog images: every vehicle renders its real artwork asset
+--   (rbxassetid:// from the game's own catalog data).
+--  * Reads real game data modules when present (Junkyards grades,
+--   garage slot grades, vehicle weights) and live player stats
+--   (Money / XP / Rank).
 --  * Custom inertial scroll physics, glass cards, toasts, bottom-sheet
 --    modals, live 4s rescans, catalog-backed vehicle identification.
 --  * ESP renders real Highlights + BillboardGuis from live config.
@@ -108,7 +115,8 @@ local THEMES = {
 local T = { name = "Ocean", A = THEMES[1].accent, A2 = THEMES[1].accent2, AD = THEMES[1].accent, AF = THEMES[1].accent, AS = THEMES[1].accent }
 
 -- forward-declared shell hooks (assigned in section 8)
-local BrandGrad, styleNav
+local BrandGrad, styleNav, ShadowGlow, Aurora, AuroraGrad
+local SolidChip, SolidChipStrk, SolidChipText
 
 local function themeByName(n)
         for _, th in ipairs(THEMES) do
@@ -127,6 +135,26 @@ local function applyTheme(name)
         T.AS = th.accent:Lerp(B.card, 0.52)  -- accent stroke
         if BrandGrad then
                 pcall(function() BrandGrad.Color = ColorSequence.new(T.A, T.AD) end)
+        end
+        if ShadowGlow then
+                pcall(function() ShadowGlow.BackgroundColor3 = T.A end)
+        end
+        if Aurora then
+                pcall(function()
+                        Aurora.BackgroundColor3 = T.A
+                        if AuroraGrad then
+                                AuroraGrad.Color = ColorSequence.new(
+                                        T.A:Lerp(Color3.fromRGB(16, 26, 44), 0.35),
+                                        Color3.fromRGB(5, 8, 14))
+                        end
+                end)
+        end
+        if SolidChip then
+                pcall(function()
+                        SolidChip.BackgroundColor3 = T.AF
+                        if SolidChipStrk then SolidChipStrk.Color = T.AS end
+                        if SolidChipText then SolidChipText.TextColor3 = T.A2 end
+                end)
         end
         if styleNav then
                 pcall(styleNav)
@@ -218,28 +246,106 @@ local CATALOG = {
         ["mercer-tk-lt"]            = { name = "Mercer TK-LT",           tier = 5, price = 4500000,  engine = "V12", profit = 0.1,  image = 108914036625515 },
 }
 
--- junk weights pulled from the game's own data modules when reachable
-local WEIGHTS = {}
+--═════════════════════════════════════════════════════════════════════════
+-- 4b · REAL GAME DATA (read-only, straight from ReplicatedStorage)
+--═════════════════════════════════════════════════════════════════════════
+-- The game ships its own shared data modules to the client. Reading them
+-- keeps every number on this pad real instead of guessed:
+--   Shared.Data.Junk.Junkyards       → junkyard grades (name / icon /
+--                                     RequiredNetworth / RequiredXP /
+--                                     TeleportFee / tier & vehicle weights)
+--   Shared.Data.General.Gen          → garage slot grades (Slots / Cost /
+--                                     DisplayName / Icon), starter money,
+--                                     inventory & VIP config
+-- Player stats live on the player as Money / XP / PlayTime (plus a Rank
+-- attribute that gates the game's Cmdr console).
+
+local YARD_GRADES = {}      -- { {grade,name,icon,networth,xp,fee} ... } sorted
+local GARAGE_GRADES = {}    -- { {key,name,icon,slots,cost,order} ... } sorted
+local STARTER_MONEY = nil
+local WEIGHTS = {}          -- slug → junkyard spawn weight (game data)
+
+local function pullWeights(cfg)
+        if safeType(cfg) == "table" and safeType(cfg.VehicleWeights) == "table" then
+                for vId, w in pairs(cfg.VehicleWeights) do
+                        if safeType(w) == "number" then WEIGHTS[vId] = w end
+                end
+        end
+end
+
 pcall(function()
         local shared = ReplicatedStorage:FindFirstChild("Shared")
         if not shared then return end
         local data = shared:FindFirstChild("Data")
         if not data then return end
+
+        -- junkyard grades
         local junk = data:FindFirstChild("Junk")
-        if not junk then return end
-        local yards = junk:FindFirstChild("Junkyards")
-        if not yards then return end
-        local JD = require(yards)
-        if safeType(JD) == "table" then
-                for _, cfg in pairs(JD) do
-                        if safeType(cfg) == "table" and safeType(cfg.VehicleWeights) == "table" then
-                                for vId, w in pairs(cfg.VehicleWeights) do
-                                        WEIGHTS[vId] = w
+        local yards = junk and junk:FindFirstChild("Junkyards")
+        if yards then
+                local JD = require(yards)
+                if safeType(JD) == "table" then
+                        local byGrade = JD.ByGrade or JD
+                        local grades = {}
+                        for g, cfg in pairs(byGrade) do
+                                local gn = tonumber(g)
+                                if gn and safeType(cfg) == "table" and safeType(cfg.DisplayName) == "string" then
+                                        grades[#grades + 1] = {
+                                                grade = gn,
+                                                name = cfg.DisplayName,
+                                                icon = (safeType(cfg.Icon) == "string") and cfg.Icon or nil,
+                                                networth = (safeType(cfg.RequiredNetworth) == "number") and cfg.RequiredNetworth or 0,
+                                                xp = (safeType(cfg.RequiredXP) == "number") and cfg.RequiredXP or 0,
+                                                fee = (safeType(cfg.TeleportFee) == "number") and cfg.TeleportFee or 0,
+                                        }
+                                        pullWeights(cfg)
                                 end
+                        end
+                        table.sort(grades, function(a, b) return a.grade < b.grade end)
+                        YARD_GRADES = grades
+                end
+        end
+
+        -- garage grades + starter money + inventory
+        local general = data:FindFirstChild("General")
+        local gen = general and general:FindFirstChild("Gen")
+        if gen then
+                local G = require(gen)
+                if safeType(G) == "table" then
+                        if safeType(G.Starter) == "table" and safeType(G.Starter.Money) == "number" then
+                                STARTER_MONEY = G.Starter.Money
+                        end
+                        local slots = (safeType(G.Garages) == "table") and G.Garages.Slots or nil
+                        if safeType(slots) == "table" then
+                                local out = {}
+                                for key, s in pairs(slots) do
+                                        if safeType(s) == "table" and safeType(s.DisplayName) == "string" then
+                                                out[#out + 1] = {
+                                                        key = key,
+                                                        name = s.DisplayName,
+                                                        icon = (safeType(s.Icon) == "string") and s.Icon or nil,
+                                                        slots = (safeType(s.Slots) == "number") and s.Slots or 0,
+                                                        cost = (safeType(s.Cost) == "number") and s.Cost or 0,
+                                                        order = (safeType(s.Order) == "number") and s.Order or 99,
+                                                }
+                                        end
+                                end
+                                table.sort(out, function(a, b) return a.order < b.order end)
+                                GARAGE_GRADES = out
                         end
                 end
         end
 end)
+
+-- catalog artwork helper ("rbxassetid://<id>" from an image id)
+local function imgURL(id)
+        if id and safeType(id) == "number" and id > 0 then
+                return "rbxassetid://" .. tostring(math.floor(id))
+        elseif id and safeType(id) == "string" and #id > 0 then
+                return id
+        end
+        return nil
+end
 
 local function norm(s)
         return (string.lower(tostring(s)):gsub("[%s%-_%.]", ""))
@@ -267,6 +373,7 @@ local TIER_COLOR = {
 local DEFAULTS = {
         theme = "Ocean",
         notifications = true,
+        vehicleImages = true,
         espEnabled = true,
         espHighlight = true,
         espBillboard = true,
@@ -308,7 +415,7 @@ local function loadConfig()
                         if data.theme == th.name then Config.theme = data.theme end
                 end
                 if safeType(data.notifications) == "boolean" then Config.notifications = data.notifications end
-                for _, k in ipairs({ "espEnabled", "espHighlight", "espBillboard", "buyableOnly" }) do
+                for _, k in ipairs({ "espEnabled", "espHighlight", "espBillboard", "buyableOnly", "vehicleImages" }) do
                         if safeType(data[k]) == "boolean" then Config[k] = data[k] end
                 end
                 for _, k in ipairs({ "maxDist", "maxLabels", "updateRate" }) do
@@ -401,30 +508,56 @@ local hoveredScroll = nil
 local ScrollTouched = 0   -- clock() of last drag movement (suppresses accidental taps)
 local InputLock = false   -- true while dragging a slider
 
-local function makeScroll(name, viewport, canvas)
+local function makeScroll(name, viewport, canvas, activeCheck)
         local st = {
                 name = name, viewport = viewport, canvas = canvas,
+                activeCheck = activeCheck or function() return true end,
                 target = 0, current = 0, dragVel = 0,
                 dragging = false, lastY = 0, lastT = 0,
         }
         ScrollStates[#ScrollStates + 1] = st
-        local function beginDrag(io)
-                if io.UserInputType == Enum.UserInputType.MouseButton1
-                or io.UserInputType == Enum.UserInputType.Touch then
-                        st.dragging = true
-                        st.dragVel = 0
-                        st.lastY = io.Position.Y
-                        st.lastT = clock()
-                end
-        end
-        viewport.InputBegan:Connect(beginDrag)
-        canvas.InputBegan:Connect(beginDrag)
         viewport.MouseEnter:Connect(function() hoveredScroll = st end)
         viewport.MouseLeave:Connect(function()
                 if hoveredScroll == st then hoveredScroll = nil end
         end)
         return st
 end
+
+-- Global drag hit-testing: one handler for PC mouse AND Android/iOS touch.
+-- Touching a list ANYWHERE (even on top of a card, toggle or button) starts
+-- a scroll drag on the deepest visible scroll viewport that contains the
+-- touch point. Deferred a tick so slider rows (which grab InputLock first)
+-- always win the gesture.
+bind(UserInputService.InputBegan, function(io)
+        local t = io.UserInputType
+        if t ~= Enum.UserInputType.MouseButton1
+        and t ~= Enum.UserInputType.Touch then
+                return
+        end
+        task.defer(function()
+                if not Alive or InputLock then return end
+                local x = io.Position.X
+                local y = io.Position.Y
+                for _, st in ipairs(ScrollStates) do
+                        if st.dragging then
+                                return   -- a gesture is already active
+                        end
+                        if st.activeCheck() and st.viewport.Parent then
+                                local ap = st.viewport.AbsolutePosition
+                                local as = st.viewport.AbsoluteSize
+                                if as.X > 0 and as.Y > 0
+                                and x >= ap.X and x <= ap.X + as.X
+                                and y >= ap.Y and y <= ap.Y + as.Y then
+                                        st.dragging = true
+                                        st.dragVel = 0
+                                        st.lastY = y
+                                        st.lastT = clock()
+                                        return
+                                end
+                        end
+                end
+        end)
+end)
 
 -- wheel + drag movement (single global handler)
 bind(UserInputService.InputChanged, function(io)
@@ -585,10 +718,10 @@ local Root = mk(PlayerGui, "ScreenGui", {
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 })
 
--- viewport geometry (tablet form factor: 3:4 portrait, iPad-Air-like,
--- width = min(600, vw*0.36)). The whole interface is authored on a fixed
--- 460-wide design canvas and rendered through a UIScale, so widget
--- literals stay resolution-independent while the body gets bigger and
+-- viewport geometry (iPad Pro M2-class form factor: 1:1.4 portrait,
+-- width = min(760, vw*0.46)). The whole interface is authored on a fixed
+-- 560-wide design canvas and rendered through a UIScale, so widget
+-- literals stay resolution-independent while the body is much bigger and
 -- wider than the old 9:19.5 phone.
 local vpW, vpH = 1920, 1080
 pcall(function()
@@ -599,20 +732,19 @@ pcall(function()
         end
 end)
 
-local DESIGN_W = 460                                   -- design canvas width
-local padW = math.min(600, math.floor(vpW * 0.36 + 0.5))
-local padH = math.floor(padW * 4 / 3 + 0.5)
-if padH > vpH - 40 then
-        local k = (vpH - 40) / padH
+local DESIGN_W = 560                                   -- design canvas width
+local padW = math.min(760, math.floor(vpW * 0.46 + 0.5))
+local padH = math.floor(padW * 1.4 + 0.5)
+if padH > vpH - 32 then
+        local k = (vpH - 32) / padH
         padH = math.floor(padH * k)
         padW = math.floor(padW * k)
 end
--- the screen sits 12px inside the bezel on every side, so the design
+-- the screen sits 14px inside the bezel on every side, so the design
 -- canvas is scaled to the *inner* width; its height is derived from the
--- inner height (~613 design rows on a 3:4 body) so bottom-anchored
--- chrome sits flush with the screen edge
-UI_SCALE = (padW - 24) / DESIGN_W
-local DESIGN_H = math.floor((padH - 24) / UI_SCALE + 0.5)
+-- inner height so bottom-anchored chrome sits flush with the screen edge
+UI_SCALE = (padW - 28) / DESIGN_W
+local DESIGN_H = math.floor((padH - 28) / UI_SCALE + 0.5)
 
 local padOpen = false
 local currentPage = "dashboard"
@@ -626,23 +758,32 @@ local Pad = mk(Root, "Frame", {
         ZIndex = 10,
 })
 
--- drop shadows (two layers)
+-- ambient accent glow behind the body (theme-tinted, like the reference
+-- shell's 0 0 70px accent halo) plus a two-layer deep drop shadow
+ShadowGlow = mk(Pad, "Frame", {
+        BackgroundColor3 = T.A,
+        BackgroundTransparency = 0.955,
+        Size = UDim2.new(1, 150, 1, 150),
+        Position = UDim2.new(0, -75, 0, -75),
+        ZIndex = 0,
+})
+crn(ShadowGlow, 110)
 local shadow1 = mk(Pad, "Frame", {
         BackgroundColor3 = Color3.new(0, 0, 0),
-        BackgroundTransparency = 0.88,
-        Size = UDim2.new(1, 44, 1, 44),
-        Position = UDim2.new(0, -22, 0, 0),
+        BackgroundTransparency = 0.9,
+        Size = UDim2.new(1, 120, 1, 120),
+        Position = UDim2.new(0, -60, 0, 8),
         ZIndex = 1,
 })
-crn(shadow1, 64)
+crn(shadow1, 90)
 local shadow2 = mk(Pad, "Frame", {
         BackgroundColor3 = Color3.new(0, 0, 0),
-        BackgroundTransparency = 0.78,
-        Size = UDim2.new(1, 44, 1, 44),
-        Position = UDim2.new(0, -22, 0, 18),
+        BackgroundTransparency = 0.8,
+        Size = UDim2.new(1, 66, 1, 66),
+        Position = UDim2.new(0, -33, 0, 22),
         ZIndex = 2,
 })
-crn(shadow2, 64)
+crn(shadow2, 60)
 
 -- bezel + screen
 local Bezel = mk(Pad, "Frame", {
@@ -650,20 +791,32 @@ local Bezel = mk(Pad, "Frame", {
         Size = UDim2.new(1, 0, 1, 0),
         ZIndex = 3,
 })
-crn(Bezel, 42)
+crn(Bezel, 56)
 strk(Bezel, Color3.fromRGB(42, 46, 55), 1, 0.4)
+grad(Bezel, Color3.fromRGB(24, 24, 30), Color3.fromRGB(12, 12, 16), 90)
 
 local Screen = mk(Bezel, "Frame", {
-        Position = UDim2.fromOffset(12, 12),
-        Size = UDim2.new(1, -24, 1, -24),
+        Position = UDim2.fromOffset(14, 14),
+        Size = UDim2.new(1, -28, 1, -28),
         BackgroundColor3 = B.card2,
         ClipsDescendants = true,
         ZIndex = 4,
 })
-crn(Screen, 32)
-grad(Screen, Color3.fromRGB(11, 17, 28), Color3.fromRGB(5, 7, 12), 90)
+crn(Screen, 44)
+grad(Screen, Color3.fromRGB(11, 17, 28), Color3.fromRGB(4, 6, 10), 90)
 
--- design root: renders the fixed 460-wide design canvas at UI_SCALE,
+-- top-of-screen aurora wash (theme-tinted, fades down into the base
+-- gradient — matches the reference shell's dark blue backdrop glow)
+Aurora = mk(Screen, "Frame", {
+        BackgroundColor3 = T.A,
+        BackgroundTransparency = 0.93,
+        Size = UDim2.new(1, 0, 0, 190),
+        ZIndex = 4,
+})
+crn(Aurora, 44)
+AuroraGrad = grad(Aurora, T.A:Lerp(Color3.fromRGB(16, 26, 44), 0.35), Color3.fromRGB(5, 8, 14), 90)
+
+-- design root: renders the fixed 560-wide design canvas at UI_SCALE,
 -- filling the inner screen edge to edge
 local DesignRoot = mk(Screen, "Frame", {
         BackgroundTransparency = 1,
@@ -672,22 +825,30 @@ local DesignRoot = mk(Screen, "Frame", {
 })
 mk(DesignRoot, "UIScale", { Scale = UI_SCALE })
 
--- notch / dynamic island (slimmer on the wider tablet body)
-local Notch = mk(DesignRoot, "Frame", {
+-- iPad-style front camera module (small centered housing + lens dot)
+local CamHousing = mk(DesignRoot, "Frame", {
         BackgroundColor3 = Color3.fromRGB(2, 2, 4),
         AnchorPoint = Vector2.new(0.5, 0),
-        Position = UDim2.new(0.5, 0, 0, 7),
-        Size = UDim2.fromOffset(84, 18),
+        Position = UDim2.new(0.5, 0, 0, 6),
+        Size = UDim2.fromOffset(30, 13),
         ZIndex = 60,
 })
-crn(Notch, 9)
-local camDot = mk(Notch, "Frame", {
-        BackgroundColor3 = Color3.fromRGB(28, 40, 58),
+crn(CamHousing, 7)
+strk(CamHousing, Color3.fromRGB(30, 36, 46), 1, 0.5)
+local camDot = mk(CamHousing, "Frame", {
+        BackgroundColor3 = Color3.fromRGB(38, 54, 78),
         AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -8, 0.5, 0),
-        Size = UDim2.fromOffset(6, 6),
+        Position = UDim2.new(1, -6, 0.5, 0),
+        Size = UDim2.fromOffset(7, 7),
 })
-crn(camDot, 3)
+crn(camDot, 4)
+local camGlint = mk(camDot, "Frame", {
+        BackgroundColor3 = Color3.fromRGB(120, 170, 220),
+        BackgroundTransparency = 0.45,
+        Position = UDim2.fromOffset(1, 1),
+        Size = UDim2.fromOffset(2, 2),
+})
+crn(camGlint, 1)
 
 -- status bar
 local StatusBar = mk(DesignRoot, "Frame", {
@@ -751,6 +912,24 @@ label(TopBar, {
         TextColor3 = B.muted,
         Position = UDim2.fromOffset(54, 24),
         Size = UDim2.fromOffset(180, 9),
+})
+-- SOLID build chip next to the wordmark (like the reference shell)
+SolidChip = mk(TopBar, "Frame", {
+        BackgroundColor3 = T.AF,
+        Position = UDim2.fromOffset(112, 9),
+        Size = UDim2.fromOffset(44, 14),
+        ZIndex = 41,
+})
+crn(SolidChip, 7)
+SolidChipStrk = strk(SolidChip, T.AS, 1, 0.3)
+SolidChipText = label(SolidChip, {
+        Text = "SOLID",
+        Font = Enum.Font.GothamBold,
+        TextSize = 7,
+        TextColor3 = T.A2,
+        Size = UDim2.new(1, 0, 1, 0),
+        TextXAlignment = Enum.TextXAlignment.Center,
+        TextYAlignment = Enum.TextYAlignment.Center,
 })
 local GearBtn = mk(TopBar, "TextButton", {
         BackgroundColor3 = B.card,
@@ -963,7 +1142,9 @@ mk(ModalBody, "UIListLayout", {
         Padding = UDim.new(0, 6),
         SortOrder = Enum.SortOrder.LayoutOrder,
 })
-local ModalScrollState = makeScroll("modal", ModalViewport, ModalBody)
+local ModalScrollState = makeScroll("modal", ModalViewport, ModalBody, function()
+        return ModalBackdrop.Visible
+end)
 
 --═════════════════════════════════════════════════════════════════════════
 -- 9 · PAGE SHELLS (6 scrollable pages)
@@ -991,7 +1172,9 @@ local function createPage(name)
                 Padding = UDim.new(0, 8),
                 SortOrder = Enum.SortOrder.LayoutOrder,
         })
-        local st = makeScroll(name, viewport, canvas)
+        local st = makeScroll(name, viewport, canvas, function()
+                return frame.Visible
+        end)
         Pages[name] = { frame = frame, viewport = viewport, canvas = canvas, scroll = st }
         return Pages[name]
 end
@@ -1406,12 +1589,12 @@ local function statusColor(status)
         return B.dim
 end
 
--- vehicle card (tier tile + name + meta + status pill, tap → modal)
+-- vehicle card (catalog artwork + name + meta + status pill, tap → modal)
 local function vehicleCard(parent, e, order, onTap)
         local card = mk(parent, "TextButton", {
                 BackgroundColor3 = B.card,
                 BackgroundTransparency = 0.2,
-                Size = UDim2.new(1, 0, 0, 46),
+                Size = UDim2.new(1, 0, 0, 58),
                 LayoutOrder = order or 0,
                 Text = "",
                 AutoButtonColor = false,
@@ -1420,16 +1603,46 @@ local function vehicleCard(parent, e, order, onTap)
         crn(card, 12)
         strk(card, B.line, 1, 0.2)
 
-        local tile = mk(card, "Frame", {
-                BackgroundColor3 = e.color:Lerp(B.card2, 0.72),
-                Position = UDim2.fromOffset(8, 8),
-                Size = UDim2.fromOffset(30, 30),
+        -- artwork slot: the vehicle's real catalog image asset
+        local art = mk(card, "Frame", {
+                BackgroundColor3 = e.color:Lerp(B.card2, 0.78),
+                Position = UDim2.fromOffset(8, 9),
+                Size = UDim2.fromOffset(78, 40),
         })
-        crn(tile, 8)
-        label(tile, {
-                Text = "T" .. e.tier,
+        crn(art, 8)
+        local url = imgURL(Config.vehicleImages and e.image or nil)
+        if url then
+                mk(art, "ImageLabel", {
+                        BackgroundTransparency = 1,
+                        Size = UDim2.new(1, 0, 1, 0),
+                        Image = url,
+                        ScaleType = Enum.ScaleType.Fit,
+                        ImageTransparency = 0.05,
+                })
+        else
+                label(art, {
+                        Text = "T" .. e.tier,
+                        Font = Enum.Font.GothamBlack,
+                        TextSize = 15,
+                        TextColor3 = e.color,
+                        Size = UDim2.new(1, 0, 1, 0),
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                        TextYAlignment = Enum.TextYAlignment.Center,
+                })
+        end
+        -- tier badge overlapping the artwork corner
+        local tBadge = mk(card, "Frame", {
+                BackgroundColor3 = Color3.new(0, 0, 0),
+                BackgroundTransparency = 0.35,
+                Position = UDim2.fromOffset(8, 37),
+                Size = UDim2.fromOffset(22, 12),
+                ZIndex = 3,
+        })
+        crn(tBadge, 4)
+        label(tBadge, {
+                Text = "TIER " .. e.tier,
                 Font = Enum.Font.GothamBold,
-                TextSize = 10,
+                TextSize = 7,
                 TextColor3 = e.color,
                 Size = UDim2.new(1, 0, 1, 0),
                 TextXAlignment = Enum.TextXAlignment.Center,
@@ -1439,8 +1652,8 @@ local function vehicleCard(parent, e, order, onTap)
                 Text = e.name,
                 Font = Enum.Font.GothamBold,
                 TextSize = 11,
-                Position = UDim2.fromOffset(46, 6),
-                Size = UDim2.new(1, -46 - 64, 0, 13),
+                Position = UDim2.fromOffset(96, 7),
+                Size = UDim2.new(1, -96 - 64, 0, 13),
                 TextTruncate = Enum.TextTruncate.AtEnd,
         })
         local meta = fmtDist(e.dist) .. "  ·  " .. fmtPrice(e.price)
@@ -1449,15 +1662,15 @@ local function vehicleCard(parent, e, order, onTap)
                 Text = meta,
                 TextSize = 8,
                 TextColor3 = B.dim,
-                Position = UDim2.fromOffset(46, 21),
-                Size = UDim2.new(1, -46 - 64, 0, 10),
+                Position = UDim2.fromOffset(96, 23),
+                Size = UDim2.new(1, -96 - 64, 0, 10),
                 TextTruncate = Enum.TextTruncate.AtEnd,
         })
         local sc = statusColor(e.status)
         local pill = mk(card, "Frame", {
                 BackgroundColor3 = sc:Lerp(B.card2, 0.82),
                 AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, -8, 0, 7),
+                Position = UDim2.new(1, -8, 0, 10),
                 Size = UDim2.fromOffset(52, 14),
         })
         crn(pill, 4)
@@ -1477,7 +1690,7 @@ local function vehicleCard(parent, e, order, onTap)
                         TextSize = 7,
                         TextColor3 = B.green,
                         AnchorPoint = Vector2.new(1, 0),
-                        Position = UDim2.new(1, -8, 0, 25),
+                        Position = UDim2.new(1, -8, 0, 28),
                         Size = UDim2.fromOffset(52, 9),
                         TextXAlignment = Enum.TextXAlignment.Right,
                 })
@@ -1487,6 +1700,111 @@ local function vehicleCard(parent, e, order, onTap)
         end)
         addHover(card, 0.03)
         return card
+end
+
+-- compact grid card (2 per row on the wide tablet canvas, artwork on top)
+local function vehicleGridCard(cell, e, onTap)
+        local card = mk(cell, "TextButton", {
+                BackgroundColor3 = B.card,
+                BackgroundTransparency = 0.2,
+                Size = UDim2.new(1, 0, 1, 0),
+                Text = "",
+                AutoButtonColor = false,
+        })
+        grad(card, B.card, B.card2, 90)
+        crn(card, 12)
+        strk(card, B.line, 1, 0.2)
+
+        local art = mk(card, "Frame", {
+                BackgroundColor3 = e.color:Lerp(B.card2, 0.82),
+                Position = UDim2.fromOffset(6, 6),
+                Size = UDim2.new(1, -12, 0, 62),
+        })
+        crn(art, 9)
+        local url = imgURL(Config.vehicleImages and e.image or nil)
+        if url then
+                mk(art, "ImageLabel", {
+                        BackgroundTransparency = 1,
+                        Size = UDim2.new(1, 0, 1, 0),
+                        Image = url,
+                        ScaleType = Enum.ScaleType.Fit,
+                        ImageTransparency = 0.05,
+                })
+        else
+                label(art, {
+                        Text = "T" .. e.tier,
+                        Font = Enum.Font.GothamBlack,
+                        TextSize = 20,
+                        TextColor3 = e.color,
+                        Size = UDim2.new(1, 0, 1, 0),
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                        TextYAlignment = Enum.TextYAlignment.Center,
+                })
+        end
+        -- live status dot on the artwork corner
+        local sc = statusColor(e.status)
+        local dot = mk(art, "Frame", {
+                BackgroundColor3 = sc,
+                AnchorPoint = Vector2.new(1, 1),
+                Position = UDim2.new(1, -6, 1, -6),
+                Size = UDim2.fromOffset(7, 7),
+                ZIndex = 3,
+        })
+        crn(dot, 4)
+        label(card, {
+                Text = e.name,
+                Font = Enum.Font.GothamBold,
+                TextSize = 10,
+                Position = UDim2.fromOffset(6, 72),
+                Size = UDim2.new(1, -12, 0, 12),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        label(card, {
+                Text = fmtPrice(e.price) .. "  ·  TIER " .. e.tier,
+                Font = Enum.Font.GothamBold,
+                TextSize = 8,
+                TextColor3 = T.A2,
+                Position = UDim2.fromOffset(6, 86),
+                Size = UDim2.new(1, -12, 0, 10),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        label(card, {
+                Text = fmtDist(e.dist) .. (e.owned and "  ·  OWNED" or ""),
+                TextSize = 8,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(6, 98),
+                Size = UDim2.new(1, -12, 0, 10),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        card.MouseButton1Click:Connect(function()
+                if onTap and tapOk() then pcall(onTap, e) end
+        end)
+        addHover(card, 0.03)
+        return card
+end
+
+-- lay a list out as fixed-height rows of N cells (fills the wide canvas)
+local function gridRows(parent, list, cols, rowH, order0, buildCell)
+        local i = 0
+        while i < #list do
+                local row = mk(parent, "Frame", {
+                        BackgroundTransparency = 1,
+                        Size = UDim2.new(1, 0, 0, rowH),
+                        LayoutOrder = order0 + math.floor(i / cols) + 1,
+                })
+                for c = 1, cols do
+                        i = i + 1
+                        local e = list[i]
+                        if e then
+                                local cell = mk(row, "Frame", {
+                                        BackgroundTransparency = 1,
+                                        Position = UDim2.new((c - 1) / cols, (c == 1) and 0 or 5, 0, 0),
+                                        Size = UDim2.new(1 / cols, -5, 1, 0),
+                                })
+                                buildCell(cell, e)
+                        end
+                end
+        end
 end
 
 -- hero banner
@@ -1804,6 +2122,7 @@ local GarageDetected = false
 local Notifications = {}
 local Stats = {
         balance = nil, balanceSrc = nil, netWorth = nil,
+        xp = nil, xpSrc = nil, playtime = nil, rank = nil,
         tracked = 0, yardCount = 0, junkValue = 0, cheapest = nil, avgPrice = 0,
         garageValue = 0, closest = nil, tierCounts = { 0, 0, 0, 0, 0 },
 }
@@ -1989,6 +2308,7 @@ local function makeEntry(model, slug)
                 price = info and info.price or 0,
                 engine = info and info.engine or nil,
                 profit = info and info.profit or nil,
+                image = info and info.image or nil,
                 color = TIER_COLOR[tier] or TIER_COLOR[0],
                 weight = WEIGHTS[slug],
                 root = nil,
@@ -2064,24 +2384,33 @@ local function computeStatus(e, now)
         return "PARKED", "stationary"
 end
 
--- balance from leaderstats or player attributes
-local function readBalance()
+-- balance + stats from leaderstats values or player attributes
+-- (the game exposes Money / XP / PlayTime plus a Rank attribute that gates
+-- its Cmdr console)
+local function readStat(names)
         local ls = LP:FindFirstChild("leaderstats")
         if ls then
                 for _, v in ipairs(ls:GetChildren()) do
                         if v:IsA("IntValue") or v:IsA("NumberValue") then
-                                local n = string.lower(v.Name)
-                                if n == "cash" or n == "money" or n == "balance" or n == "coins" or n == "funds" then
-                                        return v.Value, "leaderstats." .. v.Name
+                                for _, n in ipairs(names) do
+                                        if string.lower(v.Name) == string.lower(n) then
+                                                return v.Value, "leaderstats." .. v.Name
+                                        end
                                 end
                         end
                 end
         end
-        local attr = LP:GetAttribute("Cash") or LP:GetAttribute("Money") or LP:GetAttribute("Balance")
-        if safeType(attr) == "number" then
-                return attr, "player attribute"
+        for _, n in ipairs(names) do
+                local a = LP:GetAttribute(n)
+                if safeType(a) == "number" then
+                        return a, "attribute " .. n
+                end
         end
         return nil, nil
+end
+
+local function readBalance()
+        return readStat({ "Cash", "Money", "Balance", "Coins", "Funds" })
 end
 
 --═════════════════════════════════════════════════════════════════════════
@@ -2195,6 +2524,13 @@ function refreshData()
         local bal, src = readBalance()
         Stats.balance = bal
         Stats.balanceSrc = src
+        local xp, xpsrc = readStat({ "XP" })
+        Stats.xp = xp
+        Stats.xpSrc = xpsrc
+        local pt = readStat({ "PlayTime" })
+        Stats.playtime = pt
+        local rank = LP:GetAttribute("Rank")
+        Stats.rank = (safeType(rank) == "number") and rank or nil
         local garage = {}
         for _, e in ipairs(list) do
                 if e.owned then garage[#garage + 1] = e end
@@ -2350,6 +2686,7 @@ end
 local PageBuilders = {}
 local vehicleQuery = ""
 local vehicleSort = "distance"
+local vehicleTierFilter = "all"
 
 local function clearCanvas(cv)
         for _, ch in ipairs(cv:GetChildren()) do
@@ -2415,12 +2752,106 @@ PageBuilders.dashboard = function(cv)
                 { "CLOSEST",   cStr, cSub },
         }, 10)
 
-        sectionHead(cv, "Vehicle tracker", "NEAREST 3", 20)
+        -- junkyard access: the game's own grade data, gated by live net worth
+        sectionHead(cv, "Junkyard access", "GAME GRADE DATA", 20)
+        if #YARD_GRADES > 0 then
+                local worth = Stats.netWorth or Stats.balance
+                local yc = glassCard(cv, #YARD_GRADES * 46 + 12, 21)
+                for i, yg in ipairs(YARD_GRADES) do
+                        local row = mk(yc, "Frame", {
+                                BackgroundTransparency = 1,
+                                Size = UDim2.new(1, 0, 0, 42),
+                                LayoutOrder = i,
+                        })
+                        local icon = mk(row, "Frame", {
+                                BackgroundColor3 = B.card2,
+                                BackgroundTransparency = 0.1,
+                                Position = UDim2.fromOffset(0, 1),
+                                Size = UDim2.fromOffset(40, 40),
+                        })
+                        crn(icon, 9)
+                        strk(icon, B.line, 1, 0.25)
+                        local icUrl = imgURL(yg.icon)
+                        if icUrl then
+                                mk(icon, "ImageLabel", {
+                                        BackgroundTransparency = 1,
+                                        Size = UDim2.new(1, -6, 1, -6),
+                                        Position = UDim2.fromOffset(3, 3),
+                                        Image = icUrl,
+                                        ScaleType = Enum.ScaleType.Fit,
+                                })
+                        else
+                                label(icon, {
+                                        Text = "G" .. yg.grade,
+                                        Font = Enum.Font.GothamBlack,
+                                        TextSize = 12,
+                                        TextColor3 = B.muted,
+                                        Size = UDim2.new(1, 0, 1, 0),
+                                        TextXAlignment = Enum.TextXAlignment.Center,
+                                        TextYAlignment = Enum.TextYAlignment.Center,
+                                })
+                        end
+                        local short = string.gsub(yg.name, " Junkyard$", "")
+                        label(row, {
+                                Text = string.upper(short),
+                                Font = Enum.Font.GothamBold,
+                                TextSize = 10,
+                                Position = UDim2.fromOffset(50, 3),
+                                Size = UDim2.new(1, -50 - 92, 0, 12),
+                                TextTruncate = Enum.TextTruncate.AtEnd,
+                        })
+                        local req = "net worth " .. fmtPrice(yg.networth) .. "  ·  XP " .. fmtPrice(yg.xp)
+                        if yg.fee > 0 then req = req .. "  ·  fee " .. fmtPrice(yg.fee) end
+                        label(row, {
+                                Text = req,
+                                TextSize = 8,
+                                TextColor3 = B.dim,
+                                Position = UDim2.fromOffset(50, 17),
+                                Size = UDim2.new(1, -50 - 92, 0, 10),
+                                TextTruncate = Enum.TextTruncate.AtEnd,
+                        })
+                        local unlocked
+                        if worth then
+                                unlocked = (worth >= yg.networth)
+                        end
+                        local pTxt, pCol
+                        if unlocked == nil then
+                                pTxt = "CHECK"
+                                pCol = B.amber
+                        elseif unlocked then
+                                pTxt = "UNLOCKED"
+                                pCol = B.green
+                        else
+                                pTxt = "LOCKED"
+                                pCol = B.red
+                        end
+                        local pill = mk(row, "Frame", {
+                                BackgroundColor3 = pCol:Lerp(B.card2, 0.82),
+                                AnchorPoint = Vector2.new(1, 0),
+                                Position = UDim2.new(1, 0, 0, 12),
+                                Size = UDim2.fromOffset(84, 15),
+                        })
+                        crn(pill, 5)
+                        label(pill, {
+                                Text = pTxt,
+                                Font = Enum.Font.GothamBold,
+                                TextSize = 8,
+                                TextColor3 = pCol,
+                                Size = UDim2.new(1, 0, 1, 0),
+                                TextXAlignment = Enum.TextXAlignment.Center,
+                                TextYAlignment = Enum.TextYAlignment.Center,
+                        })
+                end
+        else
+                emptyState(cv, "Junkyard grade data unavailable on this executor — the game's Shared data modules were not reachable.", 21)
+        end
+
+        sectionHead(cv, "Vehicle tracker", "NEAREST 3", 30)
         if #Vehicles == 0 then
-                emptyState(cv, "No vehicles detected in Workspace yet. The tracker fills automatically as cars spawn.", 21)
+                emptyState(cv, "No vehicles detected in Workspace yet. The tracker fills automatically as cars spawn.", 31)
         else
                 for i = 1, math.min(3, #Vehicles) do
-                        vehicleCard(cv, Vehicles[i], 20 + i, openVehicleModal)
+                        vehicleCard(cv, Vehicles[i], 30 + i, openVehicleModal)
                 end
         end
 
@@ -2430,12 +2861,14 @@ PageBuilders.dashboard = function(cv)
         local caps = {
                 { "Vehicle tracking",   Stats.tracked > 0 and "LIVE" or "PARTIAL" },
                 { "Catalog pricing",    "LIVE" },
+                { "Catalog artwork",    "LIVE" },
                 { "Vehicle weights",    weightsLive and "LIVE" or "UNAVAILABLE" },
+                { "Junkyard grades",    #YARD_GRADES > 0 and "LIVE" or "UNAVAILABLE" },
                 { "Junkyard detection", Stats.yardCount > 0 and "LIVE" or "PARTIAL" },
                 { "Garage inventory",   GarageDetected and "LIVE" or "UNAVAILABLE" },
                 { "Player balance",     Stats.balance and "LIVE" or "UNAVAILABLE" },
         }
-        local capCard = glassCard(cv, #caps * 20 + 36, 41)
+        local capCard = glassCard(cv, #caps * 24 + 12, 41)
         for i, c in ipairs(caps) do
                 capabilityRow(capCard, c[1], c[2], i)
         end
@@ -2455,6 +2888,7 @@ end
 --═════════════════════════════════════════════════════════════════════════
 local function filterVehicles()
         local q = string.lower(vehicleQuery or "")
+        local tf = vehicleTierFilter
         local out = {}
         for _, e in ipairs(Vehicles) do
                 local match = true
@@ -2462,12 +2896,20 @@ local function filterVehicles()
                         local hay = string.lower(e.name .. " t" .. e.tier .. " tier" .. e.tier)
                         if not hay:find(q, 1, true) then match = false end
                 end
+                if match and tf ~= "all" then
+                        if e.tier ~= tonumber(tf) then match = false end
+                end
                 if match then out[#out + 1] = e end
         end
         if vehicleSort == "name" then
                 table.sort(out, function(a, b) return string.lower(a.name) < string.lower(b.name) end)
         elseif vehicleSort == "price" then
                 table.sort(out, function(a, b) return a.price > b.price end)
+        elseif vehicleSort == "tier" then
+                table.sort(out, function(a, b)
+                        if a.tier ~= b.tier then return a.tier > b.tier end
+                        return a.dist < b.dist
+                end)
         else
                 table.sort(out, function(a, b) return a.dist < b.dist end)
         end
@@ -2489,11 +2931,11 @@ local function rebuildVehiclesList()
         if #list == 0 then
                 emptyState(cv, Stats.tracked == 0
                         and "No vehicles detected in Workspace yet."
-                        or "No vehicles match this search.", 2)
+                        or "No vehicles match this search or filter.", 2)
         else
-                for i, e in ipairs(list) do
-                        vehicleCard(cv, e, 2 + i, openVehicleModal)
-                end
+                gridRows(cv, list, 2, 116, 2, function(cell, e)
+                        vehicleGridCard(cell, e, openVehicleModal)
+                end)
         end
 end
 
@@ -2504,40 +2946,95 @@ PageBuilders.vehicles = function(cv)
                 rebuildVehiclesList()
         end)
 
+        -- sort segmented control (restyles itself on every change)
         local sortRow = mk(cv, "Frame", {
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 26),
                 LayoutOrder = 3,
         })
-        local defs = { { "distance", "DISTANCE" }, { "name", "NAME" }, { "price", "PRICE" } }
+        local defs = { { "distance", "DISTANCE" }, { "name", "NAME" }, { "price", "PRICE" }, { "tier", "TIER" } }
+        local sortBtns = {}
+        local function restyleSort()
+                for i, b in ipairs(sortBtns) do
+                        local active = (vehicleSort == defs[i][1])
+                        b.BackgroundColor3 = active and T.AF or B.card2
+                        b.BackgroundTransparency = active and 0.5 or 0.1
+                        b.TextColor3 = active and T.A2 or B.muted
+                        local s = b:FindFirstChildOfClass("UIStroke")
+                        if s then s.Color = active and T.AS or B.line end
+                end
+        end
         for i, d in ipairs(defs) do
-                local active = (vehicleSort == d[1])
                 local b = mk(sortRow, "TextButton", {
-                        BackgroundColor3 = active and T.AF or B.card2,
-                        BackgroundTransparency = active and 0.5 or 0.1,
-                        Position = UDim2.new((i - 1) * 0.335, 0, 0, 0),
-                        Size = UDim2.new(0.33, 0, 1, 0),
+                        BackgroundColor3 = (vehicleSort == d[1]) and T.AF or B.card2,
+                        BackgroundTransparency = (vehicleSort == d[1]) and 0.5 or 0.1,
+                        Position = UDim2.new((i - 1) * 0.25, 0, 0, 0),
+                        Size = UDim2.new(0.245, 0, 1, 0),
                         Text = d[2],
                         Font = Enum.Font.GothamBold,
                         TextSize = 8,
-                        TextColor3 = active and T.A2 or B.muted,
+                        TextColor3 = (vehicleSort == d[1]) and T.A2 or B.muted,
                         AutoButtonColor = false,
                 })
                 crn(b, 8)
-                strk(b, active and T.AS or B.line, 1, 0.2)
+                strk(b, (vehicleSort == d[1]) and T.AS or B.line, 1, 0.2)
                 addHover(b, 0.04)
                 b.MouseButton1Click:Connect(function()
                         if not tapOk() then return end
                         vehicleSort = d[1]
+                        restyleSort()
                         rebuildVehiclesList()
                 end)
+                sortBtns[#sortBtns + 1] = b
+        end
+
+        -- tier filter chips (ALL / T1..T5)
+        local tierRow = mk(cv, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 22),
+                LayoutOrder = 4,
+        })
+        local tierDefs = { { "all", "ALL" }, { "1", "T1" }, { "2", "T2" }, { "3", "T3" }, { "4", "T4" }, { "5", "T5" } }
+        local tierBtns = {}
+        local function restyleTier()
+                for i, b in ipairs(tierBtns) do
+                        local active = (vehicleTierFilter == tierDefs[i][1])
+                        b.BackgroundColor3 = active and T.AF or B.card2
+                        b.BackgroundTransparency = active and 0.5 or 0.1
+                        b.TextColor3 = active and T.A2 or B.muted
+                        local s = b:FindFirstChildOfClass("UIStroke")
+                        if s then s.Color = active and T.AS or B.line end
+                end
+        end
+        for i, d in ipairs(tierDefs) do
+                local b = mk(tierRow, "TextButton", {
+                        BackgroundColor3 = (vehicleTierFilter == d[1]) and T.AF or B.card2,
+                        BackgroundTransparency = (vehicleTierFilter == d[1]) and 0.5 or 0.1,
+                        Position = UDim2.new((i - 1) / 6, 0, 0, 0),
+                        Size = UDim2.new(1 / 6, -2, 1, 0),
+                        Text = d[2],
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 8,
+                        TextColor3 = (vehicleTierFilter == d[1]) and T.A2 or B.muted,
+                        AutoButtonColor = false,
+                })
+                crn(b, 6)
+                strk(b, (vehicleTierFilter == d[1]) and T.AS or B.line, 1, 0.2)
+                addHover(b, 0.04)
+                b.MouseButton1Click:Connect(function()
+                        if not tapOk() then return end
+                        vehicleTierFilter = d[1]
+                        restyleTier()
+                        rebuildVehiclesList()
+                end)
+                tierBtns[#tierBtns + 1] = b
         end
 
         vehiclesListContainer = mk(cv, "Frame", {
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 0),
                 AutomaticSize = Enum.AutomaticSize.Y,
-                LayoutOrder = 4,
+                LayoutOrder = 5,
         })
         mk(vehiclesListContainer, "UIListLayout", {
                 Padding = UDim.new(0, 8),
@@ -2568,49 +3065,60 @@ PageBuilders.deals = function(cv)
                 end
         end
         if featured then
-                local fc = glassCard(cv, 104, 11)
+                local fc = glassCard(cv, 118, 11)
                 local headRow = mk(fc, "Frame", {
                         BackgroundTransparency = 1,
                         Size = UDim2.new(1, 0, 0, 52),
                         LayoutOrder = 1,
                 })
-                local tile = mk(headRow, "Frame", {
-                        BackgroundColor3 = featured.color:Lerp(B.card2, 0.72),
-                        Position = UDim2.fromOffset(8, 4),
-                        Size = UDim2.fromOffset(34, 34),
+                local art = mk(headRow, "Frame", {
+                        BackgroundColor3 = featured.color:Lerp(B.card2, 0.78),
+                        Position = UDim2.fromOffset(0, 2),
+                        Size = UDim2.fromOffset(84, 46),
                 })
-                crn(tile, 8)
-                label(tile, {
-                        Text = "T" .. featured.tier,
-                        Font = Enum.Font.GothamBold,
-                        TextSize = 11,
-                        TextColor3 = featured.color,
-                        Size = UDim2.new(1, 0, 1, 0),
-                        TextXAlignment = Enum.TextXAlignment.Center,
-                        TextYAlignment = Enum.TextYAlignment.Center,
-                })
+                crn(art, 9)
+                local fUrl = imgURL(Config.vehicleImages and featured.image or nil)
+                if fUrl then
+                        mk(art, "ImageLabel", {
+                                BackgroundTransparency = 1,
+                                Size = UDim2.new(1, 0, 1, 0),
+                                Image = fUrl,
+                                ScaleType = Enum.ScaleType.Fit,
+                                ImageTransparency = 0.05,
+                        })
+                else
+                        label(art, {
+                                Text = "T" .. featured.tier,
+                                Font = Enum.Font.GothamBlack,
+                                TextSize = 15,
+                                TextColor3 = featured.color,
+                                Size = UDim2.new(1, 0, 1, 0),
+                                TextXAlignment = Enum.TextXAlignment.Center,
+                                TextYAlignment = Enum.TextYAlignment.Center,
+                        })
+                end
                 label(headRow, {
                         Text = featured.name,
                         Font = Enum.Font.GothamBold,
                         TextSize = 12,
-                        Position = UDim2.fromOffset(52, 2),
-                        Size = UDim2.new(1, -52, 0, 14),
+                        Position = UDim2.fromOffset(94, 2),
+                        Size = UDim2.new(1, -94, 0, 14),
                         TextTruncate = Enum.TextTruncate.AtEnd,
                 })
                 label(headRow, {
                         Text = fmtPrice(featured.price) .. "  ·  " .. fmtDist(featured.dist) .. "  ·  " .. featured.status,
                         TextSize = 8,
                         TextColor3 = B.dim,
-                        Position = UDim2.fromOffset(52, 18),
-                        Size = UDim2.new(1, -52, 0, 10),
+                        Position = UDim2.fromOffset(94, 18),
+                        Size = UDim2.new(1, -94, 0, 10),
                         TextTruncate = Enum.TextTruncate.AtEnd,
                 })
                 label(headRow, {
                         Text = "Highest-value junkyard listing in range",
                         TextSize = 8,
                         TextColor3 = T.A2,
-                        Position = UDim2.fromOffset(52, 32),
-                        Size = UDim2.new(1, -52, 0, 10),
+                        Position = UDim2.fromOffset(94, 32),
+                        Size = UDim2.new(1, -94, 0, 10),
                 })
                 textButton(fc, "VIEW DETAILS", 2, function() openVehicleModal(featured) end, "secondary")
         else
@@ -2626,11 +3134,13 @@ PageBuilders.deals = function(cv)
         if #yards == 0 then
                 emptyState(cv, "No junkyard candidates in range.", 21)
         else
+                local shown = {}
                 for i, e in ipairs(yards) do
-                        if i <= 25 then
-                                vehicleCard(cv, e, 20 + i, openVehicleModal)
-                        end
+                        if i <= 26 then shown[#shown + 1] = e end
                 end
+                gridRows(cv, shown, 2, 116, 21, function(cell, e)
+                        vehicleGridCard(cell, e, openVehicleModal)
+                end)
         end
 end
 
@@ -2639,23 +3149,122 @@ end
 --═════════════════════════════════════════════════════════════════════════
 PageBuilders.garage = function(cv)
         sectionHead(cv, "Garage analytics", GarageDetected and "LIVE INVENTORY" or "NO SOURCE", 1)
+        local baseSlots = (#GARAGE_GRADES > 0 and GARAGE_GRADES[1].slots or 0)
+        if baseSlots <= 0 then baseSlots = 10 end   -- fallback when game data is unreachable
         statGrid(cv, {
                 { "STORED",     #GarageList .. " vehicles", "detected inventory" },
                 { "VALUE",      fmtPrice(Stats.garageValue), "catalog pricing" },
-                { "CAPACITY",   #GarageList .. " / 10", "assumed slots" },
-                { "FREE SLOTS", tostring(math.max(0, 10 - #GarageList)), "open bays" },
+                { "CAPACITY",   #GarageList .. " / " .. baseSlots, "starter garage slots" },
+                { "FREE SLOTS", tostring(math.max(0, baseSlots - #GarageList)), "open bays" },
         }, 2)
 
-        sectionHead(cv, "Stored vehicles", GarageDetected and "PLAYER OWNED" or "UNAVAILABLE", 10)
+        sectionHead(cv, "Player profile", "LIVE STATS", 10)
+        local pp = glassCard(cv, 104, 11)
+        miniRow(pp, "Money", Stats.balance and fmtPrice(Stats.balance) or "UNAVAILABLE", 1)
+        miniRow(pp, "XP", Stats.xp and fmtPrice(Stats.xp) or "UNAVAILABLE", 2)
+        miniRow(pp, "Play time", Stats.playtime and string.format("%.0f", Stats.playtime) or "UNAVAILABLE", 3)
+        miniRow(pp, "Rank", Stats.rank and tostring(Stats.rank) or "UNAVAILABLE", 4)
+
+        sectionHead(cv, "Garage grades", "GAME DATA", 20)
+        if #GARAGE_GRADES > 0 then
+                local gc = glassCard(cv, #GARAGE_GRADES * 46 + 12, 21)
+                for i, gg in ipairs(GARAGE_GRADES) do
+                        local row = mk(gc, "Frame", {
+                                BackgroundTransparency = 1,
+                                Size = UDim2.new(1, 0, 0, 42),
+                                LayoutOrder = i,
+                        })
+                        local icon = mk(row, "Frame", {
+                                BackgroundColor3 = B.card2,
+                                BackgroundTransparency = 0.1,
+                                Position = UDim2.fromOffset(0, 1),
+                                Size = UDim2.fromOffset(40, 40),
+                        })
+                        crn(icon, 9)
+                        strk(icon, B.line, 1, 0.25)
+                        local icUrl = imgURL(gg.icon)
+                        if icUrl then
+                                mk(icon, "ImageLabel", {
+                                        BackgroundTransparency = 1,
+                                        Size = UDim2.new(1, -6, 1, -6),
+                                        Position = UDim2.fromOffset(3, 3),
+                                        Image = icUrl,
+                                        ScaleType = Enum.ScaleType.Fit,
+                                })
+                        else
+                                label(icon, {
+                                        Text = "G" .. i,
+                                        Font = Enum.Font.GothamBlack,
+                                        TextSize = 12,
+                                        TextColor3 = B.muted,
+                                        Size = UDim2.new(1, 0, 1, 0),
+                                        TextXAlignment = Enum.TextXAlignment.Center,
+                                        TextYAlignment = Enum.TextYAlignment.Center,
+                                })
+                        end
+                        label(row, {
+                                Text = string.upper(gg.name),
+                                Font = Enum.Font.GothamBold,
+                                TextSize = 10,
+                                Position = UDim2.fromOffset(50, 3),
+                                Size = UDim2.new(1, -50 - 92, 0, 12),
+                                TextTruncate = Enum.TextTruncate.AtEnd,
+                        })
+                        local sub = gg.slots .. " slots  ·  " .. (gg.cost > 0 and fmtPrice(gg.cost) or "free")
+                        label(row, {
+                                Text = sub,
+                                TextSize = 8,
+                                TextColor3 = B.dim,
+                                Position = UDim2.fromOffset(50, 17),
+                                Size = UDim2.new(1, -50 - 92, 0, 10),
+                                TextTruncate = Enum.TextTruncate.AtEnd,
+                        })
+                        local afford
+                        if Stats.balance then
+                                afford = (Stats.balance >= gg.cost)
+                        end
+                        local pTxt, pCol
+                        if afford == nil then
+                                pTxt = "CHECK"
+                                pCol = B.amber
+                        elseif afford then
+                                pTxt = "AFFORDABLE"
+                                pCol = B.green
+                        else
+                                pTxt = "LOCKED"
+                                pCol = B.red
+                        end
+                        local pill = mk(row, "Frame", {
+                                BackgroundColor3 = pCol:Lerp(B.card2, 0.82),
+                                AnchorPoint = Vector2.new(1, 0),
+                                Position = UDim2.new(1, 0, 0, 12),
+                                Size = UDim2.fromOffset(84, 15),
+                        })
+                        crn(pill, 5)
+                        label(pill, {
+                                Text = pTxt,
+                                Font = Enum.Font.GothamBold,
+                                TextSize = 8,
+                                TextColor3 = pCol,
+                                Size = UDim2.new(1, 0, 1, 0),
+                                TextXAlignment = Enum.TextXAlignment.Center,
+                                TextYAlignment = Enum.TextYAlignment.Center,
+                        })
+                end
+        else
+                emptyState(cv, "Garage grade data unavailable — the game's Shared data modules were not reachable from this executor.", 21)
+        end
+
+        sectionHead(cv, "Stored vehicles", GarageDetected and "PLAYER OWNED" or "UNAVAILABLE", 30)
         if not GarageDetected then
-                emptyState(cv, "No garage inventory detected for your player. Owned vehicles appear here once the game exposes them under your name or UserId.", 11)
+                emptyState(cv, "No garage inventory detected for your player. Owned vehicles appear here once the game exposes them under your name or UserId.", 31)
         else
                 local sorted = {}
                 for _, e in ipairs(GarageList) do sorted[#sorted + 1] = e end
                 table.sort(sorted, function(a, b) return a.price > b.price end)
-                for i, e in ipairs(sorted) do
-                        vehicleCard(cv, e, 10 + i, openVehicleModal)
-                end
+                gridRows(cv, sorted, 2, 116, 31, function(cell, e)
+                        vehicleGridCard(cell, e, openVehicleModal)
+                end)
         end
 end
 
@@ -2754,9 +3363,12 @@ PageBuilders.settings = function(cv)
                 end)
         end
 
-        sectionHead(cv, "Interface preferences", "NOTIFICATIONS", 10)
-        local ip = glassCard(cv, 30 + 16, 11)
-        toggleRow(ip, "notifications", "Notifications", nil, 1, nil)
+        sectionHead(cv, "Interface preferences", "LOCAL ONLY", 10)
+        local ip = glassCard(cv, 96, 11)
+        toggleRow(ip, "notifications", "Notifications", "Toasts and the event feed", 1, nil)
+        toggleRow(ip, "vehicleImages", "Catalog artwork", "Vehicle images from game data", 2, function()
+                rebuildPage(currentPage)
+        end)
 
         sectionHead(cv, "Configuration management", "PERSISTENCE", 20)
         local cm = glassCard(cv, 120, 21)
@@ -2779,15 +3391,20 @@ PageBuilders.settings = function(cv)
         end, "secondary")
 
         sectionHead(cv, "About", "ZENX", 30)
-        local ab = glassCard(cv, 92, 31)
+        local ab = glassCard(cv, 168, 31)
+        miniRow(ab, "Junkyard grades", #YARD_GRADES > 0 and (#YARD_GRADES .. " loaded" ) or "UNAVAILABLE", 1)
+        miniRow(ab, "Garage grades", #GARAGE_GRADES > 0 and (#GARAGE_GRADES .. " loaded") or "UNAVAILABLE", 2)
+        miniRow(ab, "Catalog artwork", "74 images", 3)
+        miniRow(ab, "Console rank", Stats.rank and tostring(Stats.rank) or "UNAVAILABLE", 4)
         label(ab, {
-                Text = "ZENX Pad is a read-only client overlay for [UPD] Junk Mechanics. It scans Workspace for vehicles, matches them against a 74-car catalog, and renders live dashboards, deals and ESP on a larger tablet body. No RemoteEvents are fired; your character only moves when you press Teleport.",
+                Text = "ZENX Pad is a read-only client overlay for [UPD] Junk Mechanics. It scans Workspace for vehicles, matches them against the 74-car catalog (with real artwork), reads the game's own junkyard and garage grade data, and renders live dashboards, deals and ESP on an iPad Pro M2-class tablet body. No RemoteEvents are fired; your character only moves when you press Teleport.",
                 TextSize = 8,
                 TextColor3 = B.dim,
                 Position = UDim2.fromOffset(0, 2),
-                Size = UDim2.new(1, 0, 0, 68),
+                Size = UDim2.new(1, 0, 0, 60),
                 TextWrapped = true,
                 TextYAlignment = Enum.TextYAlignment.Top,
+                LayoutOrder = 5,
         })
 end
 
@@ -2831,8 +3448,54 @@ end
 -- vehicle detail modal
 function openVehicleModal(e)
         openModal(e.name, function(body)
-                miniRow(body, "Tier", "T" .. e.tier .. (e.slug and ("  ·  " .. e.slug) or ""), 1)
-                miniRow(body, "Catalog price", fmtPrice(e.price), 2)
+                -- hero artwork (the vehicle's real catalog image)
+                local mUrl = imgURL(Config.vehicleImages and e.image or nil)
+                local hero = mk(body, "Frame", {
+                        BackgroundColor3 = e.color:Lerp(B.card2, 0.75),
+                        Size = UDim2.new(1, 0, 0, 108),
+                        LayoutOrder = 0,
+                })
+                crn(hero, 12)
+                strk(hero, e.color:Lerp(B.card2, 0.4), 1, 0.3)
+                if mUrl then
+                        mk(hero, "ImageLabel", {
+                                BackgroundTransparency = 1,
+                                Size = UDim2.new(1, -12, 1, -12),
+                                Position = UDim2.fromOffset(6, 6),
+                                Image = mUrl,
+                                ScaleType = Enum.ScaleType.Fit,
+                                ImageTransparency = 0.05,
+                        })
+                else
+                        label(hero, {
+                                Text = "TIER " .. e.tier,
+                                Font = Enum.Font.GothamBlack,
+                                TextSize = 26,
+                                TextColor3 = e.color,
+                                Size = UDim2.new(1, 0, 1, 0),
+                                TextXAlignment = Enum.TextXAlignment.Center,
+                                TextYAlignment = Enum.TextYAlignment.Center,
+                        })
+                end
+                local tierPill = mk(hero, "Frame", {
+                        BackgroundColor3 = e.color:Lerp(B.card2, 0.55),
+                        AnchorPoint = Vector2.new(1, 0),
+                        Position = UDim2.new(1, -10, 0, 8),
+                        Size = UDim2.fromOffset(64, 16),
+                        ZIndex = 3,
+                })
+                crn(tierPill, 5)
+                label(tierPill, {
+                        Text = "TIER " .. e.tier,
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 8,
+                        TextColor3 = e.color,
+                        Size = UDim2.new(1, 0, 1, 0),
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                        TextYAlignment = Enum.TextYAlignment.Center,
+                })
+                miniRow(body, "Catalog price", fmtPrice(e.price), 1)
+                miniRow(body, "Car ID", e.slug and e.slug or "UNKNOWN", 2)
                 if e.engine then
                         miniRow(body, "Engine", e.engine, 3)
                 end
@@ -3070,7 +3733,8 @@ task.delay(1.0, function()
         toast("ZENX Pad ready", "Press P or equip the tool to toggle")
 end)
 
-print("[ZENX Pad] loaded · " .. tostring(Stats.tracked) .. " vehicles tracked · press P to toggle")
+print(("[ZENX Pad] loaded · iPad Pro M2-class body · %d vehicles tracked · %d junkyard grades · %d garage grades · artwork %s · press P to toggle")
+        :format(Stats.tracked, #YARD_GRADES, #GARAGE_GRADES, tostring(Config.vehicleImages ~= false)))
 
 
 
