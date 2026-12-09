@@ -1,854 +1,3042 @@
--- ZENX Phone — Feature Complete & Compact
--- game: [UPD] Junk Mechanics | PlaceId 70435795041539
--- single-file local script. no external deps.
+--!nocheck
+--═════════════════════════════════════════════════════════════════════════
+--  ZENX PHONE · VEHICLE INTELLIGENCE
+--  Game: [UPD] Junk Mechanics (PlaceId 70435795041539)
+--
+--  Single-file client script. No external libraries, no loadstring, no
+--  HttpGet, no RemoteEvents. Open with the "ZENX Phone" tool in your
+--  backpack, or press P. Escape closes the phone.
+--
+--  * 6 pages: Dashboard / Vehicles / Deals / Garage / ESP / Settings
+--  * Custom inertial scroll physics, glass cards, toasts, bottom-sheet
+--    modals, live 4s rescans, catalog-backed vehicle identification.
+--  * ESP renders real Highlights + BillboardGuis from live config.
+--  * Teleport (only on explicit tap) uses PivotTo + velocity zeroing +
+--    humanoid physics state to resist rubberbanding.
+--  * Config persists to disk only when the executor provides the
+--    filesystem API; otherwise persistence silently no-ops.
+--═════════════════════════════════════════════════════════════════════════
 
+--═════════════════════════════════════════════════════════════════════════
+-- 1 · SERVICES + CLEANUP
+--═════════════════════════════════════════════════════════════════════════
 local Players           = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService        = game:GetService("RunService")
 local TweenService      = game:GetService("TweenService")
-local UIS               = game:GetService("UserInputService")
+local UserInputService  = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
 local HttpService       = game:GetService("HttpService")
-local WS                = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace         = game:GetService("Workspace")
 
-local LP = Players.LocalPlayer
-local PG = LP:WaitForChild("PlayerGui")
+local LP        = Players.LocalPlayer
+local PlayerGui = LP:WaitForChild("PlayerGui")
 
--- Purge previous
-for _, g in ipairs(PG:GetChildren()) do if g.Name == "ZENXPhoneGui" then g:Destroy() end end
-for _, c in ipairs({LP:FindFirstChildOfClass("Backpack"), LP.Character}) do
-  if c then local t = c:FindFirstChild("ZENX Phone"); if t then t:Destroy() end end
+-- kill a previous instance of this script
+if _G.__ZENX_PHONE_CLEANUP then
+        pcall(_G.__ZENX_PHONE_CLEANUP)
 end
 
--- Safe globals
-local typeof = typeof or function(v) if type(v) == "userdata" then return "Instance" end return type(v) end
-local clock = os and os.clock or function() return 0 end
-local tickFn = tick or clock
-local HAS_FS = (writefile ~= nil) and (readfile ~= nil)
+local Alive       = true
+local Connections = {}
+local function bind(signal, handler)
+        local c = signal:Connect(handler)
+        Connections[#Connections + 1] = c
+        return c
+end
+_G.__ZENX_PHONE_CLEANUP = function()
+        Alive = false
+        for _, c in ipairs(Connections) do
+                pcall(function() c:Disconnect() end)
+        end
+        Connections = {}
+end
 
--- Theme
+--═════════════════════════════════════════════════════════════════════════
+-- 2 · SAFE GLOBALS + FILESYSTEM GUARD
+--═════════════════════════════════════════════════════════════════════════
+local safeType = typeof or type        -- typeof fallback on low-UNC executors
+local clock    = os.clock              -- never call tick() directly
+
+local FS_WRITEFILE = writefile
+local FS_READFILE  = readfile
+local FS_ISFILE    = isfile
+local FS_ISFOLDER  = isfolder
+local FS_MAKEFOLDER = makefolder
+
+local FS_OK = (safeType(FS_WRITEFILE) == "function")
+        and (safeType(FS_READFILE) == "function")
+        and (safeType(FS_ISFOLDER) == "function")
+        and (safeType(FS_MAKEFOLDER) == "function")
+
+local CONFIG_DIR  = "ZENX_Phone"
+local CONFIG_FILE = CONFIG_DIR .. "/config.json"
+
+--═════════════════════════════════════════════════════════════════════════
+-- 3 · THEME PALETTE (THEMES + B)
+--═════════════════════════════════════════════════════════════════════════
+local B = {                                   -- base (non-accent) palette
+        bezel  = Color3.fromRGB(18, 18, 22),
+        card  = Color3.fromRGB(13, 20, 31),
+        card2 = Color3.fromRGB(9, 15, 25),
+        navBg = Color3.fromRGB(11, 17, 27),
+        line  = Color3.fromRGB(38, 54, 74),
+        text  = Color3.fromRGB(233, 242, 255),
+        muted = Color3.fromRGB(155, 168, 184),
+        dim   = Color3.fromRGB(118, 131, 148),
+        green = Color3.fromRGB(55, 217, 154),
+        amber = Color3.fromRGB(255, 180, 84),
+        red   = Color3.fromRGB(255, 100, 125),
+}
+
 local THEMES = {
-  Ocean   = { name="Ocean",   accent=Color3.fromRGB( 22,139,255), cyan=Color3.fromRGB( 57,217,255) },
-  Ember   = { name="Ember",   accent=Color3.fromRGB(255,138, 69), cyan=Color3.fromRGB(255,180, 84) },
-  Forest  = { name="Forest",  accent=Color3.fromRGB( 73,189,131), cyan=Color3.fromRGB(100,220,160) },
-  Nebula  = { name="Nebula",  accent=Color3.fromRGB(155,131,255), cyan=Color3.fromRGB(200,180,255) },
-  Emerald = { name="Emerald", accent=Color3.fromRGB( 33,201,154), cyan=Color3.fromRGB( 80,230,190) },
-  Crimson = { name="Crimson", accent=Color3.fromRGB(255, 82,108), cyan=Color3.fromRGB(255,130,150) },
+        { name = "Ocean",   accent = Color3.fromRGB(22, 139, 255),  accent2 = Color3.fromRGB(57, 217, 255) },
+        { name = "Ember",   accent = Color3.fromRGB(255, 138, 69),  accent2 = Color3.fromRGB(255, 199, 128) },
+        { name = "Forest",  accent = Color3.fromRGB(73, 189, 131),  accent2 = Color3.fromRGB(133, 232, 180) },
+        { name = "Nebula",  accent = Color3.fromRGB(155, 131, 255), accent2 = Color3.fromRGB(199, 182, 255) },
+        { name = "Emerald", accent = Color3.fromRGB(33, 201, 154),   accent2 = Color3.fromRGB(97, 240, 197) },
+        { name = "Crimson", accent = Color3.fromRGB(255, 82, 108),  accent2 = Color3.fromRGB(255, 145, 164) },
 }
-local B = {
-  bg=Color3.fromRGB(6,10,20), surface=Color3.fromRGB(14,20,32), surface2=Color3.fromRGB(20,28,44),
-  surface3=Color3.fromRGB(28,40,60), ink=Color3.fromRGB(240,248,255), muted=Color3.fromRGB(140,165,200),
-  line=Color3.fromRGB(44,68,108), green=Color3.fromRGB(52,211,153), amber=Color3.fromRGB(255,180,84),
-  red=Color3.fromRGB(255,100,125), white=Color3.fromRGB(255,255,255), black=Color3.fromRGB(0,0,0),
-}
-local theme = THEMES.Ocean
 
--- Catalog
+-- live theme tokens (rebuilt by applyTheme)
+local T = { name = "Ocean", A = THEMES[1].accent, A2 = THEMES[1].accent2, AD = THEMES[1].accent, AF = THEMES[1].accent, AS = THEMES[1].accent }
+
+-- forward-declared shell hooks (assigned in section 8)
+local BrandGrad, styleNav
+
+local function themeByName(n)
+        for _, th in ipairs(THEMES) do
+                if th.name == n then return th end
+        end
+        return THEMES[1]
+end
+
+local function applyTheme(name)
+        local th = themeByName(name)
+        T.name = th.name
+        T.A  = th.accent
+        T.A2 = th.accent2
+        T.AD = th.accent:Lerp(Color3.new(0, 0, 0), 0.45)
+        T.AF = th.accent:Lerp(B.card, 0.82)   -- subtle accent fill
+        T.AS = th.accent:Lerp(B.card, 0.52)  -- accent stroke
+        if BrandGrad then
+                pcall(function() BrandGrad.Color = ColorSequence.new(T.A, T.AD) end)
+        end
+        if styleNav then
+                pcall(styleNav)
+        end
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- 4 · CATALOG (74 vehicles · tiers 1-5)
+--═════════════════════════════════════════════════════════════════════════
 local CATALOG = {
-  ["volkswald-bite-classic"]={name="Volkswald Bite Classic",tier=1,price=8500}, ["chevy"]={name="Chevlon Sparc",tier=1,price=9000},
-  ["volkswagen-mk4"]={name="Volkswald Vetta MK4",tier=1,price=10500}, ["expedition-2003"]={name="Falcon Experian",tier=1,price=12100},
-  ["deep-warner"]={name="Deep Warner",tier=1,price=13500}, ["civic"]={name="Hondo Civix",tier=1,price=14000},
-  ["camry"]={name="Tonyoda Camrio",tier=1,price=16200}, ["cobalt"]={name="Chevlon Cobble",tier=2,price=23400},
-  ["audi"]={name="Avanti A4",tier=2,price=30500}, ["bmw-320i"]={name="Bavari 320i",tier=2,price=37700},
-  ["sabre-900"]={name="Sabre 900 Turbo",tier=2,price=42000}, ["volkswagen-mk7"]={name="Volkswald Golfo GTI MK7",tier=2,price=45000},
-  ["el-paso"]={name="Chevlon El Paso SS",tier=2,price=47000}, ["civix-rk"]={name="Civix RK",tier=2,price=48500},
-  ["cooper-s"]={name="Minton Club S",tier=2,price=48500}, ["bmw-e36"]={name="Bavari 325 E36",tier=2,price=52700},
-  ["mazda-miata-na"]={name="Mizdo Miato",tier=2,price=52700}, ["rx8"]={name="Mizdo XR-8",tier=2,price=52700},
-  ["hondo-integral"]={name="Hondo Integral",tier=2,price=55700}, ["revolution"]={name="Revolution",tier=2,price=56500},
-  ["subaru"]={name="Subari WRX",tier=3,price=60600}, ["toyota-gr-corolla"]={name="Toyoda GR Corolo",tier=3,price=60600},
-  ["ford"]={name="Falcon Foco RS",tier=3,price=75500}, ["mustang"]={name="Falcon Stallion GT",tier=3,price=89000},
-  ["falcon-f150"]={name="Falcon F-150 Thunderbolt",tier=3,price=98000}, ["nissan"]={name="Nitson 350Z",tier=3,price=101800},
-  ["toyota-supra-mk3"]={name="Tonyoda Supro",tier=3,price=101800}, ["s2000"]={name="Hondo R2000",tier=3,price=104000},
-  ["lexus-is350"]={name="Leksoh IZ 350",tier=3,price=105000}, ["300-srt8"]={name="Crylon 300 S8",tier=3,price=113500},
-  ["gro-juzge"]={name="GRO Juzge",tier=3,price=118000}, ["camaro"]={name="Chevlon Camero SS",tier=3,price=125000},
-  ["cadicol-bts-5"]={name="Cadicol BTS-5",tier=3,price=129000}, ["dodge-charger"]={name="Bull Pursuit SRT 392",tier=3,price=135000},
-  ["bavari-346-je"]={name="Bavari 346 Junk Edition",tier=3,price=150000}, ["mercer-190i"]={name="Mercer 190i",tier=3,price=150000},
-  ["bavaris-w2"]={name="Bavari W2",tier=3,price=175000}, ["corbeta-s6"]={name="Chevlon Corbeta S6",tier=4,price=167500},
-  ["phoenix-firehawk"]={name="Phoenix Firehawk",tier=4,price=167500}, ["aston-2018"]={name="Anto Marto",tier=4,price=196000},
-  ["cobra-apt"]={name="Falcon Stallion Cobra APT",tier=4,price=215000}, ["bmw"]={name="Bavari W4",tier=4,price=250000},
-  ["pursuit-1970"]={name="Bull Pursuit R/T '70",tier=4,price=250000}, ["honda-nsx"]={name="Hondo NZX",tier=4,price=284500},
-  ["dtx-777"]={name="DTX 777",tier=4,price=300000}, ["hot-rod"]={name="Falcon Deuce Roadster",tier=4,price=302000},
-  ["fury"]={name="Plymont Fury",tier=4,price=302000}, ["avanti-rz-k8"]={name="Avanti RZ K8",tier=4,price=320000},
-  ["mercer-m21"]={name="Mercer M21",tier=4,price=320000}, ["mercedes-sl650"]={name="Mercer SL650",tier=4,price=320000},
-  ["deep-stormclaw"]={name="Deep Stormclaw",tier=4,price=340700}, ["nissan-gtr"]={name="Nitson GR-T",tier=4,price=394000},
-  ["viper-2016"]={name="Vipz-16",tier=4,price=450000}, ["camero-priest"]={name="Chevlon Camero Priest",tier=4,price=525000},
-  ["mercedes"]={name="Mercer AMV TG-S",tier=5,price=619800}, ["cobra-rt500"]={name="Falcon Stallion Cobra RT500",tier=5,price=705000},
-  ["avanti-r8"]={name="Avanti R8",tier=5,price=728000}, ["corbeta-sr1"]={name="Chevlon Corbeta SR1",tier=5,price=867500},
-  ["bull-pursuit-hellhack"]={name="Bull Pursuit Hellhack",tier=5,price=920000}, ["monarch-gxl"]={name="Mercer Monarch GXL",tier=5,price=930000},
-  ["bullhorn-rt10"]={name="Bullhorn RT 10",tier=5,price=1000000}, ["mclaren-570s"]={name="Loren 570Z",tier=5,price=1050000},
-  ["ford-gt"]={name="Falcon TG",tier=5,price=1250000}, ["deep-hellhack"]={name="Deep Hellhack",tier=5,price=1345000},
-  ["leksoh-lpr"]={name="Leksoh LPR",tier=5,price=1380000}, ["mclaren-765lt"]={name="Loren 765LZ",tier=5,price=1450000},
-  ["cavaretti-512"]={name="Cavaretti Pelirogo 512",tier=5,price=1700000}, ["ferdinand-119-cs"]={name="Ferdinand 119 CS",tier=5,price=2500000},
-  ["ferdinand-119-rsr3"]={name="Ferdinand 119 RSR3",tier=5,price=2500000}, ["mazda-787b"]={name="Mizdo 787B",tier=5,price=2500000},
-  ["mosler-mt900"]={name="Mordell MT900",tier=5,price=2800000}, ["pegaso-gallante"]={name="Pegaso Gallante SL",tier=5,price=3428000},
-  ["pegaso-tornado-gro"]={name="Pegaso Tornado GRO",tier=5,price=3428000}, ["mercer-tk-lt"]={name="Mercer TK-LT",tier=5,price=4500000},
+        -- tier 1
+        ["volkswald-bite-classic"] = { name = "Volkswald Bite Classic", tier = 1, price = 8500,    engine = "L4",  profit = 0.7,   image = 90490327688239 },
+        ["chevy"]                  = { name = "Chevlon Sparc",          tier = 1, price = 9000,    engine = "L4",  profit = 0.7,   image = 114725225189613 },
+        ["volkswagen-mk4"]         = { name = "Volkswald Vetta MK4",     tier = 1, price = 10500,   engine = "L4",  profit = 0.7,   image = 120721031885487 },
+        ["expedition-2003"]       = { name = "Falcon Experian",         tier = 1, price = 12100,   engine = "L4",  profit = 0.7,   image = 128795353878695 },
+        ["deep-warner"]            = { name = "Deep Warner",            tier = 1, price = 13500,   engine = "L4",  profit = 0.7,   image = 125028876910625 },
+        ["civic"]                  = { name = "Hondo Civix",            tier = 1, price = 14000,   engine = "L4",  profit = 0.7,   image = 101341361938385 },
+        ["camry"]                  = { name = "Tonyoda Camrio",         tier = 1, price = 16200,   engine = "L4",  profit = 0.65,  image = 122779778427601 },
+        -- tier 2
+        ["cobalt"]                  = { name = "Chevlon Cobble",        tier = 2, price = 23400,   engine = "L4",  profit = 0.6,   image = 76773315487829 },
+        ["audi"]                    = { name = "Avanti A4",             tier = 2, price = 30500,   engine = "L6",  profit = 0.5,   image = 86405409532989 },
+        ["bmw-320i"]                = { name = "Bavari 320i",          tier = 2, price = 37700,   engine = "L6",  profit = 0.5,   image = 107687023500535 },
+        ["sabre-900"]               = { name = "Sabre 900 Turbo",       tier = 2, price = 42000,   engine = "L4",  profit = 0.5,   image = 136862615150416 },
+        ["volkswagen-mk7"]          = { name = "Volkswald Golfo GTI MK7", tier = 2, price = 45000, engine = "L4",  profit = 0.5,   image = 110517013441078 },
+        ["el-paso"]                 = { name = "Chevlon El Paso SS",    tier = 2, price = 47000,   engine = "L6",  profit = 0.4,   image = 109202376220597 },
+        ["civix-rk"]                = { name = "Civix RK",              tier = 2, price = 48500,   engine = "L6",  profit = 0.5,   image = 128300538310608 },
+        ["cooper-s"]                = { name = "Minton Club S",         tier = 2, price = 48500,   engine = "L4",  profit = 0.5,   image = 114964342762020 },
+        ["bmw-e36"]                 = { name = "Bavari 325 E36",       tier = 2, price = 52700,   engine = "L6",  profit = 0.5,   image = 107687023500535 },
+        ["mazda-miata-na"]          = { name = "Mizdo Miato",           tier = 2, price = 52700,   engine = "L4",  profit = 0.5,   image = 127017023885050 },
+        ["rx8"]                     = { name = "Mizdo XR-8",            tier = 2, price = 52700,   engine = "L6",  profit = 0.5,   image = 112462250609828 },
+        ["hondo-integral"]          = { name = "Hondo Integral",        tier = 2, price = 55700,   engine = "L4",  profit = 0.5,   image = 77162175573994 },
+        ["revolution"]              = { name = "Revolution",            tier = 2, price = 56500,   engine = "L4",  profit = 0.5,   image = 90373620932824 },
+        -- tier 3
+        ["subaru"]                  = { name = "Subari WRX",            tier = 3, price = 60600,   engine = "L4",  profit = 0.651, image = 133330639153070 },
+        ["toyota-gr-corolla"]       = { name = "Toyoda GR Corolo",      tier = 3, price = 60600,   engine = "L4",  profit = 0.651, image = 133330639153070 },
+        ["ford"]                    = { name = "Falcon Foco RS",       tier = 3, price = 75500,   engine = "L4",  profit = 0.5301, image = 80578885100909 },
+        ["mustang"]                 = { name = "Falcon Stallion GT",    tier = 3, price = 89000,   engine = "V6",  profit = 0.5115, image = 140379527941138 },
+        ["falcon-f150"]             = { name = "Falcon F-150 Thunderbolt", tier = 3, price = 98000, engine = "V8",  profit = 0.5115, image = 128068819350503 },
+        ["nissan"]                  = { name = "Nitson 350Z",          tier = 3, price = 101800,  engine = "V6",  profit = 0.5115, image = 87705668982270 },
+        ["toyota-supra-mk3"]        = { name = "Tonyoda Supro",        tier = 3, price = 101800,  engine = "L6",  profit = 0.5115, image = 135316111916680 },
+        ["s2000"]                    = { name = "Hondo R2000",           tier = 3, price = 104000,  engine = "L6",  profit = 0.5115, image = 99128042638748 },
+        ["lexus-is350"]             = { name = "Leksoh IZ 350",         tier = 3, price = 105000,  engine = "V6",  profit = 0.5115, image = 99021790384394 },
+        ["300-srt8"]                = { name = "Crylon 300 S8",         tier = 3, price = 113500,  engine = "V6",  profit = 0.5115, image = 112022737036831 },
+        ["gro-juzge"]               = { name = "GRO Juzge",             tier = 3, price = 118000,  engine = "V6",  profit = 0.5115, image = 136037308607490 },
+        ["camaro"]                  = { name = "Chevlon Camero SS",     tier = 3, price = 125000,  engine = "V6",  profit = 0.5208, image = 138218752807382 },
+        ["cadicol-bts-5"]           = { name = "Cadicol BTS-5",         tier = 3, price = 129000,  engine = "V6",  profit = 0.5115, image = 90572839940947 },
+        ["dodge-charger"]           = { name = "Bull Pursuit SRT 392",  tier = 3, price = 135000,  engine = "V8",  profit = 0.5115, image = 138858612554991 },
+        ["bavari-346-je"]           = { name = "Bavari 346 Junk Edition", tier = 3, price = 150000, engine = "V6", profit = 0.5,   image = 139220491744464 },
+        ["mercer-190i"]             = { name = "Mercer 190i",           tier = 3, price = 150000,  engine = "V6",  profit = 0.5,   image = 115286006625327 },
+        ["bavaris-w2"]              = { name = "Bavari W2",             tier = 3, price = 175000,  engine = "L6",  profit = 0.4278, image = 131882136824848 },
+        -- tier 4
+        ["corbeta-s6"]              = { name = "Chevlon Corbeta S6",    tier = 4, price = 167500,  engine = "V8",  profit = 0.55,  image = 120149052347040 },
+        ["phoenix-firehawk"]        = { name = "Phoenix Firehawk",      tier = 4, price = 167500,  engine = "V8",  profit = 0.55,  image = 131209001207433 },
+        ["aston-2018"]              = { name = "Anto Marto",            tier = 4, price = 196000,  engine = "V8",  profit = 0.5,   image = 93902148470398 },
+        ["cobra-apt"]               = { name = "Falcon Stallion Cobra APT", tier = 4, price = 215000, engine = "V8", profit = 0.3,  image = 78033835513973 },
+        ["bmw"]                     = { name = "Bavari W4",             tier = 4, price = 250000,  engine = "L6",  profit = 0.4,   image = 123995069764888 },
+        ["pursuit-1970"]            = { name = "Bull Pursuit R/T '70", tier = 4, price = 250000,  engine = "HEMI-V8-6.2L", profit = 0.55, image = 83764934305831 },
+        ["honda-nsx"]               = { name = "Hondo NZX",             tier = 4, price = 284500,  engine = "V6",  profit = 0.35,  image = 132116860513348 },
+        ["dtx-777"]                 = { name = "DTX 777",               tier = 4, price = 300000,  engine = "V8",  profit = 0.33,  image = 92501644873753 },
+        ["hot-rod"]                 = { name = "Falcon Deuce Roadster", tier = 4, price = 302000, engine = "V8",  profit = 0.55,  image = 71791244441157 },
+        ["fury"]                    = { name = "Plymont Fury",          tier = 4, price = 302000,  engine = "V8",  profit = 0.55,  image = 113054415306370 },
+        ["avanti-rz-k8"]            = { name = "Avanti RZ K8",          tier = 4, price = 320000,  engine = "V8",  profit = 0.33,  image = 139616388719745 },
+        ["mercer-m21"]              = { name = "Mercer M21",             tier = 4, price = 320000,  engine = "V6",  profit = 0.33,  image = 106621834811084 },
+        ["mercedes-sl650"]          = { name = "Mercer SL650",           tier = 4, price = 320000,  engine = "V12", profit = 0.33,  image = 106621834811084 },
+        ["deep-stormclaw"]          = { name = "Deep Stormclaw",         tier = 4, price = 340700,  engine = "V8",  profit = 0.33,  image = 139579316437198 },
+        ["nissan-gtr"]              = { name = "Nitson GR-T",            tier = 4, price = 394000,  engine = "V6",  profit = 0.33,  image = 139657469813404 },
+        ["viper-2016"]              = { name = "Vipz-16",                tier = 4, price = 450000,  engine = "V8",  profit = 0.33,  image = 121135002259948 },
+        ["camero-priest"]           = { name = "Chevlon Camero Priest",  tier = 4, price = 525000,  engine = "V8",  profit = 0.56,  image = 106235580959089 },
+        -- tier 5
+        ["mercedes"]                = { name = "Mercer AMV TG-S",        tier = 5, price = 619800,   engine = "V8",  profit = 0.3,  image = 113460298631877 },
+        ["cobra-rt500"]             = { name = "Falcon Stallion Cobra RT500", tier = 5, price = 705000, engine = "V8", profit = 0.3, image = 92990563806321 },
+        ["avanti-r8"]               = { name = "Avanti R8",              tier = 5, price = 728000,   engine = "V10", profit = 0.3,  image = 133483039634133 },
+        ["corbeta-sr1"]             = { name = "Chevlon Corbeta SR1",    tier = 5, price = 867500,   engine = "V8",  profit = 0.3,  image = 108254214896588 },
+        ["bull-pursuit-hellhack"]   = { name = "Bull Pursuit Hellhack",  tier = 5, price = 920000,   engine = "HEMI-V8-6.2L", profit = 0.33, image = 136767469997056 },
+        ["monarch-gxl"]             = { name = "Mercer Monarch GXL",     tier = 5, price = 930000,   engine = "V8",  profit = 0.4,  image = 81750398967221 },
+        ["bullhorn-rt10"]           = { name = "Bullhorn RT 10",        tier = 5, price = 1000000,  engine = "V10", profit = 0.25, image = 88970162627572 },
+        ["mclaren-570s"]            = { name = "Loren 570Z",             tier = 5, price = 1050000,  engine = "V8",  profit = 0.25, image = 81448200765568 },
+        ["ford-gt"]                 = { name = "Falcon TG",              tier = 5, price = 1250000,  engine = "V8",  profit = 0.25, image = 134688016705810 },
+        ["deep-hellhack"]           = { name = "Deep Hellhack",          tier = 5, price = 1345000,  engine = "HEMI-V8-6.2L", profit = 0.15, image = 138615923588938 },
+        ["leksoh-lpr"]              = { name = "Leksoh LPR",             tier = 5, price = 1380000,  engine = "V10", profit = 0.25, image = 76119580352108 },
+        ["mclaren-765lt"]           = { name = "Loren 765LZ",            tier = 5, price = 1450000,  engine = "V8",  profit = 0.25, image = 75132880839815 },
+        ["cavaretti-512"]           = { name = "Cavaretti Pelirogo 512", tier = 5, price = 1700000,  engine = "V12", profit = 0.2,  image = 128247491578221 },
+        ["ferdinand-119-cs"]        = { name = "Ferdinand 119 CS",       tier = 5, price = 2500000,  engine = "L6",  profit = 0.2,  image = 112823647797388 },
+        ["ferdinand-119-rsr3"]      = { name = "Ferdinand 119 RSR3",     tier = 5, price = 2500000,  engine = "L6",  profit = 0.2,  image = 98925939951317 },
+        ["mazda-787b"]              = { name = "Mizdo 787B",             tier = 5, price = 2500000,  engine = "V8",  profit = 0.35, image = 110988801766829 },
+        ["mosler-mt900"]            = { name = "Mordell MT900",         tier = 5, price = 2800000,  engine = "V8",  profit = 0.35, image = 127370703026610 },
+        ["pegaso-gallante"]         = { name = "Pegaso Gallante SL",     tier = 5, price = 3428000,  engine = "V10", profit = 0.2,  image = 102452484051524 },
+        ["pegaso-tornado-gro"]      = { name = "Pegaso Tornado GRO",     tier = 5, price = 3428000,  engine = "V10", profit = 0.2,  image = 119086739721154 },
+        ["mercer-tk-lt"]            = { name = "Mercer TK-LT",           tier = 5, price = 4500000,  engine = "V12", profit = 0.1,  image = 108914036625515 },
 }
-local TIER_COLOR = { [0]=B.muted, [1]=Color3.fromRGB(220,220,220), [2]=Color3.fromRGB(140,255,180), [3]=Color3.fromRGB(120,220,255), [4]=Color3.fromRGB(210,150,255), [5]=Color3.fromRGB(255,200,80) }
 
--- Helpers
-local function money(n)
-  n = math.floor(tonumber(n) or 0)
-  local s = tostring(n)
-  local out, c = "", 0
-  for i = #s, 1, -1 do out = s:sub(i,i) .. out; c = c + 1; if c % 3 == 0 and i > 1 then out = "," .. out end end
-  return "$" .. out
-end
-local function fmtDist(d)
-  d = tonumber(d) or 0
-  if d >= 1000 then return string.format("%.1fkm", d/1000) end
-  return math.floor(d) .. "m"
-end
-local function norm(s) return (tostring(s):lower():gsub("[%s%-_%.]", "")) end
+-- junk weights pulled from the game's own data modules when reachable
+local WEIGHTS = {}
+pcall(function()
+        local shared = ReplicatedStorage:FindFirstChild("Shared")
+        if not shared then return end
+        local data = shared:FindFirstChild("Data")
+        if not data then return end
+        local junk = data:FindFirstChild("Junk")
+        if not junk then return end
+        local yards = junk:FindFirstChild("Junkyards")
+        if not yards then return end
+        local JD = require(yards)
+        if safeType(JD) == "table" then
+                for _, cfg in pairs(JD) do
+                        if safeType(cfg) == "table" and safeType(cfg.VehicleWeights) == "table" then
+                                for vId, w in pairs(cfg.VehicleWeights) do
+                                        WEIGHTS[vId] = w
+                                end
+                        end
+                end
+        end
+end)
 
--- Scan logic (broad)
+local function norm(s)
+        return (string.lower(tostring(s)):gsub("[%s%-_%.]", ""))
+end
+
 local SlugIndex, NameToSlug = {}, {}
 for slug, info in pairs(CATALOG) do
-  SlugIndex[slug] = info
-  NameToSlug[norm(slug)] = slug
-  NameToSlug[norm(info.name)] = slug
+        SlugIndex[slug] = info
+        NameToSlug[norm(slug)] = slug
+        NameToSlug[norm(info.name)] = slug
 end
 
-local function identifyVehicle(model)
-  for _, key in ipairs({"CarId","Slug","Type","Id","VehicleId","Model","Car","Name"}) do
-    local v = model:GetAttribute(key)
-    if type(v) == "string" then
-      local s = SlugIndex[v] and v or NameToSlug[norm(v)]
-      if s then return s end
-    end
-  end
-  for _, d in ipairs(model:GetDescendants()) do
-    if d:IsA("StringValue") or d:IsA("ObjectValue") then
-      local val = d.Value
-      local s
-      if type(val) == "string" then s = SlugIndex[val] and val or NameToSlug[norm(val)]
-      elseif typeof(val) == "Instance" then s = SlugIndex[val.Name] and val.Name or NameToSlug[norm(val.Name)] end
-      if s then return s end
-    end
-  end
-  local n = norm(model.Name)
-  if NameToSlug[n] then return NameToSlug[n] end
-  local best, len = nil, 0
-  for slug, info in pairs(SlugIndex) do
-    local ns, nn = norm(slug), norm(info.name)
-    if #ns > len and n:find(ns, 1, true) then best, len = slug, #ns end
-    if #nn > len and n:find(nn, 1, true) then best, len = slug, #nn end
-  end
-  return best
-end
-
-local function isVehicleModel(model)
-  if not model:IsA("Model") then return false end
-  if model == LP.Character then return false end
-  for _, p in ipairs(Players:GetPlayers()) do if p.Character == model then return false end end
-  
-  if model:FindFirstChildWhichIsA("VehicleSeat", true) or model:FindFirstChild("DriveSeat") then return true end
-  
-  local prompt = model:FindFirstChildWhichIsA("ProximityPrompt", true)
-  if prompt then
-    local act = string.lower(prompt.ActionText)
-    if act:find("drive") or act:find("buy") or act:find("enter") then return true end
-  end
-  
-  local n = model.Name:lower()
-  if n:find("car") or n:find("vehicle") or n:find("truck") then return true end
-  if NameToSlug[norm(model.Name)] then return true end
-  
-  return false
-end
-
-local JUNK_KEYS = {"yard","junkyard","spawn","lot","dealer","stock","forsale"}
-local function isInJunkyard(model)
-  local p, steps = model.Parent, 0
-  while p and p ~= WS and steps < 6 do
-    local pn = p.Name:lower()
-    for _, kw in ipairs(JUNK_KEYS) do if pn:find(kw) then return true end end
-    if p:GetAttribute("Junkyard")==true or p:GetAttribute("ForSale")==true then return true end
-    p = p.Parent; steps = steps + 1
-  end
-  local price = model:GetAttribute("Price") or model:GetAttribute("ForSalePrice")
-  if type(price) == "number" and price > 0 then return true end
-  return false
-end
-
-local function getVehicleRoot(model)
-  local root = model.PrimaryPart
-  if root and root:IsA("BasePart") then return root end
-  local ds = model:FindFirstChild("DriveSeat")
-  if ds and ds:IsA("BasePart") then return ds end
-  return model:FindFirstChildWhichIsA("BasePart", true)
-end
-
--- Player Data
-local function getCash()
-  local ls = LP:FindFirstChild("leaderstats")
-  if ls then
-    for _, name in ipairs({"Cash","Money","Coins","Balance"}) do
-      local v = ls:FindFirstChild(name)
-      if v and typeof(v.Value) == "number" then return v.Value end
-    end
-  end
-  return nil
-end
-
-local function getGarageFolder()
-  for _, name in ipairs({"Garage","Cars","OwnedVehicles","OwnedCars","Inventory"}) do
-    local v = LP:FindFirstChild(name)
-    if v then return v end
-  end
-  return nil
-end
-
--- Config
-local DEFAULTS = {
-  theme="Ocean", notifications=true, espEnabled=true, highlight=true, billboard=true,
-  buyableOnly=false, junkyardOnly=true, maxDistance=500, maxLabels=20, interval=1.0,
-  labelPosition="Above", tierVisibility={true,true,true,true,true},
-  fields={name=true,tier=true,price=true,weight=true,distance=true,reason=false,sell=true,profit=true},
+local TIER_COLOR = {
+        [0] = Color3.fromRGB(160, 160, 160),
+        [1] = Color3.fromRGB(220, 220, 220),
+        [2] = Color3.fromRGB(140, 255, 180),
+        [3] = Color3.fromRGB(120, 220, 255),
+        [4] = Color3.fromRGB(210, 150, 255),
+        [5] = Color3.fromRGB(255, 200, 80),
 }
-local config = {}
-for k, v in pairs(DEFAULTS) do
-  if type(v) == "table" then local c = {} for kk, vv in pairs(v) do c[kk] = vv end config[k] = c
-  else config[k] = v end
+
+--═════════════════════════════════════════════════════════════════════════
+-- 5 · CONFIG + LOAD/SAVE
+--═════════════════════════════════════════════════════════════════════════
+local DEFAULTS = {
+        theme = "Ocean",
+        notifications = true,
+        espEnabled = true,
+        espHighlight = true,
+        espBillboard = true,
+        buyableOnly = false,
+        maxDist = 500,
+        maxLabels = 20,
+        updateRate = 1.0,
+        labelPos = "Above",
+        tiers = { true, true, true, true, true },
+        fields = {
+                name = true, tier = true, price = true, weight = false,
+                distance = true, buyability = false, sell = false, profit = false,
+        },
+}
+
+local function copyDefaults()
+        local c = {}
+        for k, v in pairs(DEFAULTS) do
+                if safeType(v) == "table" then
+                        local t = {}
+                        for k2, v2 in pairs(v) do t[k2] = v2 end
+                        c[k] = t
+                else
+                        c[k] = v
+                end
+        end
+        return c
 end
-theme = THEMES[config.theme] or THEMES.Ocean
-local CONFIG_FILE = "zenx_phone.json"
+
+local Config = copyDefaults()
 
 local function loadConfig()
-  if not HAS_FS then return end
-  local ok, raw = pcall(function() return readfile(CONFIG_FILE) end)
-  if not ok or not raw then return end
-  local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
-  if not ok2 or type(data) ~= "table" then return end
-  for k, v in pairs(DEFAULTS) do
-    local nv = data[k]
-    if nv ~= nil then
-      if type(v) == "table" and type(nv) == "table" then for kk in pairs(v) do if nv[kk] ~= nil then config[k][kk] = nv[kk] end end
-      elseif type(nv) == type(v) then config[k] = nv end
-    end
-  end
-  theme = THEMES[config.theme] or THEMES.Ocean
+        if not FS_OK then return end
+        pcall(function()
+                if not FS_ISFILE(CONFIG_FILE) then return end
+                local data = HttpService:JSONDecode(FS_READFILE(CONFIG_FILE))
+                if safeType(data) ~= "table" then return end
+                for _, th in ipairs(THEMES) do
+                        if data.theme == th.name then Config.theme = data.theme end
+                end
+                if safeType(data.notifications) == "boolean" then Config.notifications = data.notifications end
+                for _, k in ipairs({ "espEnabled", "espHighlight", "espBillboard", "buyableOnly" }) do
+                        if safeType(data[k]) == "boolean" then Config[k] = data[k] end
+                end
+                for _, k in ipairs({ "maxDist", "maxLabels", "updateRate" }) do
+                        if safeType(data[k]) == "number" then Config[k] = data[k] end
+                end
+                if data.labelPos == "Above" or data.labelPos == "Below" or data.labelPos == "Center" then
+                        Config.labelPos = data.labelPos
+                end
+                if safeType(data.tiers) == "table" and #data.tiers == 5 then
+                        for i = 1, 5 do
+                                if data.tiers[i] == true or data.tiers[i] == false then
+                                        Config.tiers[i] = data.tiers[i]
+                                end
+                        end
+                end
+                if safeType(data.fields) == "table" then
+                        for k, v in pairs(data.fields) do
+                                if Config.fields[k] ~= nil and safeType(v) == "boolean" then
+                                        Config.fields[k] = v
+                                end
+                        end
+                end
+        end)
 end
+
 local function saveConfig()
-  if not HAS_FS then return false, "No filesystem" end
-  local ok = pcall(function() writefile(CONFIG_FILE, HttpService:JSONEncode(config)) end)
-  return ok, ok and "Saved" or "Write failed"
-end
-loadConfig()
-
--- Scroll & UI
-local ScrollRegistry = {}
-local SCROLL_LERP, SCROLL_DEADZONE, SCROLL_RUBBER, SCROLL_WHEEL, SCROLL_INERTIA = 16, 3, 0.28, 48, 0.14
-local activeScroll = nil
-
-local function makeScrollPage(parent, key)
-  local viewport = Instance.new("Frame", parent)
-  viewport.Size = UDim2.new(1, 0, 1, 0)
-  viewport.BackgroundTransparency = 1
-  viewport.ClipsDescendants = true
-  
-  local canvas = Instance.new("Frame", viewport)
-  canvas.Size = UDim2.new(1, 0, 0, 0)
-  canvas.AutomaticSize = Enum.AutomaticSize.Y
-  canvas.BackgroundTransparency = 1
-  
-  local ll = Instance.new("UIListLayout", canvas)
-  ll.Padding = UDim.new(0, 6)
-  ll.SortOrder = Enum.SortOrder.LayoutOrder
-  
-  local st = { viewport=viewport, canvas=canvas, target=0, current=0, dragVel=0, isDragging=false, lastY=0, lastT=0, mouseOver=false }
-  ScrollRegistry[key] = st
-
-  viewport.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-      st.isDragging = true; st.dragVel = 0; st.lastY = input.Position.Y; st.lastT = tickFn()
-      activeScroll = st
-    end
-  end)
-  viewport.MouseEnter:Connect(function() st.mouseOver = true end)
-  viewport.MouseLeave:Connect(function() st.mouseOver = false end)
-  return viewport, canvas
-end
-
-UIS.InputChanged:Connect(function(input)
-  if not activeScroll then return end
-  if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-  local now = tickFn(); local dy = input.Position.Y - activeScroll.lastY; local dt = now - activeScroll.lastT
-  if dt <= 0 then return end
-  if math.abs(dy) >= SCROLL_DEADZONE then
-    activeScroll.target = activeScroll.target + dy
-    activeScroll.dragVel = dy / dt
-    activeScroll.lastY = input.Position.Y
-    activeScroll.lastT = now
-  end
-end)
-
-UIS.InputEnded:Connect(function(input)
-  if not activeScroll then return end
-  if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-    activeScroll.target = activeScroll.target + activeScroll.dragVel * SCROLL_INERTIA
-    activeScroll.dragVel = 0; activeScroll.isDragging = false; activeScroll = nil
-  end
-end)
-
-UIS.InputChanged:Connect(function(input)
-  if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
-  for _, st in pairs(ScrollRegistry) do
-    if st.mouseOver and st.viewport.Visible then st.target = st.target - input.Position.Z * SCROLL_WHEEL; break end
-  end
-end)
-
-RunService.RenderStepped:Connect(function(dt)
-  for _, st in pairs(ScrollRegistry) do
-    if not (st.canvas and st.canvas.Parent) then continue end
-    if st.viewport.AbsoluteSize.Y < 1 then continue end
-    local minY = -math.max(0, st.canvas.AbsoluteSize.Y - st.viewport.AbsoluteSize.Y)
-    local maxY = 0
-    local desired
-    if st.isDragging then
-      if st.target > maxY then desired = maxY + (st.target - maxY) * SCROLL_RUBBER
-      elseif st.target < minY then desired = minY + (st.target - minY) * SCROLL_RUBBER
-      else desired = st.target end
-    else
-      st.target = math.clamp(st.target, minY, maxY); desired = st.target
-    end
-    local diff = desired - st.current
-    if math.abs(diff) > 0.5 then st.current = st.current + diff * math.min(1, dt * SCROLL_LERP)
-    else st.current = desired end
-    st.canvas.Position = UDim2.new(0, 0, 0, st.current)
-  end
-end)
-
--- Primitives
-local function crn(p, r) local c = Instance.new("UICorner", p); c.CornerRadius = UDim.new(0, r or 6); return c end
-local function strk(p, col, thick, trans) local s = Instance.new("UIStroke", p); s.Color = col or B.white; s.Thickness = thick or 1; s.Transparency = trans or 0; return s end
-local function grad(p, c1, c2, rot) local g = Instance.new("UIGradient", p); g.Color = ColorSequence.new(c1, c2 or c1); g.Rotation = rot or 90; return g end
-local function pad(p, all, h, v)
-  local pp = Instance.new("UIPadding", p)
-  pp.PaddingTop = UDim.new(0, v or all); pp.PaddingBottom = UDim.new(0, v or all)
-  pp.PaddingLeft = UDim.new(0, h or all); pp.PaddingRight = UDim.new(0, h or all); return pp
-end
-
--- Phone Shell
-local cam = WS.CurrentCamera
-local vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
-if vp.X < 200 then vp = Vector2.new(1280, 720) end
-local phoneW = math.floor(math.min(380, vp.X * 0.28))
-local phoneH = math.floor(phoneW * (19.5 / 9))
-if phoneH > vp.Y - 50 then phoneH = vp.Y - 50; phoneW = math.floor(phoneH / (19.5/9)) end
-
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "ZENXPhoneGui"; screenGui.ResetOnSpawn = false; screenGui.IgnoreGuiInset = true
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; screenGui.DisplayOrder = 500; screenGui.Enabled = false; screenGui.Parent = PG
-
-local shadowOuter = Instance.new("Frame", screenGui); shadowOuter.Size = UDim2.fromOffset(phoneW + 30, phoneH + 30); shadowOuter.AnchorPoint = Vector2.new(1, 0.5); shadowOuter.Position = UDim2.new(1, -5, 0.5, 12); shadowOuter.BackgroundColor3 = B.black; shadowOuter.BackgroundTransparency = 0.88; shadowOuter.BorderSizePixel = 0; crn(shadowOuter, 46)
-local shadowInner = Instance.new("Frame", screenGui); shadowInner.Size = UDim2.fromOffset(phoneW + 14, phoneH + 14); shadowInner.AnchorPoint = Vector2.new(1, 0.5); shadowInner.Position = UDim2.new(1, -13, 0.5, 6); shadowInner.BackgroundColor3 = B.black; shadowInner.BackgroundTransparency = 0.78; shadowInner.BorderSizePixel = 0; crn(shadowInner, 40)
-
-local phone = Instance.new("Frame", screenGui); phone.Size = UDim2.fromOffset(phoneW, phoneH); phone.AnchorPoint = Vector2.new(1, 0.5); phone.Position = UDim2.new(1, 20 + phoneW, 0.5, 0); phone.BackgroundColor3 = Color3.fromRGB(18, 18, 22); phone.BorderSizePixel = 0; phone.ClipsDescendants = true; crn(phone, 36); strk(phone, Color3.fromRGB(60, 60, 70), 1, 0.4); grad(phone, Color3.fromRGB(30, 30, 38), Color3.fromRGB(8, 8, 12), 90)
-
-local screen = Instance.new("Frame", phone); screen.Size = UDim2.new(1, -16, 1, -16); screen.Position = UDim2.new(0, 8, 0, 8); screen.BackgroundColor3 = B.bg; screen.BorderSizePixel = 0; screen.ClipsDescendants = true; crn(screen, 28); grad(screen, Color3.fromRGB(12, 18, 30), Color3.fromRGB(4, 8, 14), 90)
-
-local notch = Instance.new("Frame", screen); notch.Size = UDim2.fromOffset(96, 22); notch.Position = UDim2.new(0.5, -48, 0, 8); notch.BackgroundColor3 = B.black; notch.BorderSizePixel = 0; notch.ZIndex = 10; crn(notch, 11)
-
-local statusBar = Instance.new("Frame", screen); statusBar.Size = UDim2.new(1, 0, 0, 30); statusBar.Position = UDim2.new(0, 0, 0, 6); statusBar.BackgroundTransparency = 1; statusBar.ZIndex = 6; pad(statusBar, 0, 18, 8)
-local clockLabel = Instance.new("TextLabel", statusBar); clockLabel.Size = UDim2.new(0.5, 0, 0, 12); clockLabel.Position = UDim2.new(0, 0, 0.5, -6); clockLabel.BackgroundTransparency = 1; clockLabel.Text = os.date("%H:%M"); clockLabel.Font = Enum.Font.GothamBold; clockLabel.TextSize = 10; clockLabel.TextColor3 = B.ink; clockLabel.TextXAlignment = Enum.TextXAlignment.Left
-local sigLabel = Instance.new("TextLabel", statusBar); sigLabel.Size = UDim2.new(0.5, 0, 0, 12); sigLabel.Position = UDim2.new(0.5, 0, 0.5, -6); sigLabel.BackgroundTransparency = 1; sigLabel.Text = "5G  ▮▮▮"; sigLabel.Font = Enum.Font.GothamBold; sigLabel.TextSize = 9; sigLabel.TextColor3 = B.ink; sigLabel.TextXAlignment = Enum.TextXAlignment.Right
-
-local topBar = Instance.new("Frame", screen); topBar.Size = UDim2.new(1, 0, 0, 52); topBar.Position = UDim2.new(0, 0, 0, 36); topBar.BackgroundTransparency = 1; topBar.ZIndex = 6; pad(topBar, 0, 14, 8)
-local brandMark = Instance.new("Frame", topBar); brandMark.Size = UDim2.fromOffset(34, 34); brandMark.BackgroundColor3 = theme.accent; brandMark.BorderSizePixel = 0; crn(brandMark, 11); grad(brandMark, theme.accent, theme.cyan, 135); strk(brandMark, theme.cyan, 1, 0.6)
-local brandLetter = Instance.new("TextLabel", brandMark); brandLetter.Size = UDim2.new(1, 0, 1, 0); brandLetter.BackgroundTransparency = 1; brandLetter.Text = "Z"; brandLetter.Font = Enum.Font.GothamBlack; brandLetter.TextSize = 16; brandLetter.TextColor3 = B.white
-local brandName = Instance.new("TextLabel", topBar); brandName.Size = UDim2.new(0, 120, 0, 14); brandName.Position = UDim2.new(0, 44, 0, 2); brandName.BackgroundTransparency = 1; brandName.Text = "ZENX"; brandName.Font = Enum.Font.GothamBlack; brandName.TextSize = 14; brandName.TextColor3 = B.ink; brandName.TextXAlignment = Enum.TextXAlignment.Left
-local brandSub = Instance.new("TextLabel", topBar); brandSub.Size = UDim2.new(0, 120, 0, 10); brandSub.Position = UDim2.new(0, 44, 0, 17); brandSub.BackgroundTransparency = 1; brandSub.Text = "VEHICLE INTELLIGENCE"; brandSub.Font = Enum.Font.GothamBold; brandSub.TextSize = 7; brandSub.TextColor3 = B.muted; brandSub.TextXAlignment = Enum.TextXAlignment.Left
-
-local gearBtn = Instance.new("TextButton", topBar); gearBtn.Size = UDim2.fromOffset(28, 28); gearBtn.Position = UDim2.new(1, -28, 0, 3); gearBtn.BackgroundColor3 = B.surface2; gearBtn.Text = "⚙"; gearBtn.Font = Enum.Font.GothamBold; gearBtn.TextSize = 14; gearBtn.TextColor3 = B.ink; crn(gearBtn, 8); strk(gearBtn, B.line, 1, 0.4)
-local notifBtn = Instance.new("TextButton", topBar); notifBtn.Size = UDim2.fromOffset(28, 28); notifBtn.Position = UDim2.new(1, -60, 0, 3); notifBtn.BackgroundColor3 = B.surface2; notifBtn.Text = "◉"; notifBtn.Font = Enum.Font.GothamBold; notifBtn.TextSize = 12; notifBtn.TextColor3 = theme.cyan; crn(notifBtn, 8); strk(notifBtn, B.line, 1, 0.4)
-
-local contentHost = Instance.new("Frame", screen); contentHost.Size = UDim2.new(1, -16, 1, -156); contentHost.Position = UDim2.new(0, 8, 0, 92); contentHost.BackgroundTransparency = 1; contentHost.ZIndex = 5; contentHost.ClipsDescendants = true
-
-local navBar = Instance.new("Frame", screen); navBar.Size = UDim2.new(1, -16, 0, 52); navBar.Position = UDim2.new(0, 8, 1, -62); navBar.BackgroundColor3 = Color3.fromRGB(10, 16, 28); navBar.BackgroundTransparency = 0.05; navBar.BorderSizePixel = 0; navBar.ZIndex = 8; crn(navBar, 16); strk(navBar, B.line, 1, 0.3)
-local navGrid = Instance.new("UIGridLayout", navBar); navGrid.CellSize = UDim2.new(0.25, -3, 1, -6); navGrid.CellPadding = UDim.new(0, 4, 0, 0); navGrid.SortOrder = Enum.SortOrder.LayoutOrder
-
-local NAV = { { key="dashboard", label="Home", icon="⌂" }, { key="vehicles", label="Vehicles", icon="◎" }, { key="deals", label="Deals", icon="◆" }, { key="garage", label="Garage", icon="⌗" } }
-local navBtns = {}
-for i, item in ipairs(NAV) do
-  local b = Instance.new("TextButton", navBar); b.Size = UDim2.new(1, 0, 1, 0); b.BackgroundColor3 = theme.accent; b.BackgroundTransparency = 1; b.Text = ""; b.LayoutOrder = i; crn(b, 12)
-  local icon = Instance.new("TextLabel", b); icon.Name = "Icon"; icon.Size = UDim2.new(1, 0, 0, 18); icon.Position = UDim2.new(0, 0, 0.5, -16); icon.BackgroundTransparency = 1; icon.Text = item.icon; icon.Font = Enum.Font.GothamBold; icon.TextSize = 16; icon.TextColor3 = B.muted
-  local lbl = Instance.new("TextLabel", b); lbl.Name = "Label"; lbl.Size = UDim2.new(1, 0, 0, 10); lbl.Position = UDim2.new(0, 0, 0.5, 2); lbl.BackgroundTransparency = 1; lbl.Text = item.label; lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 8; lbl.TextColor3 = B.muted
-  navBtns[item.key] = b
-end
-
-local homeBar = Instance.new("Frame", screen); homeBar.Size = UDim2.fromOffset(100, 4); homeBar.Position = UDim2.new(0.5, -50, 1, -10); homeBar.BackgroundColor3 = B.white; homeBar.BackgroundTransparency = 0.7; homeBar.BorderSizePixel = 0; crn(homeBar, 999)
-
--- Pages
-local pages = {}
-local function newPage(key)
-  local host = Instance.new("Frame", contentHost); host.Name = "Page_" .. key; host.Size = UDim2.new(1, 0, 1, 0); host.BackgroundTransparency = 1; host.Visible = false
-  local vpFrame, canvas = makeScrollPage(host, key)
-  pages[key] = { host = host, viewport = vpFrame, canvas = canvas }
-end
-for _, k in ipairs({"dashboard","vehicles","deals","garage","esp","settings"}) do newPage(k) end
-
-local function clearCanvas(key)
-  local p = pages[key]
-  if not p then return end
-  for _, c in ipairs(p.canvas:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-end
-
--- Shared UI Components
-local function glassCard(parent, height, order)
-  local c = Instance.new("Frame", parent); c.Size = UDim2.new(1, 0, 0, height or 60); c.BackgroundColor3 = B.surface2; c.BackgroundTransparency = 0.1; c.BorderSizePixel = 0; c.LayoutOrder = order or 1; crn(c, 12); strk(c, B.line, 1, 0.4); grad(c, B.surface3, B.surface, 90)
-  return c
-end
-
-local function statCard(parent, label, value, sub, accent, order)
-  local c = glassCard(parent, 64, order); pad(c, 0, 8, 6)
-  local l = Instance.new("TextLabel", c); l.Size = UDim2.new(1, 0, 0, 10); l.BackgroundTransparency = 1; l.Text = label:upper(); l.Font = Enum.Font.GothamBold; l.TextSize = 8; l.TextColor3 = B.muted; l.TextXAlignment = Enum.TextXAlignment.Left
-  local v = Instance.new("TextLabel", c); v.Size = UDim2.new(1, 0, 0, 18); v.Position = UDim2.new(0, 0, 0, 12); v.BackgroundTransparency = 1; v.Text = value; v.Font = Enum.Font.GothamBlack; v.TextSize = 16; v.TextColor3 = accent or B.ink; v.TextXAlignment = Enum.TextXAlignment.Left; v.TextTruncate = Enum.TextTruncate.AtEnd
-  local s = Instance.new("TextLabel", c); s.Size = UDim2.new(1, 0, 0, 10); s.Position = UDim2.new(0, 0, 0, 32); s.BackgroundTransparency = 1; s.Text = sub or ""; s.Font = Enum.Font.Gotham; s.TextSize = 8; s.TextColor3 = B.muted; s.TextXAlignment = Enum.TextXAlignment.Left
-  local dot = Instance.new("Frame", c); dot.Size = UDim2.fromOffset(5, 5); dot.Position = UDim2.new(1, -12, 0, 8); dot.BackgroundColor3 = accent or theme.accent; dot.BorderSizePixel = 0; crn(dot, 999); strk(dot, accent or theme.accent, 2, 0.4)
-  return c
-end
-
-local function sectionHead(parent, text, small, order)
-  local row = Instance.new("Frame", parent); row.Size = UDim2.new(1, 0, 0, 16); row.BackgroundTransparency = 1; row.LayoutOrder = order or 1
-  local l = Instance.new("TextLabel", row); l.Size = UDim2.new(1, -60, 1, 0); l.BackgroundTransparency = 1; l.Text = text:upper(); l.Font = Enum.Font.GothamBold; l.TextSize = 9; l.TextColor3 = B.muted; l.TextXAlignment = Enum.TextXAlignment.Left
-  if small then local s = Instance.new("TextLabel", row); s.Size = UDim2.fromOffset(60, 16); s.Position = UDim2.new(1, -60, 0, 0); s.BackgroundTransparency = 1; s.Text = small:upper(); s.Font = Enum.Font.GothamBold; s.TextSize = 8; s.TextColor3 = B.muted; s.TextXAlignment = Enum.TextXAlignment.Right end
-  return row
-end
-
-local function toggleRow(parent, key, title, desc, order)
-  local row = Instance.new("Frame", parent); row.Size = UDim2.new(1, 0, 0, desc and 30 or 20); row.BackgroundTransparency = 1; row.LayoutOrder = order or 1
-  local l = Instance.new("TextLabel", row); l.Size = UDim2.new(1, -40, 0, 12); l.BackgroundTransparency = 1; l.Text = title; l.Font = Enum.Font.GothamMedium; l.TextSize = 10; l.TextColor3 = B.ink; l.TextXAlignment = Enum.TextXAlignment.Left
-  if desc then local d = Instance.new("TextLabel", row); d.Size = UDim2.new(1, -40, 0, 10); d.Position = UDim2.new(0, 0, 0, 12); d.BackgroundTransparency = 1; d.Text = desc; d.Font = Enum.Font.Gotham; d.TextSize = 8; d.TextColor3 = B.muted; d.TextXAlignment = Enum.TextXAlignment.Left end
-  
-  local track = Instance.new("TextButton", row); track.Size = UDim2.fromOffset(28, 16); track.Position = UDim2.new(1, -28, 0, 2); track.BackgroundColor3 = config[key] and theme.accent or Color3.fromRGB(52, 65, 82); track.Text = ""; track.AutoButtonColor = false; crn(track, 999)
-  local dot = Instance.new("Frame", track); dot.Size = UDim2.fromOffset(12, 12); dot.Position = config[key] and UDim2.new(1, -14, 0.5, -6) or UDim2.new(0, 2, 0.5, -6); dot.BackgroundColor3 = B.white; dot.BorderSizePixel = 0; crn(dot, 999)
-  
-  track.MouseButton1Click:Connect(function()
-    config[key] = not config[key]
-    track.BackgroundColor3 = config[key] and theme.accent or Color3.fromRGB(52, 65, 82)
-    dot.Position = config[key] and UDim2.new(1, -14, 0.5, -6) or UDim2.new(0, 2, 0.5, -6)
-  end)
-  return row
-end
-
-local function sliderRow(parent, key, title, min, max, step, suffix, order)
-  suffix = suffix or ""
-  local row = Instance.new("Frame", parent); row.Size = UDim2.new(1, 0, 0, 26); row.BackgroundTransparency = 1; row.LayoutOrder = order or 1
-  local l = Instance.new("TextLabel", row); l.Size = UDim2.new(1, -40, 0, 12); l.BackgroundTransparency = 1; l.Text = title; l.Font = Enum.Font.GothamMedium; l.TextSize = 10; l.TextColor3 = B.ink; l.TextXAlignment = Enum.TextXAlignment.Left
-  local v = Instance.new("TextLabel", row); v.Size = UDim2.fromOffset(40, 12); v.Position = UDim2.new(1, -40, 0, 0); v.BackgroundTransparency = 1; v.Text = tostring(config[key]) .. suffix; v.Font = Enum.Font.GothamBold; v.TextSize = 9; v.TextColor3 = theme.cyan; v.TextXAlignment = Enum.TextXAlignment.Right
-  
-  local track = Instance.new("Frame", row); track.Size = UDim2.new(1, 0, 0, 3); track.Position = UDim2.new(0, 0, 0, 18); track.BackgroundColor3 = Color3.fromRGB(52, 65, 82); track.BorderSizePixel = 0; crn(track, 999)
-  local pct = (config[key] - min) / math.max(0.001, max - min)
-  local fill = Instance.new("Frame", track); fill.Size = UDim2.new(pct, 0, 1, 0); fill.BackgroundColor3 = theme.accent; fill.BorderSizePixel = 0; crn(fill, 999)
-  local thumb = Instance.new("Frame", track); thumb.Size = UDim2.fromOffset(8, 8); thumb.Position = UDim2.new(pct, -4, 0.5, -4); thumb.BackgroundColor3 = B.white; thumb.BorderSizePixel = 0; crn(thumb, 999)
-  
-  local dragging = false
-  local function update(absX)
-    local p = math.clamp((absX - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
-    local raw = min + p * (max - min)
-    local v2 = math.clamp(min + math.floor((raw - min) / step + 0.5) * step, min, max)
-    config[key] = v2
-    fill.Size = UDim2.new(p, 0, 1, 0); thumb.Position = UDim2.new(p, -4, 0.5, -4)
-    v.Text = (step < 1 and string.format("%.1f", v2) or tostring(v2)) .. suffix
-  end
-  track.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = true; update(i.Position.X) end end)
-  UIS.InputChanged:Connect(function(i) if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then update(i.Position.X) end end)
-  UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end end)
-  return row
-end
-
-local function dropdownRow(parent, key, title, opts, order)
-  local row = Instance.new("Frame", parent); row.Size = UDim2.new(1, 0, 0, 22); row.BackgroundTransparency = 1; row.LayoutOrder = order or 1
-  local l = Instance.new("TextLabel", row); l.Size = UDim2.new(0.5, 0, 1, 0); l.BackgroundTransparency = 1; l.Text = title; l.Font = Enum.Font.GothamMedium; l.TextSize = 10; l.TextColor3 = B.ink; l.TextXAlignment = Enum.TextXAlignment.Left
-  local b = Instance.new("TextButton", row); b.Size = UDim2.new(0.5, 0, 0, 20); b.Position = UDim2.new(0.5, 0, 0.5, -10); b.BackgroundColor3 = Color3.fromRGB(14, 20, 32); b.Text = tostring(config[key]); b.Font = Enum.Font.GothamMedium; b.TextSize = 9; b.TextColor3 = B.ink; b.AutoButtonColor = false; crn(b, 6); strk(b, B.line, 1, 0.5)
-  b.MouseButton1Click:Connect(function()
-    local idx = 1
-    for i, o in ipairs(opts) do if tostring(config[key]) == tostring(o) then idx = i; break end end
-    idx = idx % #opts + 1
-    config[key] = opts[idx]
-    b.Text = tostring(opts[idx])
-  end)
-  return row
-end
-
-local function vehicleCard(parent, v, order, onTap)
-  local c = Instance.new("TextButton", parent); c.Size = UDim2.new(1, 0, 0, 44); c.BackgroundColor3 = B.surface2; c.BackgroundTransparency = 0.1; c.Text = ""; c.LayoutOrder = order or 1; c.AutoButtonColor = false; crn(c, 10); strk(c, B.line, 1, 0.4); grad(c, B.surface3, B.surface, 90)
-  c.MouseButton1Click:Connect(function() pcall(onTap) end)
-  
-  local tile = Instance.new("Frame", c); tile.Size = UDim2.fromOffset(28, 28); tile.Position = UDim2.new(0, 8, 0.5, -14); tile.BackgroundColor3 = theme.accent; tile.BorderSizePixel = 0; crn(tile, 8); grad(tile, theme.accent, theme.cyan, 135); strk(tile, theme.cyan, 1, 0.5)
-  local tl = Instance.new("TextLabel", tile); tl.Size = UDim2.new(1, 0, 1, 0); tl.BackgroundTransparency = 1; tl.Text = v.tier > 0 and ("T" .. v.tier) or "?"; tl.Font = Enum.Font.GothamBlack; tl.TextSize = 11; tl.TextColor3 = B.white
-  
-  local n = Instance.new("TextLabel", c); n.Size = UDim2.new(1, -90, 0, 12); n.Position = UDim2.new(0, 44, 0, 8); n.BackgroundTransparency = 1; n.Text = v.name; n.Font = Enum.Font.GothamBold; n.TextSize = 10; n.TextColor3 = B.ink; n.TextXAlignment = Enum.TextXAlignment.Left; n.TextTruncate = Enum.TextTruncate.AtEnd
-  local m = Instance.new("TextLabel", c); m.Size = UDim2.new(1, -90, 0, 10); m.Position = UDim2.new(0, 44, 0, 22); m.BackgroundTransparency = 1; m.Text = fmtDist(v.distance) .. (v.price > 0 and (" · " .. money(v.price)) or ""); m.Font = Enum.Font.Gotham; m.TextSize = 8; m.TextColor3 = B.muted; m.TextXAlignment = Enum.TextXAlignment.Left
-  
-  local statusCol = (v.status == "AVAILABLE" or v.status == "PARKED") and B.green or (v.status == "OCCUPIED") and B.amber or B.muted
-  local p = Instance.new("Frame", c); p.Size = UDim2.fromOffset(0, 12); p.Position = UDim2.new(1, -8, 0.5, -6); p.AnchorPoint = Vector2.new(1, 0); p.BackgroundColor3 = statusCol; p.BackgroundTransparency = 0.9; p.BorderSizePixel = 0; p.AutomaticSize = Enum.AutomaticSize.X; crn(p, 4); strk(p, statusCol, 1, 0.6); pad(p, 0, 4, 0)
-  local pl = Instance.new("TextLabel", p); pl.Size = UDim2.new(0, 0, 1, 0); pl.BackgroundTransparency = 1; pl.Text = v.status:upper(); pl.Font = Enum.Font.GothamBold; pl.TextSize = 7; pl.TextColor3 = statusCol; pl.AutomaticSize = Enum.AutomaticSize.X
-  return c
-end
-
--- Data Cache
-local vehiclesCache, garageCache = {}, {}
-local cashCache, lastScanAt, scanCycle = nil, 0, 0
-
-local function refreshData()
-  pcall(function()
-    local playerPos = nil
-    local char = LP.Character
-    if char then local hrp = char:FindFirstChild("HumanoidRootPart"); if hrp then playerPos = hrp.Position end end
-    
-    vehiclesCache = {}
-    local seen = {}
-    for _, inst in ipairs(WS:GetDescendants()) do
-      if isVehicleModel(inst) and not seen[inst] then
-        seen[inst] = true
-        local root = getVehicleRoot(inst)
-        if root then
-          local slug = identifyVehicle(inst)
-          local info = slug and SlugIndex[slug] or { name=inst.Name, tier=0, price=0 }
-          local dist = playerPos and (root.Position - playerPos).Magnitude or 0
-          vehiclesCache[#vehiclesCache+1] = {
-            model=inst, name=info.name, tier=info.tier, price=info.price,
-            distance=dist, root=root, status=isInJunkyard(inst) and "AVAILABLE" or "PARKED",
-            junkyard=isInJunkyard(inst)
-          }
+        if not FS_OK then
+                return false, "Filesystem API unavailable on this executor"
         end
-      end
-    end
-    table.sort(vehiclesCache, function(a, b) return a.distance < b.distance end)
-    
-    garageCache = {}
-    local gf = getGarageFolder()
-    if gf then
-      for _, item in ipairs(gf:GetChildren()) do
-        local slug = identifyVehicle(item)
-        local info = slug and SlugIndex[slug] or { name=item.Name, tier=0, price=0 }
-        garageCache[#garageCache+1] = { name=info.name, tier=info.tier, value=item:GetAttribute("Value") or info.price, condition="Good" }
-      end
-    end
-    
-    cashCache = getCash()
-    lastScanAt = clock()
-    scanCycle = scanCycle + 1
-  end)
+        local ok = pcall(function()
+                if not FS_ISFOLDER(CONFIG_DIR) then FS_MAKEFOLDER(CONFIG_DIR) end
+                FS_WRITEFILE(CONFIG_FILE, HttpService:JSONEncode(Config))
+        end)
+        if ok then
+                return true, "Saved " .. CONFIG_FILE
+        end
+        return false, "Write failed"
 end
 
--- Build Pages
-local function buildDashboard()
-  clearCanvas("dashboard")
-  local page = pages.dashboard.canvas
-  
-  local hero = glassCard(page, 84, 1); strk(hero, theme.accent, 1, 0.5); grad(hero, Color3.fromRGB(18, 40, 80), Color3.fromRGB(8, 14, 28), 135); pad(hero, 0, 12, 10)
-  local ring = Instance.new("Frame", hero); ring.Size = UDim2.fromOffset(150, 150); ring.Position = UDim2.new(1, -60, 0, -60); ring.BackgroundColor3 = theme.accent; ring.BackgroundTransparency = 0.94; ring.BorderSizePixel = 0; crn(ring, 999)
-  local h1 = Instance.new("TextLabel", hero); h1.Size = UDim2.new(1, 0, 0, 10); h1.BackgroundTransparency = 1; h1.Text = "VEHICLE PULSE"; h1.Font = Enum.Font.GothamBlack; h1.TextSize = 8; h1.TextColor3 = theme.cyan; h1.TextXAlignment = Enum.TextXAlignment.Left
-  local h2 = Instance.new("TextLabel", hero); h2.Size = UDim2.new(1, 0, 0, 20); h2.Position = UDim2.new(0, 0, 0, 12); h2.BackgroundTransparency = 1; h2.Text = "Live scan"; h2.Font = Enum.Font.GothamBlack; h2.TextSize = 20; h2.TextColor3 = B.ink; h2.TextXAlignment = Enum.TextXAlignment.Left
-  local p = Instance.new("TextLabel", hero); p.Size = UDim2.new(1, 0, 0, 12); p.Position = UDim2.new(0, 0, 0, 34); p.BackgroundTransparency = 1; p.Text = "Reading Workspace for vehicle models"; p.Font = Enum.Font.Gotham; p.TextSize = 8; p.TextColor3 = B.muted; p.TextXAlignment = Enum.TextXAlignment.Left
-  local pill = Instance.new("Frame", hero); pill.Size = UDim2.new(0, 150, 0, 18); pill.Position = UDim2.new(0, 0, 0, 52); pill.BackgroundColor3 = B.green; pill.BackgroundTransparency = 0.88; pill.BorderSizePixel = 0; crn(pill, 999); strk(pill, B.green, 1, 0.5); pad(pill, 0, 6, 0)
-  local pl = Instance.new("TextLabel", pill); pl.Size = UDim2.new(1, 0, 1, 0); pl.BackgroundTransparency = 1; pl.Text = "LIVE · " .. #vehiclesCache .. " VEHICLES"; pl.Font = Enum.Font.GothamBold; pl.TextSize = 8; pl.TextColor3 = B.green
-  
-  local grid = Instance.new("Frame", page); grid.Size = UDim2.new(1, 0, 0, 136); grid.BackgroundTransparency = 1; grid.LayoutOrder = 2
-  local gl = Instance.new("UIGridLayout", grid); gl.CellSize = UDim2.new(0.5, -3, 0, 64); gl.CellPadding = UDim2.new(0, 6, 0, 8); gl.SortOrder = Enum.SortOrder.LayoutOrder
-  local netWorth = cashCache or 0
-  for _, g in ipairs(garageCache) do netWorth = netWorth + (g.value or 0) end
-  local closest = vehiclesCache[1]
-  statCard(grid, "Balance", cashCache and money(cashCache) or "—", "Live wallet", B.green, 1)
-  statCard(grid, "Net worth", cashCache and money(netWorth) or "—", "Cash + garage", theme.cyan, 2)
-  statCard(grid, "Tracked", tostring(#vehiclesCache), "In scan range", theme.accent, 3)
-  statCard(grid, "Closest", closest and fmtDist(closest.distance) or "—", closest and closest.name or "None", B.amber, 4)
-
-  sectionHead(page, "Vehicle tracker", "top 3", 3)
-  local tracker = Instance.new("Frame", page); tracker.Size = UDim2.new(1, 0, 0, 0); tracker.AutomaticSize = Enum.AutomaticSize.Y; tracker.BackgroundTransparency = 1; tracker.LayoutOrder = 4
-  local tl = Instance.new("UIListLayout", tracker); tl.Padding = UDim.new(0, 6)
-  if #vehiclesCache == 0 then
-    local e = Instance.new("TextLabel", tracker); e.Size = UDim2.new(1, 0, 0, 30); e.BackgroundTransparency = 1; e.Text = "No vehicles in Workspace."; e.Font = Enum.Font.Gotham; e.TextSize = 9; e.TextColor3 = B.muted; e.TextWrapped = true
-  else
-    for i = 1, math.min(3, #vehiclesCache) do vehicleCard(tracker, vehiclesCache[i], i, function() openVehicleDetail(vehiclesCache[i]) end) end
-  end
-
-  sectionHead(page, "System capabilities", "source status", 5)
-  local capsCard = glassCard(page, 90, 6); pad(capsCard, 0, 10, 8)
-  local capsList = Instance.new("Frame", capsCard); capsList.Size = UDim2.new(1, 0, 1, 0); capsList.BackgroundTransparency = 1
-  local cl = Instance.new("UIListLayout", capsList); cl.Padding = UDim.new(0, 2)
-  local caps = { {"Vehicle Data","LIVE",B.green}, {"Vehicle Pricing","PARTIAL",B.amber}, {"Vehicle Weights","LIVE",B.green}, {"Garage Data","LIVE",B.green}, {"Net Worth Analytics","LIVE",B.green} }
-  for i, c in ipairs(caps) do
-    local r = Instance.new("Frame", capsList); r.Size = UDim2.new(1, 0, 0, 12); r.BackgroundTransparency = 1; r.LayoutOrder = i
-    local a = Instance.new("TextLabel", r); a.Size = UDim2.new(0.65, 0, 1, 0); a.BackgroundTransparency = 1; a.Text = c[1]; a.Font = Enum.Font.GothamMedium; a.TextSize = 9; a.TextColor3 = B.ink; a.TextXAlignment = Enum.TextXAlignment.Left
-    local b = Instance.new("TextLabel", r); b.Size = UDim2.new(0.35, 0, 1, 0); b.Position = UDim2.new(0.65, 0, 0, 0); b.BackgroundTransparency = 1; b.Text = c[2]; b.Font = Enum.Font.GothamBold; b.TextSize = 8; b.TextColor3 = c[3]; b.TextXAlignment = Enum.TextXAlignment.Right
-  end
-  
-  sectionHead(page, "ESP control center", "config", 7)
-  local espCard = glassCard(page, 82, 8); pad(espCard, 0, 10, 8)
-  local et = Instance.new("Frame", espCard); et.Size = UDim2.new(1, 0, 0, 18); et.BackgroundTransparency = 1
-  local el = Instance.new("TextLabel", et); el.Size = UDim2.new(1, -40, 0, 12); el.BackgroundTransparency = 1; el.Text = "Vehicle ESP"; el.Font = Enum.Font.GothamBold; el.TextSize = 10; el.TextColor3 = B.ink; el.TextXAlignment = Enum.TextXAlignment.Left
-  local etrack = Instance.new("TextButton", et); etrack.Size = UDim2.fromOffset(28, 16); etrack.Position = UDim2.new(1, -28, 0, 2); etrack.BackgroundColor3 = config.espEnabled and theme.accent or Color3.fromRGB(52, 65, 82); etrack.Text = ""; etrack.AutoButtonColor = false; crn(etrack, 999)
-  local edot = Instance.new("Frame", etrack); edot.Size = UDim2.fromOffset(12, 12); edot.Position = config.espEnabled and UDim2.new(1, -14, 0.5, -6) or UDim2.new(0, 2, 0.5, -6); edot.BackgroundColor3 = B.white; edot.BorderSizePixel = 0; crn(edot, 999)
-  etrack.MouseButton1Click:Connect(function()
-    config.espEnabled = not config.espEnabled
-    etrack.BackgroundColor3 = config.espEnabled and theme.accent or Color3.fromRGB(52, 65, 82)
-    edot.Position = config.espEnabled and UDim2.new(1, -14, 0.5, -6) or UDim2.new(0, 2, 0.5, -6)
-  end)
-  
-  local pv = Instance.new("Frame", espCard); pv.Size = UDim2.new(1, 0, 0, 40); pv.Position = UDim2.new(0, 0, 0, 22); pv.BackgroundColor3 = Color3.fromRGB(13, 43, 77); pv.BackgroundTransparency = 0.15; pv.BorderSizePixel = 0; crn(pv, 8); strk(pv, theme.accent, 1, 0.6); pad(pv, 0, 8, 4)
-  local pvl = Instance.new("Frame", pv); pvl.Size = UDim2.new(1, 0, 1, 0); pvl.BackgroundTransparency = 1
-  local pll = Instance.new("UIListLayout", pvl); pll.Padding = UDim.new(0, 1)
-  local v1 = vehiclesCache[1]
-  local lines = {"No vehicles", "—"}
-  if v1 then lines = {v1.name .. (v1.tier>0 and " · T"..v1.tier or ""), fmtDist(v1.distance).." · "..v1.status} end
-  for i, line in ipairs(lines) do local l = Instance.new("TextLabel", pvl); l.Size = UDim2.new(1, 0, 0, 10); l.BackgroundTransparency = 1; l.Text = line; l.Font = Enum.Font.GothamMedium; l.TextSize = 8; l.TextColor3 = i==1 and B.ink or B.muted; l.TextXAlignment = Enum.TextXAlignment.Left; l.LayoutOrder = i end
+local function resetConfig()
+        Config = copyDefaults()
 end
 
-local function buildVehicles()
-  clearCanvas("vehicles")
-  local page = pages.vehicles.canvas
-  sectionHead(page, "Nearby vehicles", "live scan", 1)
-  local sw = glassCard(page, 28, 2); pad(sw, 0, 8, 0)
-  local sb = Instance.new("TextBox", sw); sb.Size = UDim2.new(1, 0, 1, 0); sb.BackgroundTransparency = 1; sb.PlaceholderText = "Search vehicles..."; sb.PlaceholderColor3 = B.muted; sb.TextColor3 = B.ink; sb.Font = Enum.Font.GothamMedium; sb.TextSize = 9; sb.ClearTextOnFocus = false; sb.TextXAlignment = Enum.TextXAlignment.Left
-  sb:GetPropertyChangedSignal("Text"):Connect(function() refreshVehicleList(sb.Text) end)
-  
-  local list = Instance.new("Frame", page); list.Size = UDim2.new(1, 0, 0, 0); list.AutomaticSize = Enum.AutomaticSize.Y; list.BackgroundTransparency = 1; list.LayoutOrder = 3
-  local ll = Instance.new("UIListLayout", list); ll.Padding = UDim.new(0, 6)
-  vListHost = list
-  refreshVehicleList("")
+loadConfig()
+applyTheme(Config.theme)
+
+--═════════════════════════════════════════════════════════════════════════
+-- formatting helpers
+--═════════════════════════════════════════════════════════════════════════
+local function fmtDist(d)
+        if not d or d ~= d or d == math.huge then return "—" end
+        if d >= 1000 then return string.format("%.2fkm", d / 1000) end
+        return string.format("%dm", math.floor(d + 0.5))
 end
 
-function refreshVehicleList(q)
-  if not vListHost or not vListHost.Parent then return end
-  for _, c in ipairs(vListHost:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-  local list = {}
-  for _, v in ipairs(vehiclesCache) do if q == "" or v.name:lower():find(q:lower(), 1, true) then list[#list+1] = v end end
-  if #list == 0 then local e = Instance.new("TextLabel", vListHost); e.Size = UDim2.new(1, 0, 0, 30); e.BackgroundTransparency = 1; e.Text = "No match."; e.Font = Enum.Font.Gotham; e.TextSize = 9; e.TextColor3 = B.muted; e.TextWrapped = true
-  else for i, v in ipairs(list) do vehicleCard(vListHost, v, i, function() openVehicleDetail(v) end) end end
-end
-local vListHost = nil
-
-local function buildDeals()
-  clearCanvas("deals")
-  local page = pages.deals.canvas
-  sectionHead(page, "Deal intelligence", "junkyard", 1)
-  local deals = {}
-  for _, v in ipairs(vehiclesCache) do if v.junkyard and v.price > 0 then deals[#deals+1] = v end end
-  local grid = Instance.new("Frame", page); grid.Size = UDim2.new(1, 0, 0, 136); grid.BackgroundTransparency = 1; grid.LayoutOrder = 2
-  local gl = Instance.new("UIGridLayout", grid); gl.CellSize = UDim2.new(0.5, -3, 0, 64); gl.CellPadding = UDim.new(0, 6, 0, 8); gl.SortOrder = Enum.SortOrder.LayoutOrder
-  local total = 0; local cheap = nil
-  for _, d in ipairs(deals) do total = total + d.price; if not cheap or d.price < cheap.price then cheap = d end end
-  statCard(grid, "Candidates", tostring(#deals), "Finds", theme.accent, 1)
-  statCard(grid, "Total value", money(total), "Combined", theme.cyan, 2)
-  statCard(grid, "Cheapest", cheap and money(cheap.price) or "—", cheap and cheap.name or "—", B.green, 3)
-  statCard(grid, "Avg price", #deals>0 and money(total/#deals) or "—", "Mean", B.amber, 4)
-  
-  sectionHead(page, "Junkyard list", nil, 3)
-  local list = Instance.new("Frame", page); list.Size = UDim2.new(1, 0, 0, 0); list.AutomaticSize = Enum.AutomaticSize.Y; list.BackgroundTransparency = 1; list.LayoutOrder = 4
-  local ll = Instance.new("UIListLayout", list); ll.Padding = UDim.new(0, 6)
-  for i, v in ipairs(deals) do vehicleCard(list, v, i, function() openVehicleDetail(v) end) end
-  if #deals == 0 then local e = Instance.new("TextLabel", list); e.Size = UDim2.new(1, 0, 0, 30); e.BackgroundTransparency = 1; e.Text = "No junkyard vehicles found."; e.Font = Enum.Font.Gotham; e.TextSize = 9; e.TextColor3 = B.muted end
+local function fmtPrice(n)
+        if not n or n <= 0 then return "$0" end
+        local s = tostring(math.floor(n + 0.5))
+        s = s:reverse():gsub("(%d%d%d)", "%1,")
+        s = s:reverse():gsub("^,", "")
+        return "$" .. s
 end
 
-local function buildGarage()
-  clearCanvas("garage")
-  local page = pages.garage.canvas
-  sectionHead(page, "Garage analytics", "owned", 1)
-  local grid = Instance.new("Frame", page); grid.Size = UDim2.new(1, 0, 0, 136); grid.BackgroundTransparency = 1; grid.LayoutOrder = 2
-  local gl = Instance.new("UIGridLayout", grid); gl.CellSize = UDim2.new(0.5, -3, 0, 64); gl.CellPadding = UDim.new(0, 6, 0, 8); gl.SortOrder = Enum.SortOrder.LayoutOrder
-  local total = 0; for _, g in ipairs(garageCache) do total = total + g.value end
-  statCard(grid, "Stored", tostring(#garageCache), "Vehicles", theme.accent, 1)
-  statCard(grid, "Value", money(total), "Total", B.green, 2)
-  statCard(grid, "Capacity", #garageCache .. " / 10", "Slots", theme.cyan, 3)
-  statCard(grid, "Free", tostring(math.max(0, 10 - #garageCache)), "Open", B.amber, 4)
-  
-  sectionHead(page, "Stored vehicles", nil, 3)
-  local list = Instance.new("Frame", page); list.Size = UDim2.new(1, 0, 0, 0); list.AutomaticSize = Enum.AutomaticSize.Y; list.BackgroundTransparency = 1; list.LayoutOrder = 4
-  local ll = Instance.new("UIListLayout", list); ll.Padding = UDim.new(0, 6)
-  if #garageCache == 0 then local e = Instance.new("TextLabel", list); e.Size = UDim2.new(1, 0, 0, 30); e.BackgroundTransparency = 1; e.Text = "No garage data detected."; e.Font = Enum.Font.Gotham; e.TextSize = 9; e.TextColor3 = B.muted
-  else for i, g in ipairs(garageCache) do vehicleCard(list, {name=g.name, tier=g.tier, price=g.value, distance=0, status="PARKED"}, i, function() end) end end
+local function nowHM()
+        local ok, s = pcall(function()
+                local t = os.date("*t")
+                local h = t.hour % 12
+                if h == 0 then h = 12 end
+                return string.format("%d:%02d", h, t.min)
+        end)
+        return ok and s or "?"
 end
 
-local function buildESP()
-  clearCanvas("esp")
-  local page = pages.esp.canvas
-  sectionHead(page, "ESP configuration", "local", 1)
-  local mc = glassCard(page, 80, 2); pad(mc, 0, 8, 6)
-  local ml = Instance.new("Frame", mc); ml.Size = UDim2.new(1, 0, 1, 0); ml.BackgroundTransparency = 1; local mll = Instance.new("UIListLayout", ml); mll.Padding = UDim.new(0, 4)
-  toggleRow(ml, "espEnabled", "Vehicle ESP", nil, 1)
-  toggleRow(ml, "highlight", "Highlight", nil, 2)
-  toggleRow(ml, "billboard", "Billboard", nil, 3)
-  
-  sectionHead(page, "Display", nil, 3)
-  local dc = glassCard(page, 120, 4); pad(dc, 0, 8, 6)
-  local dl = Instance.new("Frame", dc); dl.Size = UDim2.new(1, 0, 1, 0); dl.BackgroundTransparency = 1; local dll = Instance.new("UIListLayout", dl); dll.Padding = UDim.new(0, 4)
-  toggleRow(dl, "buyableOnly", "Buyable only", nil, 1)
-  sliderRow(dl, "maxDistance", "Max distance", 50, 2000, 50, "m", 2)
-  sliderRow(dl, "maxLabels", "Max labels", 1, 50, 1, "", 3)
-  sliderRow(dl, "interval", "Update rate", 0.2, 5, 0.2, "s", 4)
-  dropdownRow(dl, "labelPosition", "Position", {"Above","Below","Center"}, 5)
-  
-  sectionHead(page, "Tiers", nil, 5)
-  local tc = glassCard(page, 116, 6); pad(tc, 0, 8, 6)
-  local tl = Instance.new("Frame", tc); tl.Size = UDim2.new(1, 0, 1, 0); tl.BackgroundTransparency = 1; local tll = Instance.new("UIListLayout", tl); tll.Padding = UDim.new(0, 2)
-  for t = 1, 5 do toggleRow(tl, "tierVisibility", "Tier " .. t, nil, t) end
-  
-  sectionHead(page, "Live label", nil, 7)
-  local pc = glassCard(page, 50, 8); pad(pc, 0, 8, 6)
-  local pvl = Instance.new("Frame", pc); pvl.Size = UDim2.new(1, 0, 1, 0); pvl.BackgroundTransparency = 1; local pll = Instance.new("UIListLayout", pvl); pll.Padding = UDim.new(0, 2)
-  local v = vehiclesCache[1]
-  local lines = {"No vehicles in scan", "—"}
-  if v then lines = {v.name .. (v.tier>0 and " · T"..v.tier or ""), money(v.price).." · "..fmtDist(v.distance)} end
-  for i, line in ipairs(lines) do local l = Instance.new("TextLabel", pvl); l.Size = UDim2.new(1, 0, 0, 12); l.BackgroundTransparency = 1; l.Text = line; l.Font = Enum.Font.GothamMedium; l.TextSize = 9; l.TextColor3 = i==1 and B.ink or B.muted; l.TextXAlignment = Enum.TextXAlignment.Left; l.LayoutOrder = i end
+--═════════════════════════════════════════════════════════════════════════
+-- 6 · SCROLL PHYSICS (custom, not Roblox default)
+--═════════════════════════════════════════════════════════════════════════
+local SCROLL_LERP     = 16
+local SCROLL_DEADZONE = 3
+local SCROLL_RUBBER   = 0.28
+local SCROLL_WHEEL    = 48
+local SCROLL_INERTIA  = 0.14
+
+local ScrollStates = {}
+local hoveredScroll = nil
+local ScrollTouched = 0   -- clock() of last drag movement (suppresses accidental taps)
+local InputLock = false   -- true while dragging a slider
+
+local function makeScroll(name, viewport, canvas)
+        local st = {
+                name = name, viewport = viewport, canvas = canvas,
+                target = 0, current = 0, dragVel = 0,
+                dragging = false, lastY = 0, lastT = 0,
+        }
+        ScrollStates[#ScrollStates + 1] = st
+        local function beginDrag(io)
+                if io.UserInputType == Enum.UserInputType.MouseButton1
+                or io.UserInputType == Enum.UserInputType.Touch then
+                        st.dragging = true
+                        st.dragVel = 0
+                        st.lastY = io.Position.Y
+                        st.lastT = clock()
+                end
+        end
+        viewport.InputBegan:Connect(beginDrag)
+        canvas.InputBegan:Connect(beginDrag)
+        viewport.MouseEnter:Connect(function() hoveredScroll = st end)
+        viewport.MouseLeave:Connect(function()
+                if hoveredScroll == st then hoveredScroll = nil end
+        end)
+        return st
 end
 
-local function buildSettings()
-  clearCanvas("settings")
-  local page = pages.settings.canvas
-  sectionHead(page, "Accent presets", nil, 1)
-  local tc = glassCard(page, 64, 2); pad(tc, 0, 8, 6)
-  local tg = Instance.new("Frame", tc); tg.Size = UDim2.new(1, 0, 1, 0); tg.BackgroundTransparency = 1
-  local tgl = Instance.new("UIGridLayout", tg); tgl.CellSize = UDim2.new(0.33, -4, 0.5, -2); tgl.CellPadding = UDim.new(0, 6, 0, 4); tgl.SortOrder = Enum.SortOrder.LayoutOrder
-  local names = {"Ocean","Ember","Forest","Nebula","Emerald","Crimson"}
-  for i, name in ipairs(names) do
-    local t = THEMES[name]
-    local active = config.theme == name
-    local b = Instance.new("TextButton", tg); b.Size = UDim2.new(1, 0, 1, 0); b.BackgroundColor3 = B.surface2; b.BackgroundTransparency = 0.15; b.Text = ""; b.AutoButtonColor = false; b.LayoutOrder = i; crn(b, 6); strk(b, active and t.accent or B.line, active and 2 or 1, active and 0.2 or 0.5)
-    local sw = Instance.new("Frame", b); sw.Size = UDim2.fromOffset(12, 12); sw.Position = UDim2.new(0.5, -6, 0, 4); sw.BackgroundColor3 = t.accent; sw.BorderSizePixel = 0; crn(sw, 999)
-    local lbl = Instance.new("TextLabel", b); lbl.Size = UDim2.new(1, 0, 0, 8); lbl.Position = UDim2.new(0, 0, 0, 18); lbl.BackgroundTransparency = 1; lbl.Text = name; lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 7; lbl.TextColor3 = active and B.ink or B.muted
-    b.MouseButton1Click:Connect(function()
-      config.theme = name; theme = THEMES[name]
-      brandMark.BackgroundColor3 = theme.accent
-      for _, ch in ipairs(brandMark:GetChildren()) do if ch:IsA("UIGradient") then ch.Color = ColorSequence.new(theme.accent, theme.cyan) end end
-      navigateTo("settings")
-    end)
-  end
-  
-  sectionHead(page, "Interface", nil, 3)
-  local ic = glassCard(page, 34, 4); pad(ic, 0, 8, 6)
-  local il = Instance.new("Frame", ic); il.Size = UDim2.new(1, 0, 1, 0); il.BackgroundTransparency = 1; local ill = Instance.new("UIListLayout", il); ill.Padding = UDim.new(0, 2)
-  toggleRow(il, "notifications", "Notifications", nil, 1)
-  
-  sectionHead(page, "Config", nil, 5)
-  local cc = glassCard(page, 64, 6); pad(cc, 0, 8, 6)
-  local cl = Instance.new("Frame", cc); cl.Size = UDim2.new(1, 0, 1, 0); cl.BackgroundTransparency = 1; local cll = Instance.new("UIListLayout", cl); cll.Padding = UDim.new(0, 4)
-  local sb = Instance.new("TextButton", cl); sb.Size = UDim2.new(1, 0, 0, 20); sb.BackgroundColor3 = theme.accent; sb.Text = "Save Configuration"; sb.Font = Enum.Font.GothamBold; sb.TextSize = 9; sb.TextColor3 = B.white; sb.AutoButtonColor = false; sb.LayoutOrder = 1; crn(sb, 6)
-  sb.MouseButton1Click:Connect(function()
-    local ok, msg = saveConfig()
-    openModal("Config", function(body) local l = Instance.new("TextLabel", body); l.Size = UDim2.new(1, 0, 0, 20); l.BackgroundTransparency = 1; l.Text = msg; l.Font = Enum.Font.Gotham; l.TextSize = 10; l.TextColor3 = B.ink end)
-  end)
-  local rb = Instance.new("TextButton", cl); rb.Size = UDim2.new(1, 0, 0, 20); rb.BackgroundColor3 = B.surface2; rb.Text = "Reset Defaults"; rb.Font = Enum.Font.GothamBold; rb.TextSize = 9; rb.TextColor3 = B.ink; rb.AutoButtonColor = false; rb.LayoutOrder = 2; crn(rb, 6); strk(rb, B.line, 1, 0.4)
-  rb.MouseButton1Click:Connect(function()
-    for k, v in pairs(DEFAULTS) do if type(v) == "table" then local c = {} for kk, vv in pairs(v) do c[kk] = vv end config[k] = c else config[k] = v end end
-    theme = THEMES[config.theme] or THEMES.Ocean
-    navigateTo("settings")
-  end)
-end
-
--- Navigation
-local currentPage = "dashboard"
-local function navigateTo(key)
-  if not pages[key] then return end
-  for k, p in pairs(pages) do p.host.Visible = (k == key) end
-  currentPage = key
-  for k, b in pairs(navBtns) do
-    local active = (k == key)
-    b.BackgroundTransparency = active and 0.8 or 1
-    for _, ch in ipairs(b:GetChildren()) do if ch:IsA("TextLabel") then ch.TextColor3 = active and B.ink or B.muted end end
-  end
-  pcall(function()
-    if key == "dashboard" then buildDashboard() end
-    if key == "vehicles" then buildVehicles() end
-    if key == "deals" then buildDeals() end
-    if key == "garage" then buildGarage() end
-    if key == "esp" then buildESP() end
-    if key == "settings" then buildSettings() end
-  end)
-end
-
-for k, b in pairs(navBtns) do b.MouseButton1Click:Connect(function() navigateTo(k) end) end
-gearBtn.MouseButton1Click:Connect(function() navigateTo("settings") end)
-notifBtn.MouseButton1Click:Connect(function()
-  openModal("Notifications", function(body)
-    local l = Instance.new("TextLabel", body); l.Size = UDim2.new(1, 0, 0, 30); l.BackgroundTransparency = 1; l.Text = "Live scan active · " .. #vehiclesCache .. " vehicles found."; l.Font = Enum.Font.Gotham; l.TextSize = 9; l.TextColor3 = B.muted; l.TextWrapped = true
-  end)
+-- wheel + drag movement (single global handler)
+bind(UserInputService.InputChanged, function(io)
+        local t = io.UserInputType
+        if t == Enum.UserInputType.Wheel then
+                if hoveredScroll then
+                        hoveredScroll.target = hoveredScroll.target - io.Position.Z * SCROLL_WHEEL
+                end
+        elseif t == Enum.UserInputType.MouseMovement
+        or t == Enum.UserInputType.Touch then
+                if not InputLock then
+                        for _, st in ipairs(ScrollStates) do
+                                if st.dragging then
+                                        local dy = io.Position.Y - st.lastY
+                                        local now = clock()
+                                        local dt = now - st.lastT
+                                        if dt <= 0 then dt = 1 / 120 end
+                                        if math.abs(dy) >= SCROLL_DEADZONE then
+                                                st.target = st.target + dy
+                                                st.dragVel = dy / dt
+                                                st.lastY = io.Position.Y
+                                                st.lastT = now
+                                                ScrollTouched = now
+                                        end
+                                end
+                        end
+                end
+        end
 end)
 
--- Modal
-local modalBackdrop = Instance.new("Frame", screen); modalBackdrop.Size = UDim2.new(1, 0, 1, 0); modalBackdrop.BackgroundColor3 = B.black; modalBackdrop.BackgroundTransparency = 0.4; modalBackdrop.Visible = false; modalBackdrop.ZIndex = 30; modalBackdrop.BorderSizePixel = 0
-local modalSheet = Instance.new("Frame", modalBackdrop); modalSheet.Size = UDim2.new(1, -20, 0, 0); modalSheet.Position = UDim2.new(0, 10, 1, -10); modalSheet.AnchorPoint = Vector2.new(0, 1); modalSheet.BackgroundColor3 = B.surface; modalSheet.BorderSizePixel = 0; modalSheet.AutomaticSize = Enum.AutomaticSize.Y; modalSheet.ClipsDescendants = true; modalSheet.ZIndex = 31; crn(modalSheet, 16); strk(modalSheet, theme.accent, 1.5, 0.4); grad(modalSheet, B.surface3, B.surface, 90); pad(modalSheet, 10, 10, 10)
-local ml = Instance.new("UIListLayout", modalSheet); ml.Padding = UDim.new(0, 4)
-local modalTitle = Instance.new("TextLabel", modalSheet); modalTitle.Size = UDim2.new(1, -24, 0, 16); modalTitle.BackgroundTransparency = 1; modalTitle.Text = ""; modalTitle.Font = Enum.Font.GothamBlack; modalTitle.TextSize = 12; modalTitle.TextColor3 = B.ink; modalTitle.TextXAlignment = Enum.TextXAlignment.Left; modalTitle.LayoutOrder = 1
-local modalClose = Instance.new("TextButton", modalSheet); modalClose.Size = UDim2.fromOffset(20, 20); modalClose.Position = UDim2.new(1, -20, 0, 0); modalClose.BackgroundColor3 = B.surface2; modalClose.Text = "✕"; modalClose.Font = Enum.Font.GothamBold; modalClose.TextSize = 9; modalClose.TextColor3 = B.ink; modalClose.ZIndex = 32; crn(modalClose, 6); strk(modalClose, B.line, 1, 0.4)
-local modalBody = Instance.new("Frame", modalSheet); modalBody.Size = UDim2.new(1, 0, 0, 0); modalBody.Position = UDim2.new(0, 0, 0, 20); modalBody.BackgroundTransparency = 1; modalBody.AutomaticSize = Enum.AutomaticSize.Y; modalBody.LayoutOrder = 2; modalBody.ZIndex = 32
-local mbl = Instance.new("UIListLayout", modalBody); mbl.Padding = UDim.new(0, 2)
+-- drag release → fling
+bind(UserInputService.InputEnded, function(io)
+        local t = io.UserInputType
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+                for _, st in ipairs(ScrollStates) do
+                        if st.dragging then
+                                st.dragging = false
+                                st.target = st.target + st.dragVel * SCROLL_INERTIA
+                                st.dragVel = 0
+                        end
+                end
+        end
+end)
 
-local function closeModal()
-  local tw = TweenService:Create(modalSheet, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.In), { Position = UDim2.new(0, 10, 1, 20) })
-  tw.Completed:Connect(function() modalBackdrop.Visible = false end); tw:Play()
+-- per-frame integration
+bind(RunService.RenderStepped, function(dt)
+        for _, st in ipairs(ScrollStates) do
+                if st.canvas.Parent and st.viewport.AbsoluteSize.Y > 0 then
+                        local maxY = math.max(0, st.canvas.AbsoluteSize.Y - st.viewport.AbsoluteSize.Y)
+                        local desired = st.target
+                        if st.dragging then
+                                if desired < 0 then
+                                        desired = desired * SCROLL_RUBBER
+                                elseif desired > maxY then
+                                        desired = maxY + (desired - maxY) * SCROLL_RUBBER
+                                end
+                        else
+                                if desired < 0 then desired = 0 end
+                                if desired > maxY then desired = maxY end
+                                st.target = desired
+                        end
+                        local diff = desired - st.current
+                        if math.abs(diff) > 0.25 then
+                                st.current = st.current + diff * math.min(1, dt * SCROLL_LERP)
+                        else
+                                st.current = desired
+                        end
+                        st.canvas.Position = UDim2.fromOffset(12, math.floor(st.current + 0.5))
+                end
+        end
+end)
+
+--═════════════════════════════════════════════════════════════════════════
+-- 7 · PRIMITIVES (crn / strk / grad / pad / mk / label)
+--═════════════════════════════════════════════════════════════════════════
+local function mk(parent, class, props)
+        local inst = Instance.new(class)
+        if props then
+                for k, v in pairs(props) do inst[k] = v end
+        end
+        inst.Parent = parent
+        return inst
 end
-modalClose.MouseButton1Click:Connect(closeModal)
-modalBackdrop.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then closeModal() end end)
 
-local function openModal(title, builder)
-  modalTitle.Text = title
-  for _, c in ipairs(modalBody:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-  builder(modalBody)
-  modalBackdrop.Visible = true
-  modalSheet.Position = UDim2.new(0, 10, 1, 20)
-  TweenService:Create(modalSheet, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Position = UDim2.new(0, 10, 1, -10) }):Play()
+local function crn(parent, r)
+        return mk(parent, "UICorner", { CornerRadius = UDim.new(0, r) })
 end
 
-function openVehicleDetail(v)
-  openModal(v.name, function(body)
-    local rows = { {"Tier", v.tier > 0 and ("T" .. v.tier) or "?"}, {"Price", v.price > 0 and money(v.price) or "—"}, {"Distance", fmtDist(v.distance)}, {"Status", v.status} }
-    for i, r in ipairs(rows) do
-      local row = Instance.new("Frame", body); row.Size = UDim2.new(1, 0, 0, 14); row.BackgroundTransparency = 1; row.LayoutOrder = i
-      local a = Instance.new("TextLabel", row); a.Size = UDim2.new(0.5, 0, 1, 0); a.BackgroundTransparency = 1; a.Text = r[1]; a.Font = Enum.Font.Gotham; a.TextSize = 9; a.TextColor3 = B.muted; a.TextXAlignment = Enum.TextXAlignment.Left
-      local b = Instance.new("TextLabel", row); b.Size = UDim2.new(0.5, 0, 1, 0); b.Position = UDim2.new(0.5, 0, 0, 0); b.BackgroundTransparency = 1; b.Text = tostring(r[2]); b.Font = Enum.Font.GothamBold; b.TextSize = 9; b.TextColor3 = B.ink; b.TextXAlignment = Enum.TextXAlignment.Right
-    end
-  end)
+local function strk(parent, color, th, trans)
+        return mk(parent, "UIStroke", {
+                Color = color or B.line,
+                Thickness = th or 1,
+                Transparency = trans or 0.2,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        })
 end
 
--- Tool + Open
+local function grad(parent, c1, c2, rot)
+        return mk(parent, "UIGradient", {
+                Color = ColorSequence.new(c1, c2),
+                Rotation = rot or 90,
+        })
+end
+
+local function pad(parent, l, t, r, b)
+        return mk(parent, "UIPadding", {
+                PaddingLeft = UDim.new(0, l),
+                PaddingTop = UDim.new(0, t),
+                PaddingRight = UDim.new(0, r),
+                PaddingBottom = UDim.new(0, b),
+        })
+end
+
+local function label(parent, props)
+        local p = props or {}
+        p.BackgroundTransparency = p.BackgroundTransparency or 1
+        p.Font = p.Font or Enum.Font.Gotham
+        p.TextColor3 = p.TextColor3 or B.text
+        p.TextSize = p.TextSize or 9
+        p.Text = p.Text or ""
+        p.TextXAlignment = p.TextXAlignment or Enum.TextXAlignment.Left
+        p.BorderSizePixel = 0
+        return mk(parent, "TextLabel", p)
+end
+
+-- hover + press feedback for interactive elements
+local function addHover(btn, step)
+        local s = step or 0.06
+        btn.MouseEnter:Connect(function()
+                btn.BackgroundTransparency = math.max(0, btn.BackgroundTransparency - s)
+        end)
+        btn.MouseLeave:Connect(function()
+                btn.BackgroundTransparency = math.min(1, btn.BackgroundTransparency + s)
+        end)
+        btn.MouseButton1Down:Connect(function()
+                btn.BackgroundTransparency = math.max(0, btn.BackgroundTransparency - s * 2)
+        end)
+        btn.MouseButton1Up:Connect(function()
+                btn.BackgroundTransparency = math.min(1, btn.BackgroundTransparency + s * 2)
+        end)
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- 8 · PHONE SHELL
+--═════════════════════════════════════════════════════════════════════════
+-- forward declarations resolved later in the file
+local togglePhone, setPhone, showPage, rebuildPage
+local openModal, closeModal, toast
+local refreshData, updateClock
+local buildPreviewText, updatePreview, openNotificationsModal
+local openVehicleModal, teleportTo
+
+local Root = mk(PlayerGui, "ScreenGui", {
+        Name = "ZENX_Phone_Root",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 999,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+
+-- viewport geometry (9:19.5 aspect, width = min(380, vw*0.28))
+local vpW, vpH = 1920, 1080
+pcall(function()
+        local cam = Workspace.CurrentCamera
+        if cam then
+                local vs = cam.ViewportSize
+                vpW, vpH = vs.X, vs.Y
+        end
+end)
+
+local phoneW = math.min(380, math.floor(vpW * 0.28 + 0.5))
+local phoneH = math.floor(phoneW * 19.5 / 9 + 0.5)
+if phoneH > vpH - 50 then
+        local k = (vpH - 50) / phoneH
+        phoneH = math.floor(phoneH * k)
+        phoneW = math.floor(phoneW * k)
+end
+
 local phoneOpen = false
-local function setPhoneOpen(open)
-  if phoneOpen == open then return end
-  phoneOpen = open
-  if open then
-    refreshData()
-    navigateTo(currentPage)
-    screenGui.Enabled = true
-    phone.Position = UDim2.new(1, 20 + phoneW, 0.5, 0)
-    TweenService:Create(phone, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Position = UDim2.new(1, -20, 0.5, 0) }):Play()
-  else
-    local tw = TweenService:Create(phone, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.In), { Position = UDim2.new(1, 20 + phoneW, 0.5, 0) })
-    tw.Completed:Connect(function() if not phoneOpen then screenGui.Enabled = false end end); tw:Play()
-    if modalBackdrop.Visible then closeModal() end
-  end
+local currentPage = "dashboard"
+
+-- phone container (starts off-screen right; slides in on open)
+local Phone = mk(Root, "Frame", {
+        BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, 20 + phoneW, 0.5, 0),
+        Size = UDim2.fromOffset(phoneW, phoneH),
+        ZIndex = 10,
+})
+
+-- drop shadows (two layers)
+local shadow1 = mk(Phone, "Frame", {
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = 0.88,
+        Size = UDim2.new(1, 28, 1, 28),
+        Position = UDim2.new(0, -14, 0, 0),
+        ZIndex = 1,
+})
+crn(shadow1, 48)
+local shadow2 = mk(Phone, "Frame", {
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = 0.78,
+        Size = UDim2.new(1, 28, 1, 28),
+        Position = UDim2.new(0, -14, 0, 12),
+        ZIndex = 2,
+})
+crn(shadow2, 48)
+
+-- bezel + screen
+local Bezel = mk(Phone, "Frame", {
+        BackgroundColor3 = B.bezel,
+        Size = UDim2.new(1, 0, 1, 0),
+        ZIndex = 3,
+})
+crn(Bezel, 36)
+strk(Bezel, Color3.fromRGB(42, 46, 55), 1, 0.4)
+
+local Screen = mk(Bezel, "Frame", {
+        Position = UDim2.fromOffset(8, 8),
+        Size = UDim2.new(1, -16, 1, -16),
+        BackgroundColor3 = B.card2,
+        ClipsDescendants = true,
+        ZIndex = 4,
+})
+crn(Screen, 28)
+grad(Screen, Color3.fromRGB(11, 17, 28), Color3.fromRGB(5, 7, 12), 90)
+
+-- notch / dynamic island
+local Notch = mk(Screen, "Frame", {
+        BackgroundColor3 = Color3.fromRGB(2, 2, 4),
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 8),
+        Size = UDim2.fromOffset(96, 22),
+        ZIndex = 60,
+})
+crn(Notch, 11)
+local camDot = mk(Notch, "Frame", {
+        BackgroundColor3 = Color3.fromRGB(28, 40, 58),
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -8, 0.5, 0),
+        Size = UDim2.fromOffset(6, 6),
+})
+crn(camDot, 3)
+
+-- status bar
+local StatusBar = mk(Screen, "Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(14, 6),
+        Size = UDim2.new(1, -28, 0, 22),
+        ZIndex = 40,
+})
+local statusCol = Color3.fromRGB(219, 232, 248)
+local ClockLabel = label(StatusBar, {
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextColor3 = statusCol,
+        Position = UDim2.fromOffset(0, 5),
+        Size = UDim2.fromOffset(70, 12),
+})
+label(StatusBar, {
+        Text = "5G ▮▮▮",
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextColor3 = statusCol,
+        Position = UDim2.new(1, 0, 0, 5),
+        AnchorPoint = Vector2.new(1, 0),
+        Size = UDim2.fromOffset(90, 12),
+        TextXAlignment = Enum.TextXAlignment.Right,
+})
+
+-- top bar (brand + actions)
+local TopBar = mk(Screen, "Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 30),
+        Size = UDim2.new(1, 0, 0, 44),
+        ZIndex = 40,
+})
+local BrandMark = mk(TopBar, "Frame", {
+        BackgroundColor3 = T.A,
+        Position = UDim2.fromOffset(12, 6),
+        Size = UDim2.fromOffset(32, 32),
+})
+BrandGrad = grad(BrandMark, T.A2, T.AD, 135)
+crn(BrandMark, 12)
+label(BrandMark, {
+        Text = "Z",
+        Font = Enum.Font.GothamBlack,
+        TextSize = 17,
+        TextColor3 = Color3.new(1, 1, 1),
+        Size = UDim2.new(1, 0, 1, 0),
+        TextXAlignment = Enum.TextXAlignment.Center,
+        TextYAlignment = Enum.TextYAlignment.Center,
+})
+label(TopBar, {
+        Text = "ZENX",
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        Position = UDim2.fromOffset(54, 7),
+        Size = UDim2.fromOffset(110, 15),
+})
+label(TopBar, {
+        Text = "VEHICLE INTELLIGENCE",
+        TextSize = 8,
+        TextColor3 = B.muted,
+        Position = UDim2.fromOffset(54, 24),
+        Size = UDim2.fromOffset(180, 9),
+})
+local GearBtn = mk(TopBar, "TextButton", {
+        BackgroundColor3 = B.card,
+        BackgroundTransparency = 0.55,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -12, 0, 7),
+        Size = UDim2.fromOffset(30, 30),
+        Text = "⚙",
+        Font = Enum.Font.Gotham,
+        TextSize = 13,
+        TextColor3 = B.text,
+        AutoButtonColor = false,
+        ZIndex = 41,
+})
+crn(GearBtn, 9)
+strk(GearBtn, B.line, 1, 0.3)
+addHover(GearBtn)
+GearBtn.MouseButton1Click:Connect(function() showPage("settings") end)
+
+local BellBtn = mk(TopBar, "TextButton", {
+        BackgroundColor3 = B.card,
+        BackgroundTransparency = 0.55,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -48, 0, 7),
+        Size = UDim2.fromOffset(30, 30),
+        Text = "✉",
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextColor3 = B.text,
+        AutoButtonColor = false,
+        ZIndex = 41,
+})
+crn(BellBtn, 9)
+strk(BellBtn, B.line, 1, 0.3)
+addHover(BellBtn)
+local bellDot = mk(BellBtn, "Frame", {
+        BackgroundColor3 = T.A2,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -5, 0, 4),
+        Size = UDim2.fromOffset(5, 5),
+        ZIndex = 42,
+})
+crn(bellDot, 3)
+BellBtn.MouseButton1Click:Connect(function() openNotificationsModal() end)
+
+-- content host (between top bar and nav)
+local ContentHost = mk(Screen, "Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 74),
+        Size = UDim2.new(1, 0, 1, -148),
+        ZIndex = 10,
+})
+
+-- bottom nav (4 tabs)
+local NavBar = mk(Screen, "Frame", {
+        BackgroundColor3 = B.navBg,
+        BackgroundTransparency = 0.12,
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0.5, 0, 1, -10),
+        Size = UDim2.new(1, -24, 0, 56),
+        ZIndex = 50,
+})
+crn(NavBar, 18)
+strk(NavBar, B.line, 1, 0.2)
+pad(NavBar, 6, 6, 6, 6)
+
+local NavButtons = {}
+local function createNavButton(slot, pageName, glyph, caption)
+        local b = mk(NavBar, "TextButton", {
+                Name = "NAV_" .. pageName,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0.25 * (slot - 1), 0, 0, 0),
+                Size = UDim2.new(0.25, -2, 1, 0),
+                Text = "",
+                AutoButtonColor = false,
+                ZIndex = 51,
+        })
+        crn(b, 12)
+        label(b, {
+                Name = "Icon",
+                Text = glyph,
+                TextSize = 14,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(0, 7),
+                Size = UDim2.new(1, 0, 0, 16),
+                TextXAlignment = Enum.TextXAlignment.Center,
+        })
+        label(b, {
+                Name = "Cap",
+                Text = caption,
+                Font = Enum.Font.GothamBold,
+                TextSize = 8,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(0, 26),
+                Size = UDim2.new(1, 0, 0, 10),
+                TextXAlignment = Enum.TextXAlignment.Center,
+        })
+        b.MouseButton1Click:Connect(function() showPage(pageName) end)
+        NavButtons[#NavButtons + 1] = b
+        return b
 end
 
-local function spawnTool(parent)
-  if not parent then return end
-  local old = parent:FindFirstChild("ZENX Phone"); if old then old:Destroy() end
-  local t = Instance.new("Tool"); t.Name = "ZENX Phone"; t.RequiresHandle = false; t.CanBeDropped = false; t.ToolTip = "Vehicle Intelligence"
-  t.Activated:Connect(function() setPhoneOpen(not phoneOpen) end)
-  t.Parent = parent
+function styleNav()
+        for _, b in ipairs(NavButtons) do
+                local active = (b.Name == "NAV_" .. (currentPage or ""))
+                b.BackgroundColor3 = active and T.AF or Color3.new(1, 1, 1)
+                b.BackgroundTransparency = active and 0.8 or 1
+                local ic = b:FindFirstChild("Icon")
+                local cap = b:FindFirstChild("Cap")
+                if ic then ic.TextColor3 = active and T.A2 or B.dim end
+                if cap then cap.TextColor3 = active and B.text or B.dim end
+        end
 end
 
-local bp = LP:FindFirstChildOfClass("Backpack"); if bp then spawnTool(bp) end
-LP.CharacterAdded:Connect(function() task.wait(0.5); local nb = LP:FindFirstChildOfClass("Backpack"); if nb then spawnTool(nb) end end)
+createNavButton(1, "dashboard", "⌂", "HOME")
+createNavButton(2, "vehicles", "▣", "VEHICLES")
+createNavButton(3, "deals", "◆", "DEALS")
+createNavButton(4, "garage", "▤", "GARAGE")
 
-UIS.InputBegan:Connect(function(i, gp)
-  if gp then return end
-  if i.KeyCode == Enum.KeyCode.P then setPhoneOpen(not phoneOpen) end
-  if i.KeyCode == Enum.KeyCode.Escape and phoneOpen then setPhoneOpen(false) end
+-- home indicator
+local HomeBar = mk(Screen, "Frame", {
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BackgroundTransparency = 0.7,
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0.5, 0, 1, -3),
+        Size = UDim2.fromOffset(100, 4),
+        ZIndex = 55,
+})
+crn(HomeBar, 2)
+
+-- toast area
+local ToastArea = mk(Screen, "Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 78),
+        Size = UDim2.new(1, 0, 0, 130),
+        ZIndex = 70,
+})
+mk(ToastArea, "UIListLayout", {
+        Padding = UDim.new(0, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+})
+pad(ToastArea, 12, 0, 12, 0)
+
+-- modal shell (bottom sheet)
+local ModalBackdrop = mk(Screen, "TextButton", {
+        Name = "ModalBackdrop",
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = 0.6,
+        Size = UDim2.new(1, 0, 1, 0),
+        Visible = false,
+        Text = "",
+        AutoButtonColor = false,
+        ZIndex = 80,
+})
+local ModalSheet = mk(ModalBackdrop, "Frame", {
+        BackgroundColor3 = B.card,
+        Active = true,
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0.5, 0, 1, -8),
+        Size = UDim2.new(1, -12, 0.62, 0),
+        ZIndex = 81,
+})
+crn(ModalSheet, 18)
+strk(ModalSheet, Color3.fromRGB(41, 65, 91), 1, 0.15)
+grad(ModalSheet, B.card, B.card2, 90)
+
+local ModalHead = mk(ModalSheet, "Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(12, 8),
+        Size = UDim2.new(1, -24, 0, 26),
+})
+local ModalTitle = label(ModalHead, {
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        Position = UDim2.fromOffset(0, 6),
+        Size = UDim2.new(1, -40, 0, 16),
+        TextTruncate = Enum.TextTruncate.AtEnd,
+})
+local ModalClose = mk(ModalHead, "TextButton", {
+        BackgroundColor3 = B.card2,
+        BackgroundTransparency = 0.2,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, 0, 0, 0),
+        Size = UDim2.fromOffset(26, 26),
+        Text = "✕",
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = B.muted,
+        AutoButtonColor = false,
+})
+crn(ModalClose, 8)
+addHover(ModalClose)
+ModalClose.MouseButton1Click:Connect(function() closeModal() end)
+ModalBackdrop.MouseButton1Click:Connect(function() closeModal() end)
+
+local ModalViewport = mk(ModalSheet, "Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 40),
+        Size = UDim2.new(1, 0, 1, -48),
+        ClipsDescendants = true,
+})
+local ModalBody = mk(ModalViewport, "Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(12, 4),
+        Size = UDim2.new(1, -24, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+})
+mk(ModalBody, "UIListLayout", {
+        Padding = UDim.new(0, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+})
+local ModalScrollState = makeScroll("modal", ModalViewport, ModalBody)
+
+--═════════════════════════════════════════════════════════════════════════
+-- 9 · PAGE SHELLS (6 scrollable pages)
+--═════════════════════════════════════════════════════════════════════════
+local Pages = {}
+local function createPage(name)
+        local frame = mk(ContentHost, "Frame", {
+                Name = "Page_" .. name,
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 1, 0),
+                Visible = false,
+        })
+        local viewport = mk(frame, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 1, 0),
+                ClipsDescendants = true,
+        })
+        local canvas = mk(viewport, "Frame", {
+                BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(12, 4),
+                Size = UDim2.new(1, -24, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y,
+        })
+        mk(canvas, "UIListLayout", {
+                Padding = UDim.new(0, 8),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        })
+        local st = makeScroll(name, viewport, canvas)
+        Pages[name] = { frame = frame, viewport = viewport, canvas = canvas, scroll = st }
+        return Pages[name]
+end
+
+for _, name in ipairs({ "dashboard", "vehicles", "deals", "garage", "esp", "settings" }) do
+        createPage(name)
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- open / close animations
+--═════════════════════════════════════════════════════════════════════════
+function setPhone(open)
+        if open == phoneOpen then return end
+        phoneOpen = open
+        local pos = open and UDim2.new(1, -20, 0.5, 0) or UDim2.new(1, 20 + phoneW, 0.5, 0)
+        TweenService:Create(Phone,
+                TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+                { Position = pos }):Play()
+        if open then
+                if not currentPage then showPage("dashboard") end
+        elseif ModalBackdrop.Visible then
+                closeModal()
+        end
+end
+
+function togglePhone()
+        setPhone(not phoneOpen)
+end
+
+function updateClock()
+        pcall(function() ClockLabel.Text = nowHM() end)
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- 10 · SHARED UI COMPONENTS
+--═════════════════════════════════════════════════════════════════════════
+
+-- returns true when the list has NOT just been scrolled (safe to treat as a tap)
+local function tapOk()
+        return (clock() - ScrollTouched) > 0.25
+end
+
+-- config access that understands "tiers.3" and "fields.price" style keys
+local function cfgGet(key)
+        local head = string.sub(key, 1, 6)
+        if head == "tiers." then
+                return Config.tiers[tonumber(string.sub(key, 7))]
+        end
+        if string.sub(key, 1, 7) == "fields." then
+                return Config.fields[string.sub(key, 8)]
+        end
+        return Config[key]
+end
+
+local function cfgSet(key, v)
+        if string.sub(key, 1, 6) == "tiers." then
+                Config.tiers[tonumber(string.sub(key, 7))] = v
+                return
+        end
+        if string.sub(key, 1, 7) == "fields." then
+                Config.fields[string.sub(key, 8)] = v
+                return
+        end
+        Config[key] = v
+end
+
+-- glass card
+local function glassCard(parent, height, order)
+        local f = mk(parent, "Frame", {
+                BackgroundColor3 = B.card,
+                BackgroundTransparency = 0.15,
+                Size = UDim2.new(1, 0, 0, height),
+                LayoutOrder = order or 0,
+        })
+        grad(f, B.card, B.card2, 90)
+        crn(f, 12)
+        strk(f, B.line, 1, 0.15)
+        pad(f, 8, 8, 8, 8)
+        mk(f, "UIListLayout", {
+                Padding = UDim.new(0, 4),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        })
+        return f
+end
+
+-- section header
+local function sectionHead(parent, text, small, order)
+        local f = mk(parent, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 18),
+                LayoutOrder = order or 0,
+        })
+        label(f, {
+                Text = string.upper(text),
+                Font = Enum.Font.GothamBold,
+                TextSize = 9,
+                TextColor3 = B.text,
+                Position = UDim2.fromOffset(0, 3),
+                Size = UDim2.new(1, -110, 0, 12),
+        })
+        if small then
+                label(f, {
+                        Text = string.upper(small),
+                        TextSize = 8,
+                        TextColor3 = B.dim,
+                        Position = UDim2.new(1, 0, 0, 4),
+                        AnchorPoint = Vector2.new(1, 0),
+                        Size = UDim2.fromOffset(105, 10),
+                        TextXAlignment = Enum.TextXAlignment.Right,
+                })
+        end
+        return f
+end
+
+-- stat card + 2x2 grid
+local function statCard(row, spec, slot)
+        if not spec then return end
+        local f = mk(row, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(0.5, -4, 1, 0),
+                Position = UDim2.new(0.5 * (slot - 1), (slot == 2) and 4 or 0, 0, 0),
+        })
+        local card = mk(f, "Frame", {
+                BackgroundColor3 = B.card,
+                BackgroundTransparency = 0.2,
+                Size = UDim2.new(1, 0, 1, 0),
+        })
+        grad(card, B.card, B.card2, 90)
+        crn(card, 12)
+        strk(card, B.line, 1, 0.15)
+        pad(card, 8, 6, 8, 6)
+        label(card, {
+                Text = spec[1],
+                TextSize = 8,
+                TextColor3 = B.muted,
+                Position = UDim2.fromOffset(0, 2),
+                Size = UDim2.new(1, -12, 0, 10),
+        })
+        local dot = mk(card, "Frame", {
+                BackgroundColor3 = T.A,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -4, 0, 4),
+                Size = UDim2.fromOffset(6, 6),
+        })
+        crn(dot, 3)
+        label(card, {
+                Text = spec[2],
+                Font = Enum.Font.GothamBold,
+                TextSize = 14,
+                Position = UDim2.fromOffset(0, 16),
+                Size = UDim2.new(1, 0, 0, 16),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        label(card, {
+                Text = spec[3],
+                TextSize = 8,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(0, 38),
+                Size = UDim2.new(1, 0, 0, 10),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        return card
+end
+
+local function statGrid(parent, specs, order)
+        local rows = math.ceil(#specs / 2)
+        local base = order or 0
+        for r = 1, rows do
+                local row = mk(parent, "Frame", {
+                        BackgroundTransparency = 1,
+                        Size = UDim2.new(1, 0, 0, 64),
+                        LayoutOrder = base + r,
+                })
+                statCard(row, specs[(r - 1) * 2 + 1], 1)
+                statCard(row, specs[(r - 1) * 2 + 2], 2)
+        end
+end
+
+-- toggle row (pill toggle bound to config)
+local function toggleRow(parent, key, title, desc, order, onChange)
+        local h = desc and 38 or 30
+        local row = mk(parent, "TextButton", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, h),
+                LayoutOrder = order or 0,
+                Text = "",
+                AutoButtonColor = false,
+        })
+        label(row, {
+                Text = title,
+                Font = Enum.Font.GothamMedium or Enum.Font.Gotham,
+                TextSize = 10,
+                Position = UDim2.fromOffset(0, desc and 3 or 9),
+                Size = UDim2.new(1, -44, 0, 12),
+        })
+        if desc then
+                label(row, {
+                        Text = desc,
+                        TextSize = 8,
+                        TextColor3 = B.dim,
+                        Position = UDim2.fromOffset(0, 17),
+                        Size = UDim2.new(1, -44, 0, 10),
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                })
+        end
+        local tg = mk(row, "Frame", {
+                BackgroundColor3 = Color3.fromRGB(52, 65, 82),
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, 0, 0, desc and 11 or 7),
+                Size = UDim2.fromOffset(30, 16),
+        })
+        crn(tg, 8)
+        local knob = mk(tg, "Frame", {
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                Position = UDim2.fromOffset(2, 2),
+                Size = UDim2.fromOffset(12, 12),
+        })
+        crn(knob, 6)
+        local function setVisual(on)
+                tg.BackgroundColor3 = on and T.A or Color3.fromRGB(52, 65, 82)
+                TweenService:Create(knob,
+                        TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+                        { Position = on and UDim2.fromOffset(16, 2) or UDim2.fromOffset(2, 2) }):Play()
+        end
+        setVisual(cfgGet(key) and true or false)
+        row.MouseButton1Click:Connect(function()
+                if not tapOk() then return end
+                cfgSet(key, not cfgGet(key))
+                setVisual(cfgGet(key) and true or false)
+                if onChange then pcall(onChange, cfgGet(key)) end
+        end)
+        addHover(row, 0.02)
+        return row
+end
+
+-- slider row (custom track + fill + thumb + drag handler)
+local ActiveSlider = nil
+
+local function sliderRow(parent, key, title, minv, maxv, stepv, suffix, order, onChange)
+        local row = mk(parent, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 42),
+                LayoutOrder = order or 0,
+        })
+        label(row, {
+                Text = title,
+                TextSize = 9,
+                TextColor3 = B.muted,
+                Position = UDim2.fromOffset(0, 2),
+                Size = UDim2.new(1, -70, 0, 11),
+        })
+        local valLbl = label(row, {
+                Text = "",
+                Font = Enum.Font.GothamBold,
+                TextSize = 10,
+                TextColor3 = T.A2,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, 0, 0, 0),
+                Size = UDim2.fromOffset(66, 11),
+                TextXAlignment = Enum.TextXAlignment.Right,
+        })
+        local track = mk(row, "Frame", {
+                BackgroundColor3 = Color3.fromRGB(38, 50, 66),
+                Position = UDim2.fromOffset(0, 26),
+                Size = UDim2.new(1, 0, 0, 4),
+        })
+        crn(track, 2)
+        local fill = mk(track, "Frame", {
+                BackgroundColor3 = T.A,
+                Size = UDim2.new(0.5, 0, 1, 0),
+        })
+        crn(fill, 2)
+        local thumb = mk(row, "Frame", {
+                BackgroundColor3 = T.A2,
+                Position = UDim2.new(0.5, -5, 0, 23),
+                Size = UDim2.fromOffset(10, 10),
+        })
+        crn(thumb, 5)
+        local hit = mk(row, "TextButton", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 42),
+                Text = "",
+                AutoButtonColor = false,
+                ZIndex = 5,
+        })
+
+        local function fmtVal(v)
+                if stepv < 1 then
+                        return string.format("%.1f", v) .. (suffix or "")
+                end
+                return tostring(math.floor(v + 0.5)) .. (suffix or "")
+        end
+
+        local function apply(v, fire)
+                v = math.clamp(v, minv, maxv)
+                local stepped = math.floor((v - minv) / stepv + 0.5) * stepv + minv
+                v = math.clamp(stepped, minv, maxv)
+                cfgSet(key, v)
+                local frac = (maxv == minv) and 0 or (v - minv) / (maxv - minv)
+                frac = math.clamp(frac, 0, 1)
+                valLbl.Text = fmtVal(v)
+                fill.Size = UDim2.new(frac, 0, 1, 0)
+                thumb.Position = UDim2.new(frac, -5, 0, 23)
+                if fire and onChange then pcall(onChange, v) end
+        end
+        apply(cfgGet(key), false)
+
+        local function fromX(x)
+                local frac = (x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X)
+                frac = math.clamp(frac, 0, 1)
+                apply(minv + frac * (maxv - minv), true)
+        end
+
+        hit.InputBegan:Connect(function(io)
+                if io.UserInputType == Enum.UserInputType.MouseButton1
+                or io.UserInputType == Enum.UserInputType.Touch then
+                        InputLock = true
+                        for _, st in ipairs(ScrollStates) do
+                                st.dragging = false
+                        end
+                        ActiveSlider = fromX
+                        fromX(io.Position.X)
+                end
+        end)
+        return row
+end
+
+-- global slider drag handling
+bind(UserInputService.InputChanged, function(io)
+        if ActiveSlider then
+                local t = io.UserInputType
+                if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
+                        pcall(ActiveSlider, io.Position.X)
+                end
+        end
+end)
+bind(UserInputService.InputEnded, function(io)
+        if ActiveSlider then
+                local t = io.UserInputType
+                if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+                        ActiveSlider = nil
+                        InputLock = false
+                end
+        end
 end)
 
--- Loops
-task.spawn(function() while true do task.wait(30); pcall(function() clockLabel.Text = os.date("%H:%M") end) end end)
+-- dropdown row (cycle button)
+local function dropdownRow(parent, key, title, opts, order, onChange)
+        local row = mk(parent, "TextButton", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 30),
+                LayoutOrder = order or 0,
+                Text = "",
+                AutoButtonColor = false,
+        })
+        label(row, {
+                Text = title,
+                TextSize = 10,
+                Position = UDim2.fromOffset(0, 9),
+                Size = UDim2.new(1, -110, 0, 12),
+        })
+        local box = mk(row, "Frame", {
+                BackgroundColor3 = B.card2,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, 0, 0, 5),
+                Size = UDim2.fromOffset(104, 20),
+        })
+        crn(box, 6)
+        strk(box, B.line, 1, 0.25)
+        local cur = label(box, {
+                Text = tostring(cfgGet(key)),
+                Font = Enum.Font.GothamBold,
+                TextSize = 9,
+                TextColor3 = T.A2,
+                Position = UDim2.fromOffset(8, 4),
+                Size = UDim2.new(1, -32, 0, 12),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        label(box, {
+                Text = "◂▸",
+                TextSize = 8,
+                TextColor3 = B.dim,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -6, 0, 6),
+                Size = UDim2.fromOffset(20, 10),
+                TextXAlignment = Enum.TextXAlignment.Right,
+        })
+        row.MouseButton1Click:Connect(function()
+                if not tapOk() then return end
+                local idx = 1
+                for i, o in ipairs(opts) do
+                        if o == cfgGet(key) then idx = i end
+                end
+                idx = idx % #opts + 1
+                cfgSet(key, opts[idx])
+                cur.Text = tostring(opts[idx])
+                if onChange then pcall(onChange, opts[idx]) end
+        end)
+        addHover(row, 0.02)
+        return row
+end
+
+-- status → color
+local function statusColor(status)
+        if status == "YARD" or status == "PARKED" or status == "AVAILABLE" then
+                return B.green
+        elseif status == "MOVING" or status == "SETTLING" then
+                return B.amber
+        elseif status == "OCCUPIED" then
+                return B.red
+        end
+        return B.dim
+end
+
+-- vehicle card (tier tile + name + meta + status pill, tap → modal)
+local function vehicleCard(parent, e, order, onTap)
+        local card = mk(parent, "TextButton", {
+                BackgroundColor3 = B.card,
+                BackgroundTransparency = 0.2,
+                Size = UDim2.new(1, 0, 0, 46),
+                LayoutOrder = order or 0,
+                Text = "",
+                AutoButtonColor = false,
+        })
+        grad(card, B.card, B.card2, 90)
+        crn(card, 12)
+        strk(card, B.line, 1, 0.2)
+
+        local tile = mk(card, "Frame", {
+                BackgroundColor3 = e.color:Lerp(B.card2, 0.72),
+                Position = UDim2.fromOffset(8, 8),
+                Size = UDim2.fromOffset(30, 30),
+        })
+        crn(tile, 8)
+        label(tile, {
+                Text = "T" .. e.tier,
+                Font = Enum.Font.GothamBold,
+                TextSize = 10,
+                TextColor3 = e.color,
+                Size = UDim2.new(1, 0, 1, 0),
+                TextXAlignment = Enum.TextXAlignment.Center,
+                TextYAlignment = Enum.TextYAlignment.Center,
+        })
+        label(card, {
+                Text = e.name,
+                Font = Enum.Font.GothamBold,
+                TextSize = 11,
+                Position = UDim2.fromOffset(46, 6),
+                Size = UDim2.new(1, -46 - 64, 0, 13),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        local meta = fmtDist(e.dist) .. "  ·  " .. fmtPrice(e.price)
+        if e.engine then meta = meta .. "  ·  " .. e.engine end
+        label(card, {
+                Text = meta,
+                TextSize = 8,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(46, 21),
+                Size = UDim2.new(1, -46 - 64, 0, 10),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        local sc = statusColor(e.status)
+        local pill = mk(card, "Frame", {
+                BackgroundColor3 = sc:Lerp(B.card2, 0.82),
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -8, 0, 7),
+                Size = UDim2.fromOffset(52, 14),
+        })
+        crn(pill, 4)
+        label(pill, {
+                Text = e.status,
+                Font = Enum.Font.GothamBold,
+                TextSize = 8,
+                TextColor3 = sc,
+                Size = UDim2.new(1, 0, 1, 0),
+                TextXAlignment = Enum.TextXAlignment.Center,
+                TextYAlignment = Enum.TextYAlignment.Center,
+        })
+        if e.owned then
+                label(card, {
+                        Text = "OWNED",
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 7,
+                        TextColor3 = B.green,
+                        AnchorPoint = Vector2.new(1, 0),
+                        Position = UDim2.new(1, -8, 0, 25),
+                        Size = UDim2.fromOffset(52, 9),
+                        TextXAlignment = Enum.TextXAlignment.Right,
+                })
+        end
+        card.MouseButton1Click:Connect(function()
+                if onTap and tapOk() then pcall(onTap, e) end
+        end)
+        addHover(card, 0.03)
+        return card
+end
+
+-- hero banner
+local function heroCard(parent, order, eyebrow, title, subtitle)
+        local h = mk(parent, "Frame", {
+                BackgroundColor3 = B.card,
+                BackgroundTransparency = 0.08,
+                Size = UDim2.new(1, 0, 0, 116),
+                LayoutOrder = order or 0,
+        })
+        grad(h, T.AD:Lerp(B.card2, 0.45), B.card2, 115)
+        crn(h, 16)
+        strk(h, T.AS, 1, 0.1)
+        pad(h, 14, 12, 14, 12)
+        label(h, {
+                Text = eyebrow or "VEHICLE PULSE",
+                Font = Enum.Font.GothamBold,
+                TextSize = 8,
+                TextColor3 = T.A2,
+                Position = UDim2.fromOffset(0, 2),
+                Size = UDim2.new(1, 0, 0, 10),
+        })
+        label(h, {
+                Text = title or "Live scan",
+                Font = Enum.Font.GothamBlack,
+                TextSize = 21,
+                Position = UDim2.fromOffset(0, 14),
+                Size = UDim2.new(1, 0, 0, 26),
+        })
+        label(h, {
+                Text = subtitle or "Workspace vehicle tracking, deal intel and garage analytics.",
+                TextSize = 9,
+                TextColor3 = B.muted,
+                Position = UDim2.fromOffset(0, 46),
+                Size = UDim2.new(1, -20, 0, 22),
+                TextWrapped = true,
+        })
+        local livePill = mk(h, "Frame", {
+                BackgroundColor3 = B.green:Lerp(B.card2, 0.8),
+                AnchorPoint = Vector2.new(0, 1),
+                Position = UDim2.new(0, 0, 1, -2),
+                Size = UDim2.fromOffset(110, 16),
+        })
+        crn(livePill, 8)
+        local pulse = mk(livePill, "Frame", {
+                BackgroundColor3 = B.green,
+                Position = UDim2.fromOffset(8, 5),
+                Size = UDim2.fromOffset(6, 6),
+        })
+        crn(pulse, 3)
+        label(livePill, {
+                Text = "LIVE · " .. "0" .. " TRACKED",
+                Font = Enum.Font.GothamBold,
+                TextSize = 8,
+                TextColor3 = B.green,
+                Position = UDim2.fromOffset(18, 3),
+                Size = UDim2.new(1, -18, 0, 10),
+        })
+        return h, livePill:FindFirstChildOfClass("TextLabel") or nil
+end
+
+-- live pill helper (returns a settext closure for the hero)
+local function heroPillText(h)
+        local lbl = nil
+        for _, ch in ipairs(h:GetChildren()) do
+                if ch:IsA("Frame") then
+                        local tl = ch:FindFirstChildOfClass("TextLabel")
+                        if tl then lbl = tl end
+                end
+        end
+        return lbl
+end
+
+-- capability row
+local function capabilityRow(parent, nameText, stateText, order)
+        local f = mk(parent, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 20),
+                LayoutOrder = order or 0,
+        })
+        label(f, {
+                Text = nameText,
+                TextSize = 9,
+                Position = UDim2.fromOffset(0, 3),
+                Size = UDim2.new(1, -80, 0, 11),
+        })
+        local col
+        if stateText == "LIVE" then
+                col = B.green
+        elseif stateText == "PARTIAL" then
+                col = B.amber
+        else
+                col = B.red
+        end
+        label(f, {
+                Text = stateText,
+                Font = Enum.Font.GothamBold,
+                TextSize = 8,
+                TextColor3 = col,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, 0, 0, 3),
+                Size = UDim2.fromOffset(90, 11),
+                TextXAlignment = Enum.TextXAlignment.Right,
+        })
+        return f
+end
+
+-- mini row (label left, value right)
+local function miniRow(parent, labelText, valueText, order)
+        local f = mk(parent, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 18),
+                LayoutOrder = order or 0,
+        })
+        label(f, {
+                Text = labelText,
+                TextSize = 9,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(0, 3),
+                Size = UDim2.new(1, -150, 0, 11),
+        })
+        label(f, {
+                Text = valueText,
+                Font = Enum.Font.GothamBold,
+                TextSize = 9,
+                TextColor3 = B.text,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, 0, 0, 3),
+                Size = UDim2.fromOffset(160, 11),
+                TextXAlignment = Enum.TextXAlignment.Right,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        return f
+end
+
+-- empty state
+local function emptyState(parent, msg, order)
+        local f = mk(parent, "Frame", {
+                BackgroundColor3 = B.card2,
+                BackgroundTransparency = 0.35,
+                Size = UDim2.new(1, 0, 0, 52),
+                LayoutOrder = order or 0,
+        })
+        crn(f, 10)
+        strk(f, B.line, 1, 0.3)
+        label(f, {
+                Text = msg,
+                TextSize = 9,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(6, 4),
+                Size = UDim2.new(1, -12, 1, -8),
+                TextWrapped = true,
+                TextYAlignment = Enum.TextYAlignment.Top,
+        })
+        return f
+end
+
+-- text button
+local function textButton(parent, txt, order, cb, kind)
+        local b = mk(parent, "TextButton", {
+                BackgroundColor3 = (kind ~= "ghost") and ((kind == "primary") and T.A or B.card) or Color3.new(1, 1, 1),
+                BackgroundTransparency = (kind == "ghost") and 1 or 0.12,
+                Size = UDim2.new(1, 0, 0, 26),
+                LayoutOrder = order or 0,
+                Text = txt,
+                Font = Enum.Font.GothamBold,
+                TextSize = 9,
+                TextColor3 = (kind == "primary") and Color3.fromRGB(6, 10, 16) or B.text,
+                AutoButtonColor = false,
+        })
+        if kind == "primary" then
+                grad(b, T.A2, T.A, 90)
+        end
+        crn(b, 8)
+        if kind ~= "primary" then
+                strk(b, B.line, 1, 0.2)
+        end
+        b.MouseButton1Click:Connect(function()
+                if cb and tapOk() then pcall(cb) end
+        end)
+        addHover(b, 0.04)
+        return b
+end
+
+-- tier bar chart (vertical bars, height = count)
+local function barChart(parent, counts, order)
+        local f = mk(parent, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 64),
+                LayoutOrder = order or 0,
+        })
+        local max = 1
+        for i = 1, 5 do
+                if counts[i] and counts[i] > max then max = counts[i] end
+        end
+        for i = 1, 5 do
+                local c = counts[i] or 0
+                local hBar = math.max(3, math.floor(38 * c / max + 0.5))
+                local col = mk(f, "Frame", {
+                        BackgroundTransparency = 1,
+                        Position = UDim2.new((i - 1) * 0.2, 0, 0, 0),
+                        Size = UDim2.new(0.2, 0, 1, 0),
+                })
+                local bar = mk(col, "Frame", {
+                        BackgroundColor3 = T.A,
+                        AnchorPoint = Vector2.new(0.5, 1),
+                        Position = UDim2.new(0.5, 0, 1, -14),
+                        Size = UDim2.fromOffset(20, hBar),
+                })
+                grad(bar, T.A2, T.A, 180)
+                crn(bar, 4)
+                label(col, {
+                        Text = tostring(c),
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 8,
+                        TextColor3 = B.muted,
+                        AnchorPoint = Vector2.new(0.5, 1),
+                        Position = UDim2.new(0.5, 0, 1, -16 - hBar),
+                        Size = UDim2.fromOffset(30, 9),
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                })
+                label(col, {
+                        Text = "T" .. i,
+                        TextSize = 8,
+                        TextColor3 = B.dim,
+                        AnchorPoint = Vector2.new(0.5, 0),
+                        Position = UDim2.new(0.5, 0, 1, -12),
+                        Size = UDim2.fromOffset(30, 9),
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                })
+        end
+        return f
+end
+
+-- live label preview card
+local EspPreviewLabel = nil
+local function previewCard(parent, order, title)
+        local f = mk(parent, "Frame", {
+                BackgroundColor3 = B.card2,
+                BackgroundTransparency = 0.25,
+                Size = UDim2.new(1, 0, 0, 64),
+                LayoutOrder = order or 0,
+        })
+        crn(f, 10)
+        strk(f, T.AS, 1, 0.25)
+        pad(f, 8, 8, 8, 8)
+        label(f, {
+                Text = title or "LIVE LABEL PREVIEW",
+                TextSize = 8,
+                TextColor3 = B.muted,
+                Position = UDim2.fromOffset(0, 0),
+                Size = UDim2.new(1, 0, 0, 10),
+        })
+        local lb = label(f, {
+                Text = "",
+                Font = Enum.Font.GothamBold,
+                TextSize = 9,
+                TextColor3 = T.A2,
+                Position = UDim2.fromOffset(0, 12),
+                Size = UDim2.new(1, 0, 0, 36),
+                TextWrapped = true,
+                TextYAlignment = Enum.TextYAlignment.Top,
+        })
+        EspPreviewLabel = lb
+        lb.Text = buildPreviewText()
+        return f
+end
+
+function updatePreview()
+        if EspPreviewLabel and EspPreviewLabel.Parent then
+                EspPreviewLabel.Text = buildPreviewText()
+        end
+end
+
+-- search input (debounced)
+local function searchInput(parent, order, placeholder, initial, onEdit)
+        local tb = mk(parent, "TextBox", {
+                BackgroundColor3 = B.card2,
+                BackgroundTransparency = 0.15,
+                Size = UDim2.new(1, 0, 0, 30),
+                LayoutOrder = order or 0,
+                PlaceholderText = placeholder or "Search…",
+                Text = initial or "",
+                Font = Enum.Font.Gotham,
+                TextSize = 10,
+                TextColor3 = B.text,
+                PlaceholderColor3 = B.dim,
+                ClearTextOnFocus = false,
+        })
+        crn(tb, 10)
+        strk(tb, B.line, 1, 0.25)
+        pad(tb, 10, 0, 10, 0)
+        local token = 0
+        tb:GetPropertyChangedSignal("Text"):Connect(function()
+                token = token + 1
+                local mytok = token
+                task.delay(0.25, function()
+                        if mytok == token and Alive then
+                                pcall(onEdit, tb.Text)
+                        end
+                end)
+        end)
+        return tb
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- 11 · VEHICLE SCANNER
+--═════════════════════════════════════════════════════════════════════════
+-- Live state
+local Vehicles = {}      -- sorted array of entries (nearest first)
+local Tracked   = {}      -- model → entry
+local SeenModels = {}
+local GarageList = {}
+local GarageDetected = false
+local Notifications = {}
+local Stats = {
+        balance = nil, balanceSrc = nil, netWorth = nil,
+        tracked = 0, yardCount = 0, junkValue = 0, cheapest = nil, avgPrice = 0,
+        garageValue = 0, closest = nil, tierCounts = { 0, 0, 0, 0, 0 },
+}
+
+-- CollectionService intel from the game dump
+local VEHICLE_TAGS = { "Vehicle", "Car", "JunkCar", "JunkVehicle", "SpawnedVehicle" }
+local ZONE_TAGS    = { "Junkyard", "JunkYard", "Scrapyard", "CarLot", "Junk" }
+local PROMPT_TAGS  = { "GaragePC", "TradingHub", "ExitGarage", "OPEN_UI" }
+local JUNKYARD_KEYS = { "yard", "junkyard", "spawn", "lot", "dealer", "stock", "inventory", "forsale", "auction" }
+
+local ZoneSet = {}
+local PromptZoneSet = {}
+
+local function isPlayerCharacter(model)
+        if model == LP.Character then return true end
+        return Players:GetPlayerFromCharacter(model) ~= nil
+end
+
+local function hasAnyTag(inst, tags)
+        for _, t in ipairs(tags) do
+                if CollectionService:HasTag(inst, t) then return true end
+        end
+        return false
+end
+
+local function buildZones()
+        ZoneSet = {}
+        PromptZoneSet = {}
+        pcall(function()
+                for _, tag in ipairs(ZONE_TAGS) do
+                        for _, inst in ipairs(CollectionService:GetTagged(tag)) do
+                                ZoneSet[inst] = true
+                                local p = inst.Parent
+                                while p and p ~= Workspace do
+                                        ZoneSet[p] = true
+                                        p = p.Parent
+                                end
+                        end
+                end
+        end)
+        pcall(function()
+                for _, tag in ipairs(PROMPT_TAGS) do
+                        for _, prompt in ipairs(CollectionService:GetTagged(tag)) do
+                                local p = prompt.Parent
+                                local steps = 0
+                                while p and p ~= Workspace and steps < 5 do
+                                        PromptZoneSet[p] = true
+                                        p = p.Parent
+                                        steps = steps + 1
+                                end
+                        end
+                end
+        end)
+end
+
+-- detection cascade (tags → seat → prompt text → name → catalog fuzzy)
+local function isVehicleModel(model)
+        -- primary: CollectionService tags
+        if hasAnyTag(model, VEHICLE_TAGS) then return true end
+        -- secondary: VehicleSeat / DriveSeat in direct children
+        for _, ch in ipairs(model:GetChildren()) do
+                if ch:IsA("VehicleSeat") or ch.Name == "DriveSeat" then return true end
+                if ch:IsA("ProximityPrompt") then
+                        local at = string.lower(ch.ActionText or "")
+                        if at:find("drive", 1, true) or at:find("buy", 1, true) or at:find("enter", 1, true) then
+                                return true
+                        end
+                end
+        end
+        -- tertiary: deep seat search
+        if model:FindFirstChildWhichIsA("VehicleSeat", true) then return true end
+        -- quaternary: name matching
+        local n = string.lower(model.Name or "")
+        if n:find("car", 1, true) or n:find("vehicle", 1, true) or n:find("truck", 1, true) then
+                return true
+        end
+        local nn = norm(model.Name)
+        if NameToSlug[nn] then return true end
+        for slug, info in pairs(CATALOG) do
+                if #nn > 3 then
+                        if nn:find(norm(slug), 1, true) or nn:find(norm(info.name), 1, true) then
+                                return true
+                        end
+                end
+        end
+        return false
+end
+
+-- identification (attributes → StringValue/ObjectValue → name → fuzzy)
+local function identifyVehicle(model)
+        for _, key in ipairs({ "CarId", "Slug", "Type", "Id", "VehicleId", "Model", "Car", "Name", "Vehicle" }) do
+                local v = model:GetAttribute(key)
+                if safeType(v) == "string" then
+                        local s = SlugIndex[v] and v or NameToSlug[norm(v)]
+                        if s then return s end
+                end
+        end
+        for _, desc in ipairs(model:GetDescendants()) do
+                if desc:IsA("StringValue") or desc:IsA("ObjectValue") then
+                        local val = desc.Value
+                        local s
+                        if safeType(val) == "string" then
+                                s = SlugIndex[val] and val or NameToSlug[norm(val)]
+                        elseif safeType(val) == "Instance" then
+                                s = SlugIndex[val.Name] and val.Name or NameToSlug[norm(val.Name)]
+                        end
+                        if s then return s end
+                end
+        end
+        local n = norm(model.Name)
+        if NameToSlug[n] then return NameToSlug[n] end
+        local bestSlug, bestLen = nil, 0
+        for slug, info in pairs(CATALOG) do
+                local ns, nm = norm(slug), norm(info.name)
+                if #ns > bestLen and n:find(ns, 1, true) then
+                        bestSlug, bestLen = slug, #ns
+                end
+                if #nm > bestLen and n:find(nm, 1, true) then
+                        bestSlug, bestLen = slug, #nm
+                end
+        end
+        return bestSlug
+end
+
+local function getRoot(model)
+        local root = model.PrimaryPart
+        if root and root:IsA("BasePart") and root.Parent then return root end
+        local driveSeat = model:FindFirstChild("DriveSeat")
+        if driveSeat and driveSeat:IsA("BasePart") then return driveSeat end
+        root = model:FindFirstChildWhichIsA("BasePart", true)
+        if root and root.Parent then return root end
+        return nil
+end
+
+local function isInJunkyard(model)
+        local p, steps = model, 0
+        while p and p ~= Workspace and steps < 6 do
+                if ZoneSet[p] or PromptZoneSet[p] then return true end
+                local pn = string.lower(p.Name or "")
+                for _, kw in ipairs(JUNKYARD_KEYS) do
+                        if pn:find(kw, 1, true) then return true end
+                end
+                if p:GetAttribute("Junkyard") == true
+                or p:GetAttribute("ForSale") == true
+                or p:GetAttribute("Buyable") == true then
+                        return true
+                end
+                p = p.Parent
+                steps = steps + 1
+        end
+        for _, key in ipairs({ "ForSale", "Buyable", "Junkyard", "Stock" }) do
+                if model:GetAttribute(key) == true then return true end
+        end
+        local price = model:GetAttribute("Price") or model:GetAttribute("ForSalePrice")
+        if safeType(price) == "number" and price > 0 then return true end
+        return false
+end
+
+local function detectOwned(model)
+        local p, steps = model, 0
+        local myName = string.lower(LP.Name or "")
+        local myId = tostring(LP.UserId)
+        while p and p ~= Workspace and steps < 8 do
+                local n = string.lower(p.Name or "")
+                if #myName > 2 and n:find(myName, 1, true) then return true end
+                if n:find(myId, 1, true) then return true end
+                local owner = p:GetAttribute("Owner")
+                if owner == LP.UserId or owner == LP.Name then return true end
+                p = p.Parent
+                steps = steps + 1
+        end
+        return false
+end
+
+local function makeEntry(model, slug)
+        local info = slug and SlugIndex[slug] or nil
+        local tier = info and info.tier or 0
+        return {
+                model = model,
+                slug = slug,
+                tier = tier,
+                name = info and info.name or (model.Name ~= "" and model.Name or "Unknown Vehicle"),
+                price = info and info.price or 0,
+                engine = info and info.engine or nil,
+                profit = info and info.profit or nil,
+                color = TIER_COLOR[tier] or TIER_COLOR[0],
+                weight = WEIGHTS[slug],
+                root = nil,
+                seat = model:FindFirstChildWhichIsA("VehicleSeat", true),
+                dist = math.huge,
+                yard = false,
+                status = "UNKNOWN",
+                reason = "",
+                owned = false,
+                lastMove = 0,
+                hl = nil,
+                bb = nil,
+                lbl = nil,
+        }
+end
+
+local function tryRegister(inst)
+        if not Alive then return end
+        pcall(function()
+                if not inst:IsA("Model") then return end
+                if Tracked[inst] or isPlayerCharacter(inst) then return end
+                if isVehicleModel(inst) then
+                        local root = getRoot(inst)
+                        if root then
+                                Tracked[inst] = makeEntry(inst, identifyVehicle(inst))
+                                Tracked[inst].root = root
+                        end
+                end
+        end)
+end
+
+local function destroyESP(e)
+        if e.hl then
+                pcall(function() e.hl:Destroy() end)
+                e.hl = nil
+        end
+        if e.bb then
+                pcall(function() e.bb:Destroy() end)
+                e.bb = nil
+                e.lbl = nil
+        end
+end
+
+local function pushNotification(title, detail, kind)
+        Notifications[#Notifications + 1] = {
+                title = title,
+                detail = detail,
+                kind = kind or "System",
+                time = nowHM(),
+        }
+        if #Notifications > 12 then
+                table.remove(Notifications, 1)
+        end
+end
+
+-- status machine
+local function computeStatus(e, now)
+        local seat = e.seat
+        if seat and seat.Parent and seat.Occupant then
+                return "OCCUPIED", "seat in use"
+        end
+        local root = e.root
+        if root and root.Parent then
+                local v = root.AssemblyLinearVelocity.Magnitude
+                if v > 2 then
+                        e.lastMove = now
+                        return "MOVING", "in motion"
+                end
+                if now - (e.lastMove or 0) < 1.5 then
+                        return "SETTLING", "recently moved"
+                end
+        end
+        return "PARKED", "stationary"
+end
+
+-- balance from leaderstats or player attributes
+local function readBalance()
+        local ls = LP:FindFirstChild("leaderstats")
+        if ls then
+                for _, v in ipairs(ls:GetChildren()) do
+                        if v:IsA("IntValue") or v:IsA("NumberValue") then
+                                local n = string.lower(v.Name)
+                                if n == "cash" or n == "money" or n == "balance" or n == "coins" or n == "funds" then
+                                        return v.Value, "leaderstats." .. v.Name
+                                end
+                        end
+                end
+        end
+        local attr = LP:GetAttribute("Cash") or LP:GetAttribute("Money") or LP:GetAttribute("Balance")
+        if safeType(attr) == "number" then
+                return attr, "player attribute"
+        end
+        return nil, nil
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- ESP label text
+--═════════════════════════════════════════════════════════════════════════
+local buildLabelText
+local function buildLabelTextImpl(e)
+        local f = Config.fields
+        local parts = {}
+        if f.name then parts[#parts + 1] = e.name end
+        if f.tier then parts[#parts + 1] = "T" .. e.tier end
+        if f.price and e.price > 0 then parts[#parts + 1] = fmtPrice(e.price) end
+        if f.weight then
+                parts[#parts + 1] = "W:" .. (e.weight and string.format("%.3f", e.weight) or "?")
+        end
+        if f.distance then parts[#parts + 1] = fmtDist(e.dist) end
+        if f.buyability then
+                parts[#parts + 1] = "(" .. (e.reason ~= "" and e.reason or e.status) .. ")"
+        end
+        if f.sell and e.price > 0 then parts[#parts + 1] = "sell " .. fmtPrice(e.price) end
+        if f.profit and e.profit then
+                parts[#parts + 1] = string.format("+%d%%", math.floor(e.profit * 100 + 0.5))
+        end
+        return table.concat(parts, "  ·  ")
+end
+
+function buildPreviewText()
+        local e = Vehicles[1]
+        if not e then
+                return "No vehicles tracked — label appears once a vehicle is detected."
+        end
+        return buildLabelTextImpl(e) .. "  |  pos: " .. string.lower(Config.labelPos)
+end
+
+buildLabelText = buildLabelTextImpl
+
+--═════════════════════════════════════════════════════════════════════════
+-- full data refresh (rescan distances / statuses / zones / stats)
+--═════════════════════════════════════════════════════════════════════════
+function refreshData()
+        if not Alive then return end
+        buildZones()
+        local now = clock()
+        local char = LP.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local myPos = hrp and hrp.Position
+        local list = {}
+        local discovered = 0
+
+        for model, e in pairs(Tracked) do
+                if not model.Parent then
+                        Tracked[model] = nil
+                        SeenModels[model] = nil
+                        destroyESP(e)
+                else
+                        if not SeenModels[model] then
+                                SeenModels[model] = true
+                                if discovered < 3 then
+                                        discovered = discovered + 1
+                                        pushNotification("Vehicle discovered", e.name .. "  ·  T" .. e.tier, "Tracker")
+                                end
+                        end
+                        local root = e.root
+                        if root and root.Parent then
+                                e.dist = myPos and (root.Position - myPos).Magnitude or math.huge
+                                local status, reason = computeStatus(e, now)
+                                e.status = status
+                                e.reason = reason
+                                e.yard = isInJunkyard(model)
+                                if e.yard and e.status == "PARKED" then
+                                        e.status = "YARD"
+                                        e.reason = "junkyard listing"
+                                end
+                                e.owned = detectOwned(model)
+                                list[#list + 1] = e
+                        else
+                                local newRoot = getRoot(model)
+                                if newRoot then
+                                        e.root = newRoot
+                                        list[#list + 1] = e
+                                end
+                        end
+                end
+        end
+
+        table.sort(list, function(a, b) return a.dist < b.dist end)
+        Vehicles = list
+
+        -- stats
+        Stats.tracked = #list
+        Stats.tierCounts = { 0, 0, 0, 0, 0 }
+        for _, e in ipairs(list) do
+                if e.tier >= 1 and e.tier <= 5 then
+                        Stats.tierCounts[e.tier] = Stats.tierCounts[e.tier] + 1
+                end
+        end
+        local yard = {}
+        for _, e in ipairs(list) do
+                if e.yard and e.dist ~= math.huge then yard[#yard + 1] = e end
+        end
+        Stats.yardCount = #yard
+        Stats.junkValue = 0
+        Stats.cheapest = nil
+        for _, e in ipairs(yard) do
+                Stats.junkValue = Stats.junkValue + e.price
+                if not Stats.cheapest or e.price < Stats.cheapest.price then
+                        Stats.cheapest = e
+                end
+        end
+        Stats.avgPrice = #yard > 0 and Stats.junkValue / #yard or 0
+        local bal, src = readBalance()
+        Stats.balance = bal
+        Stats.balanceSrc = src
+        local garage = {}
+        for _, e in ipairs(list) do
+                if e.owned then garage[#garage + 1] = e end
+        end
+        GarageList = garage
+        GarageDetected = #garage > 0
+        local gval = 0
+        for _, e in ipairs(garage) do gval = gval + e.price end
+        Stats.garageValue = gval
+        Stats.netWorth = bal and (bal + gval) or nil
+        Stats.closest = list[1]
+        updatePreview()
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- ESP RENDERER (Highlights + BillboardGuis from live config)
+--═════════════════════════════════════════════════════════════════════════
+local function ensureHighlight(e)
+        if e.hl and e.hl.Parent then return e.hl end
+        local hl = Instance.new("Highlight")
+        hl.Adornee = e.model
+        hl.FillTransparency = 1
+        hl.OutlineTransparency = 1
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.Parent = PlayerGui
+        e.hl = hl
+        return hl
+end
+
+local function ensureBillboard(e)
+        if e.bb and e.bb.Parent then return e.bb end
+        local bb = Instance.new("BillboardGui")
+        bb.Adornee = e.model
+        bb.AlwaysOnTop = true
+        bb.LightInfluence = 0
+        bb.Size = UDim2.fromOffset(260, 20)
+        bb.Parent = PlayerGui
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, 0, 1, 0)
+        lbl.BackgroundTransparency = 0.35
+        lbl.BackgroundColor3 = Color3.fromRGB(8, 18, 14)
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 10
+        lbl.TextColor3 = B.dim
+        lbl.TextTruncate = Enum.TextTruncate.AtEnd
+        lbl.BorderSizePixel = 0
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 4)
+        c.Parent = lbl
+        lbl.Parent = bb
+        e.bb = bb
+        e.lbl = lbl
+        return bb
+end
+
+local function renderESP()
+        if not Alive or not Root.Parent then return end
+        local myPos = nil
+        local char = LP.Character
+        if char then
+                local hrp = char:FindFirstChild("HumanoidRootPart")
+                if hrp then myPos = hrp.Position end
+        end
+        local labeled = 0
+        for _, e in ipairs(Vehicles) do
+                local on = Config.espEnabled
+                if on then
+                        on = (e.tier == 0 or Config.tiers[e.tier])
+                end
+                if on then
+                        if myPos and e.root and e.root.Parent then
+                                local d = (e.root.Position - myPos).Magnitude
+                                if d > Config.maxDist then on = false end
+                        else
+                                on = false
+                        end
+                end
+                if on and Config.buyableOnly and not (e.status == "YARD" or e.status == "PARKED") then
+                        on = false
+                end
+                if on then
+                        if Config.espHighlight then
+                                local hl = ensureHighlight(e)
+                                local buyable = (e.status == "YARD" or e.status == "PARKED")
+                                hl.OutlineColor = buyable and e.color or B.dim
+                                hl.OutlineTransparency = 0.2
+                        elseif e.hl then
+                                e.hl:Destroy()
+                                e.hl = nil
+                        end
+                        if Config.espBillboard and labeled < Config.maxLabels then
+                                labeled = labeled + 1
+                                local bb = ensureBillboard(e)
+                                bb.MaxDistance = Config.maxDist
+                                local off = Vector3.new(0, 3, 0)
+                                if Config.labelPos == "Below" then
+                                        off = Vector3.new(0, -3, 0)
+                                elseif Config.labelPos == "Center" then
+                                        off = Vector3.new(0, 0, 0)
+                                end
+                                bb.StudsOffset = off
+                                e.lbl.Text = buildLabelTextImpl(e)
+                                local buyable = (e.status == "YARD" or e.status == "PARKED")
+                                e.lbl.TextColor3 = buyable and e.color or B.dim
+                        elseif e.bb then
+                                e.bb:Destroy()
+                                e.bb = nil
+                                e.lbl = nil
+                        end
+                else
+                        if e.hl then e.hl:Destroy() e.hl = nil end
+                        if e.bb then e.bb:Destroy() e.bb = nil e.lbl = nil end
+                end
+        end
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- TELEPORT (anti-rubberband: velocity zero + physics state + PivotTo)
+--═════════════════════════════════════════════════════════════════════════
+function teleportTo(e)
+        local char = LP.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not (hum and hrp) then
+                toast("Teleport failed", "No character")
+                return
+        end
+        if not (e.root and e.root.Parent) then
+                toast("Teleport failed", "Vehicle root missing")
+                return
+        end
+        local target = CFrame.new(e.root.Position + Vector3.new(0, 7, 0))
+        local ok = pcall(function()
+                if hum.Sit then hum.Sit = false end
+                hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+                hum:ChangeState(Enum.HumanoidStateType.Physics)
+                char:PivotTo(target)
+                hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                task.wait()
+                hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end)
+        if ok then
+                toast("Teleported", e.name .. "  ·  " .. fmtDist(e.dist))
+        else
+                toast("Teleport failed", "Character move rejected")
+        end
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- 12 · PAGE BUILDERS
+--═════════════════════════════════════════════════════════════════════════
+local PageBuilders = {}
+local vehicleQuery = ""
+local vehicleSort = "distance"
+
+local function clearCanvas(cv)
+        for _, ch in ipairs(cv:GetChildren()) do
+                if not ch:IsA("UIListLayout") then
+                        ch:Destroy()
+                end
+        end
+end
+
+function rebuildPage(name)
+        local pg = Pages[name]
+        if not pg then return end
+        local keep = pg.scroll and pg.scroll.target or 0
+        clearCanvas(pg.canvas)
+        pcall(PageBuilders[name], pg.canvas)
+        local st = pg.scroll
+        if st then
+                st.target = keep
+                st.current = keep
+                st.dragging = false
+                st.dragVel = 0
+        end
+end
+
+function showPage(name)
+        if not Pages[name] then name = "dashboard" end
+        currentPage = name
+        for k, pg in pairs(Pages) do
+                pg.frame.Visible = (k == name)
+        end
+        styleNav()
+        local st = Pages[name].scroll
+        if st then
+                st.target = 0
+                st.current = 0
+        end
+        rebuildPage(name)
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- DASHBOARD
+--═════════════════════════════════════════════════════════════════════════
+PageBuilders.dashboard = function(cv)
+        local h, _ = heroCard(cv, 1, "VEHICLE PULSE", "Live scan",
+                "Workspace vehicle tracking, deal intel and garage analytics.")
+        local pillLbl = heroPillText(h)
+        if pillLbl then
+                pillLbl.Text = "LIVE · " .. Stats.tracked .. " TRACKED"
+        end
+
+        local balStr = Stats.balance and fmtPrice(Stats.balance) or "UNAVAILABLE"
+        local balSub = Stats.balance and Stats.balanceSrc or "no leaderstats found"
+        local netStr = Stats.netWorth and fmtPrice(Stats.netWorth) or "UNAVAILABLE"
+        local netSub = Stats.netWorth and "cash + garage value" or "requires balance source"
+        local closest = Stats.closest
+        local cStr = closest and closest.name or "—"
+        local cSub = closest and (fmtDist(closest.dist) .. "  ·  T" .. closest.tier) or "no vehicles tracked"
+
+        statGrid(cv, {
+                { "BALANCE",   balStr, balSub },
+                { "NET WORTH", netStr, netSub },
+                { "TRACKED",   Stats.tracked .. " vehicles", "live scan" },
+                { "CLOSEST",   cStr, cSub },
+        }, 10)
+
+        sectionHead(cv, "Vehicle tracker", "NEAREST 3", 20)
+        if #Vehicles == 0 then
+                emptyState(cv, "No vehicles detected in Workspace yet. The tracker fills automatically as cars spawn.", 21)
+        else
+                for i = 1, math.min(3, #Vehicles) do
+                        vehicleCard(cv, Vehicles[i], 20 + i, openVehicleModal)
+                end
+        end
+
+        sectionHead(cv, "System capabilities", "SOURCE STATUS", 40)
+        local weightsLive = false
+        for _ in pairs(WEIGHTS) do weightsLive = true end
+        local caps = {
+                { "Vehicle tracking",   Stats.tracked > 0 and "LIVE" or "PARTIAL" },
+                { "Catalog pricing",    "LIVE" },
+                { "Vehicle weights",    weightsLive and "LIVE" or "UNAVAILABLE" },
+                { "Junkyard detection", Stats.yardCount > 0 and "LIVE" or "PARTIAL" },
+                { "Garage inventory",   GarageDetected and "LIVE" or "UNAVAILABLE" },
+                { "Player balance",     Stats.balance and "LIVE" or "UNAVAILABLE" },
+        }
+        local capCard = glassCard(cv, #caps * 20 + 36, 41)
+        for i, c in ipairs(caps) do
+                capabilityRow(capCard, c[1], c[2], i)
+        end
+
+        sectionHead(cv, "ESP control center", "LOCAL", 50)
+        local ec = glassCard(cv, 154, 51)
+        toggleRow(ec, "espEnabled", "Vehicle ESP", "Highlight + billboard labels", 1, updatePreview)
+        previewCard(ec, 2, "CURRENT PREVIEW")
+        textButton(ec, "CONFIGURE ESP", 3, function() showPage("esp") end, "secondary")
+        sectionHead(cv, "Analytics", "TIER DISTRIBUTION", 60)
+        local ac = glassCard(cv, 88, 61)
+        barChart(ac, Stats.tierCounts, 1)
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- VEHICLES
+--═════════════════════════════════════════════════════════════════════════
+local function filterVehicles()
+        local q = string.lower(vehicleQuery or "")
+        local out = {}
+        for _, e in ipairs(Vehicles) do
+                local match = true
+                if q ~= "" then
+                        local hay = string.lower(e.name .. " t" .. e.tier .. " tier" .. e.tier)
+                        if not hay:find(q, 1, true) then match = false end
+                end
+                if match then out[#out + 1] = e end
+        end
+        if vehicleSort == "name" then
+                table.sort(out, function(a, b) return string.lower(a.name) < string.lower(b.name) end)
+        elseif vehicleSort == "price" then
+                table.sort(out, function(a, b) return a.price > b.price end)
+        else
+                table.sort(out, function(a, b) return a.dist < b.dist end)
+        end
+        return out
+end
+
+-- results list lives in its own container so search/sort only rebuild
+-- the list (keeps the search box and its focus intact)
+local vehiclesListContainer = nil
+
+local function rebuildVehiclesList()
+        local cv = vehiclesListContainer
+        if not (cv and cv.Parent) then return end
+        for _, ch in ipairs(cv:GetChildren()) do
+                if not ch:IsA("UIListLayout") then ch:Destroy() end
+        end
+        local list = filterVehicles()
+        sectionHead(cv, "Results", #list .. " OF " .. Stats.tracked .. " TRACKED", 1)
+        if #list == 0 then
+                emptyState(cv, Stats.tracked == 0
+                        and "No vehicles detected in Workspace yet."
+                        or "No vehicles match this search.", 2)
+        else
+                for i, e in ipairs(list) do
+                        vehicleCard(cv, e, 2 + i, openVehicleModal)
+                end
+        end
+end
+
+PageBuilders.vehicles = function(cv)
+        sectionHead(cv, "Vehicle navigation", "LIVE SCAN", 1)
+        searchInput(cv, 2, "Search name or tier…", vehicleQuery, function(t)
+                vehicleQuery = t
+                rebuildVehiclesList()
+        end)
+
+        local sortRow = mk(cv, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 26),
+                LayoutOrder = 3,
+        })
+        local defs = { { "distance", "DISTANCE" }, { "name", "NAME" }, { "price", "PRICE" } }
+        for i, d in ipairs(defs) do
+                local active = (vehicleSort == d[1])
+                local b = mk(sortRow, "TextButton", {
+                        BackgroundColor3 = active and T.AF or B.card2,
+                        BackgroundTransparency = active and 0.5 or 0.1,
+                        Position = UDim2.new((i - 1) * 0.335, 0, 0, 0),
+                        Size = UDim2.new(0.33, 0, 1, 0),
+                        Text = d[2],
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 8,
+                        TextColor3 = active and T.A2 or B.muted,
+                        AutoButtonColor = false,
+                })
+                crn(b, 8)
+                strk(b, active and T.AS or B.line, 1, 0.2)
+                addHover(b, 0.04)
+                b.MouseButton1Click:Connect(function()
+                        if not tapOk() then return end
+                        vehicleSort = d[1]
+                        rebuildVehiclesList()
+                end)
+        end
+
+        vehiclesListContainer = mk(cv, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y,
+                LayoutOrder = 4,
+        })
+        mk(vehiclesListContainer, "UIListLayout", {
+                Padding = UDim.new(0, 8),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        })
+        rebuildVehiclesList()
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- DEALS
+--═════════════════════════════════════════════════════════════════════════
+PageBuilders.deals = function(cv)
+        sectionHead(cv, "Deal intelligence", "JUNKYARD LIVE", 1)
+        local cheapName = Stats.cheapest and Stats.cheapest.name or "UNAVAILABLE"
+        local cheapSub = Stats.cheapest and fmtPrice(Stats.cheapest.price) or "no listings"
+        statGrid(cv, {
+                { "CANDIDATES", Stats.yardCount .. " vehicles", "junkyard listings" },
+                { "TOTAL VALUE", fmtPrice(Stats.junkValue), "listing prices" },
+                { "CHEAPEST",   cheapName, cheapSub },
+                { "AVG PRICE",  Stats.avgPrice > 0 and fmtPrice(Stats.avgPrice) or "UNAVAILABLE", "mean listing" },
+        }, 2)
+
+        sectionHead(cv, "Featured opportunity", "HIGHEST VALUE", 10)
+        local featured = nil
+        for _, e in ipairs(Vehicles) do
+                if e.yard and e.dist ~= math.huge then
+                        if not featured or e.price > featured.price then featured = e end
+                end
+        end
+        if featured then
+                local fc = glassCard(cv, 104, 11)
+                local headRow = mk(fc, "Frame", {
+                        BackgroundTransparency = 1,
+                        Size = UDim2.new(1, 0, 0, 52),
+                        LayoutOrder = 1,
+                })
+                local tile = mk(headRow, "Frame", {
+                        BackgroundColor3 = featured.color:Lerp(B.card2, 0.72),
+                        Position = UDim2.fromOffset(8, 4),
+                        Size = UDim2.fromOffset(34, 34),
+                })
+                crn(tile, 8)
+                label(tile, {
+                        Text = "T" .. featured.tier,
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 11,
+                        TextColor3 = featured.color,
+                        Size = UDim2.new(1, 0, 1, 0),
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                        TextYAlignment = Enum.TextYAlignment.Center,
+                })
+                label(headRow, {
+                        Text = featured.name,
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 12,
+                        Position = UDim2.fromOffset(52, 2),
+                        Size = UDim2.new(1, -52, 0, 14),
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                })
+                label(headRow, {
+                        Text = fmtPrice(featured.price) .. "  ·  " .. fmtDist(featured.dist) .. "  ·  " .. featured.status,
+                        TextSize = 8,
+                        TextColor3 = B.dim,
+                        Position = UDim2.fromOffset(52, 18),
+                        Size = UDim2.new(1, -52, 0, 10),
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                })
+                label(headRow, {
+                        Text = "Highest-value junkyard listing in range",
+                        TextSize = 8,
+                        TextColor3 = T.A2,
+                        Position = UDim2.fromOffset(52, 32),
+                        Size = UDim2.new(1, -52, 0, 10),
+                })
+                textButton(fc, "VIEW DETAILS", 2, function() openVehicleModal(featured) end, "secondary")
+        else
+                emptyState(cv, "No junkyard vehicles detected right now. Junkyard listings appear here when the scanner finds them.", 11)
+        end
+
+        sectionHead(cv, "Junkyard candidates", Stats.yardCount .. " LISTINGS", 20)
+        local yards = {}
+        for _, e in ipairs(Vehicles) do
+                if e.yard and e.dist ~= math.huge then yards[#yards + 1] = e end
+        end
+        table.sort(yards, function(a, b) return a.price > b.price end)
+        if #yards == 0 then
+                emptyState(cv, "No junkyard candidates in range.", 21)
+        else
+                for i, e in ipairs(yards) do
+                        if i <= 25 then
+                                vehicleCard(cv, e, 20 + i, openVehicleModal)
+                        end
+                end
+        end
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- GARAGE
+--═════════════════════════════════════════════════════════════════════════
+PageBuilders.garage = function(cv)
+        sectionHead(cv, "Garage analytics", GarageDetected and "LIVE INVENTORY" or "NO SOURCE", 1)
+        statGrid(cv, {
+                { "STORED",     #GarageList .. " vehicles", "detected inventory" },
+                { "VALUE",      fmtPrice(Stats.garageValue), "catalog pricing" },
+                { "CAPACITY",   #GarageList .. " / 10", "assumed slots" },
+                { "FREE SLOTS", tostring(math.max(0, 10 - #GarageList)), "open bays" },
+        }, 2)
+
+        sectionHead(cv, "Stored vehicles", GarageDetected and "PLAYER OWNED" or "UNAVAILABLE", 10)
+        if not GarageDetected then
+                emptyState(cv, "No garage inventory detected for your player. Owned vehicles appear here once the game exposes them under your name or UserId.", 11)
+        else
+                local sorted = {}
+                for _, e in ipairs(GarageList) do sorted[#sorted + 1] = e end
+                table.sort(sorted, function(a, b) return a.price > b.price end)
+                for i, e in ipairs(sorted) do
+                        vehicleCard(cv, e, 10 + i, openVehicleModal)
+                end
+        end
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- ESP
+--═════════════════════════════════════════════════════════════════════════
+local onEspChanged = function() updatePreview() end
+
+PageBuilders.esp = function(cv)
+        sectionHead(cv, "ESP control center", "LOCAL CONFIG", 1)
+        local m = glassCard(cv, 114, 2)
+        toggleRow(m, "espEnabled", "Vehicle ESP", nil, 1, onEspChanged)
+        toggleRow(m, "espHighlight", "Highlight", nil, 2, onEspChanged)
+        toggleRow(m, "espBillboard", "Billboard", nil, 3, onEspChanged)
+
+        sectionHead(cv, "Display behavior", "RANGE & FILTERS", 10)
+        local d = glassCard(cv, 226, 11)
+        toggleRow(d, "buyableOnly", "Buyable only", "Show yard/parked cars only", 1, onEspChanged)
+        sliderRow(d, "maxDist", "Max distance", 50, 2000, 50, "m", 2, onEspChanged)
+        sliderRow(d, "maxLabels", "Max labels", 1, 50, 1, "", 3, onEspChanged)
+        sliderRow(d, "updateRate", "Update rate", 0.2, 5, 0.2, "s", 4, onEspChanged)
+        dropdownRow(d, "labelPos", "Label position", { "Above", "Below", "Center" }, 5, onEspChanged)
+
+        sectionHead(cv, "Visible tiers", "T1 - T5", 20)
+        local t = glassCard(cv, 182, 21)
+        for i = 1, 5 do
+                toggleRow(t, "tiers." .. i, "Tier " .. i, nil, i, onEspChanged)
+        end
+
+        sectionHead(cv, "Label information", "VISIBLE FIELDS", 30)
+        local fl = glassCard(cv, 284, 31)
+        local fieldDefs = {
+                { "fields.name", "Vehicle name" },
+                { "fields.tier", "Tier" },
+                { "fields.price", "Price" },
+                { "fields.weight", "Weight" },
+                { "fields.distance", "Distance" },
+                { "fields.buyability", "Buyability reason" },
+                { "fields.sell", "Estimated sell value" },
+                { "fields.profit", "Catalog profit" },
+        }
+        for i, fd in ipairs(fieldDefs) do
+                toggleRow(fl, fd[1], fd[2], nil, i, onEspChanged)
+        end
+
+        sectionHead(cv, "Live label preview", "UPDATES INSTANTLY", 40)
+        previewCard(cv, 41, "LIVE LABEL PREVIEW")
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- SETTINGS
+--═════════════════════════════════════════════════════════════════════════
+PageBuilders.settings = function(cv)
+        sectionHead(cv, "Settings", "LOCAL PROFILE", 1)
+        local th = glassCard(cv, 70, 2)
+        local themeRow = mk(th, "Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 48),
+        })
+        for i, theme in ipairs(THEMES) do
+                local selected = (Config.theme == theme.name)
+                local sw = mk(themeRow, "TextButton", {
+                        BackgroundTransparency = 1,
+                        Position = UDim2.new((i - 1) / 6, 0, 0, 0),
+                        Size = UDim2.new(1 / 6, -2, 1, 0),
+                        Text = "",
+                        AutoButtonColor = false,
+                })
+                local dot = mk(sw, "Frame", {
+                        BackgroundColor3 = theme.accent,
+                        AnchorPoint = Vector2.new(0.5, 0),
+                        Position = UDim2.new(0.5, 0, 0, 8),
+                        Size = UDim2.fromOffset(18, 18),
+                })
+                crn(dot, 9)
+                label(sw, {
+                        Text = string.upper(theme.name),
+                        TextSize = 7,
+                        TextColor3 = selected and T.A2 or B.dim,
+                        AnchorPoint = Vector2.new(0.5, 0),
+                        Position = UDim2.new(0.5, 0, 0, 32),
+                        Size = UDim2.fromOffset(56, 9),
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                })
+                if selected then
+                        strk(sw, T.AS, 1, 0.1)
+                        crn(sw, 9)
+                end
+                sw.MouseButton1Click:Connect(function()
+                        if not tapOk() then return end
+                        Config.theme = theme.name
+                        applyTheme(theme.name)
+                        styleNav()
+                        rebuildPage("settings")
+                        toast("Theme applied", theme.name .. " accent")
+                end)
+        end
+
+        sectionHead(cv, "Interface preferences", "NOTIFICATIONS", 10)
+        local ip = glassCard(cv, 30 + 16, 11)
+        toggleRow(ip, "notifications", "Notifications", nil, 1, nil)
+
+        sectionHead(cv, "Configuration management", "PERSISTENCE", 20)
+        local cm = glassCard(cv, 120, 21)
+        miniRow(cm, "Filesystem", FS_OK and "SUPPORTED" or "UNAVAILABLE", 1)
+        miniRow(cm, "Config path", FS_OK and CONFIG_FILE or "memory only", 2)
+        textButton(cm, "SAVE CONFIGURATION", 3, function()
+                local ok, msg = saveConfig()
+                if ok then
+                        toast("Configuration saved", msg)
+                else
+                        toast("Save unavailable", msg)
+                end
+        end, "primary")
+        textButton(cm, "RESET DEFAULTS", 4, function()
+                resetConfig()
+                applyTheme(Config.theme)
+                styleNav()
+                rebuildPage("settings")
+                toast("Defaults restored", "Save to persist")
+        end, "secondary")
+
+        sectionHead(cv, "About", "ZENX", 30)
+        local ab = glassCard(cv, 92, 31)
+        label(ab, {
+                Text = "ZENX Phone is a read-only client overlay for [UPD] Junk Mechanics. It scans Workspace for vehicles, matches them against a 74-car catalog, and renders live dashboards, deals and ESP. No RemoteEvents are fired; your character only moves when you press Teleport.",
+                TextSize = 8,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(0, 2),
+                Size = UDim2.new(1, 0, 0, 68),
+                TextWrapped = true,
+                TextYAlignment = Enum.TextYAlignment.Top,
+        })
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- 13 · NAVIGATION (declared above as forward local, wired here)
+--═════════════════════════════════════════════════════════════════════════
+-- showPage / rebuildPage are already defined (see page builders section).
+
+--═════════════════════════════════════════════════════════════════════════
+-- 14 · MODAL SYSTEM + TOASTS
+--═════════════════════════════════════════════════════════════════════════
+function openModal(title, buildFn)
+        if not Alive then return end
+        ModalTitle.Text = title
+        clearCanvas(ModalBody)
+        pcall(buildFn, ModalBody)
+        ModalScrollState.target = 0
+        ModalScrollState.current = 0
+        ModalBackdrop.Visible = true
+        ModalBackdrop.BackgroundTransparency = 1
+        TweenService:Create(ModalBackdrop, TweenInfo.new(0.15), { BackgroundTransparency = 0.6 }):Play()
+        ModalSheet.Position = UDim2.new(0.5, 0, 1, 60)
+        TweenService:Create(ModalSheet,
+                TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+                { Position = UDim2.new(0.5, 0, 1, -8) }):Play()
+end
+
+function closeModal()
+        if not ModalBackdrop.Visible then return end
+        local tw = TweenService:Create(ModalSheet,
+                TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+                { Position = UDim2.new(0.5, 0, 1, 80) })
+        tw:Play()
+        tw.Completed:Connect(function()
+                if ModalBackdrop.Visible then
+                        ModalBackdrop.Visible = false
+                end
+        end)
+end
+
+-- vehicle detail modal
+function openVehicleModal(e)
+        openModal(e.name, function(body)
+                miniRow(body, "Tier", "T" .. e.tier .. (e.slug and ("  ·  " .. e.slug) or ""), 1)
+                miniRow(body, "Catalog price", fmtPrice(e.price), 2)
+                if e.engine then
+                        miniRow(body, "Engine", e.engine, 3)
+                end
+                if e.weight then
+                        miniRow(body, "Junk weight", string.format("%.3f", e.weight), 4)
+                end
+                miniRow(body, "Distance", fmtDist(e.dist), 5)
+                miniRow(body, "Status", e.status .. (e.reason ~= "" and ("  ·  " .. e.reason) or ""), 6)
+                miniRow(body, "Location", e.yard and "Junkyard listing" or (e.owned and "Player garage" or "Open world"), 7)
+                if e.root and e.root.Parent then
+                        textButton(body, "TELEPORT TO VEHICLE", 20, function()
+                                closeModal()
+                                teleportTo(e)
+                        end, "primary")
+                        label(body, {
+                                Text = "Teleport pivots your character above the vehicle with velocity zeroed to resist rubberbanding.",
+                                TextSize = 8,
+                                TextColor3 = B.dim,
+                                LayoutOrder = 21,
+                                Size = UDim2.new(1, 0, 0, 24),
+                                TextWrapped = true,
+                                TextYAlignment = Enum.TextYAlignment.Top,
+                        })
+                else
+                        emptyState(body, "No root part — teleport unavailable for this vehicle.", 20)
+                end
+        end)
+end
+
+-- notifications modal
+function openNotificationsModal()
+        openModal("Notifications", function(body)
+                if #Notifications == 0 then
+                        emptyState(body, "No notifications yet. Discoveries and system events appear here.", 1)
+                        return
+                end
+                for i, n in ipairs(Notifications) do
+                        local f = mk(body, "Frame", {
+                                BackgroundColor3 = B.card,
+                                BackgroundTransparency = 0.2,
+                                Size = UDim2.new(1, 0, 0, 46),
+                                LayoutOrder = i,
+                        })
+                        crn(f, 10)
+                        strk(f, B.line, 1, 0.15)
+                        label(f, {
+                                Text = n.title,
+                                Font = Enum.Font.GothamBold,
+                                TextSize = 9,
+                                Position = UDim2.fromOffset(0, 2),
+                                Size = UDim2.new(1, -70, 0, 11),
+                                TextTruncate = Enum.TextTruncate.AtEnd,
+                        })
+                        label(f, {
+                                Text = n.detail,
+                                TextSize = 8,
+                                TextColor3 = B.dim,
+                                Position = UDim2.fromOffset(0, 16),
+                                Size = UDim2.new(1, 0, 0, 10),
+                                TextTruncate = Enum.TextTruncate.AtEnd,
+                        })
+                        label(f, {
+                                Text = string.upper(n.kind) .. " · " .. n.time,
+                                TextSize = 7,
+                                TextColor3 = T.A2,
+                                AnchorPoint = Vector2.new(1, 0),
+                                Position = UDim2.new(1, 0, 0, 3),
+                                Size = UDim2.fromOffset(70, 9),
+                                TextXAlignment = Enum.TextXAlignment.Right,
+                                TextTruncate = Enum.TextTruncate.AtEnd,
+                        })
+                end
+        end)
+end
+
+-- toasts (3s lifetime, fade out)
+local toastSeq = 0
+function toast(title, sub)
+        if not Config.notifications then return end
+        if not (ToastArea and ToastArea.Parent) then return end
+        toastSeq = toastSeq + 1
+        local t = mk(ToastArea, "Frame", {
+                BackgroundColor3 = Color3.fromRGB(16, 29, 44),
+                BackgroundTransparency = 0.15,
+                Size = UDim2.new(1, 0, 0, 34),
+                LayoutOrder = toastSeq,
+        })
+        crn(t, 10)
+        strk(t, T.AS, 1, 0.35)
+        local l1 = label(t, {
+                Text = title,
+                Font = Enum.Font.GothamBold,
+                TextSize = 9,
+                Position = UDim2.fromOffset(8, 5),
+                Size = UDim2.new(1, -16, 0, 11),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        local l2 = label(t, {
+                Text = (sub or "") .. "  ·  " .. nowHM(),
+                TextSize = 8,
+                TextColor3 = B.dim,
+                Position = UDim2.fromOffset(8, 19),
+                Size = UDim2.new(1, -16, 0, 10),
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        task.delay(2.7, function()
+                if not Alive or not t.Parent then return end
+                local tw = TweenService:Create(t, TweenInfo.new(0.3), { BackgroundTransparency = 1 })
+                TweenService:Create(l1, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
+                TweenService:Create(l2, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
+                tw:Play()
+                tw.Completed:Connect(function() t:Destroy() end)
+        end)
+end
+
+--═════════════════════════════════════════════════════════════════════════
+-- 15 · TOOL + KEYBINDS
+--═════════════════════════════════════════════════════════════════════════
+local function createPhoneTool()
+        pcall(function()
+                local backpack = LP:FindFirstChildOfClass("Backpack")
+                if not backpack then return end
+                local existing = backpack:FindFirstChild("ZENX Phone")
+                if existing then existing:Destroy() end
+                local tool = Instance.new("Tool")
+                tool.Name = "ZENX Phone"
+                tool.RequiresHandle = false
+                tool.CanBeDropped = false
+                tool.Activated:Connect(function() togglePhone() end)
+                tool.Parent = backpack
+        end)
+end
+
+-- recreate the tool on respawn (0.5s delay)
+bind(LP.CharacterAdded, function()
+        task.delay(0.5, createPhoneTool)
+end)
+
+-- keybinds: P toggles the phone, Escape closes (modal first)
+bind(UserInputService.InputBegan, function(io, gp)
+        if io.KeyCode == Enum.KeyCode.P and not gp then
+                togglePhone()
+        elseif io.KeyCode == Enum.KeyCode.Escape then
+                if ModalBackdrop.Visible then
+                        closeModal()
+                elseif phoneOpen then
+                        setPhone(false)
+                end
+        end
+end)
+
+--═════════════════════════════════════════════════════════════════════════
+-- 16 · BACKGROUND LOOPS (all pcall-wrapped)
+--═════════════════════════════════════════════════════════════════════════
+-- clock (30s)
 task.spawn(function()
-  while true do
-    task.wait(4)
-    if phoneOpen then
-      refreshData()
-      if currentPage == "dashboard" then pcall(buildDashboard) end
-      if currentPage == "vehicles" then pcall(function() refreshVehicleList("") end) end
-    end
-  end
+        while Alive do
+                pcall(updateClock)
+                task.wait(30)
+        end
 end)
 
-navigateTo("dashboard")
-screenGui.Enabled = false
+-- live refresh (4s while the phone is open; skips re-render while typing)
+task.spawn(function()
+        while Alive do
+                task.wait(4)
+                pcall(function()
+                        if phoneOpen and Root.Parent then
+                                refreshData()
+                                local typing = false
+                                pcall(function() typing = (UserInputService:GetFocusedTextBox() ~= nil) end)
+                                if not typing then
+                                        rebuildPage(currentPage)
+                                end
+                        end
+                end)
+        end
+end)
+
+-- ESP render loop (config update rate, 0.2s - 5s)
+task.spawn(function()
+        while Alive do
+                local w = 1
+                pcall(function() w = math.clamp(Config.updateRate, 0.2, 5) end)
+                task.wait(w)
+                pcall(renderESP)
+        end
+end)
+
+-- live registration / unregistration of models
+bind(Workspace.DescendantAdded, function(inst)
+        task.defer(tryRegister, inst)
+end)
+bind(Workspace.DescendantRemoving, function(inst)
+        local e = Tracked[inst]
+        if e then
+                Tracked[inst] = nil
+                SeenModels[inst] = nil
+                destroyESP(e)
+        end
+end)
+
+--═════════════════════════════════════════════════════════════════════════
+-- 17 · STARTUP
+--═════════════════════════════════════════════════════════════════════════
+updateClock()
+
+-- initial full scan (capped for large maps)
+pcall(function()
+        local all = Workspace:GetDescendants()
+        local n = #all
+        if n > 80000 then n = 80000 end
+        for i = 1, n do
+                local inst = all[i]
+                if inst:IsA("Model") and not Tracked[inst] and not isPlayerCharacter(inst) then
+                        if isVehicleModel(inst) then
+                                local root = getRoot(inst)
+                                if root then
+                                        local entry = makeEntry(inst, identifyVehicle(inst))
+                                        entry.root = root
+                                        Tracked[inst] = entry
+                                end
+                        end
+                end
+        end
+end)
+
+pcall(refreshData)
+pushNotification("ZENX Phone started", "Live workspace monitoring active", "System")
+showPage("dashboard")
+setPhone(true)
+createPhoneTool()
+
+task.delay(1.0, function()
+        toast("ZENX Phone ready", "Press P or equip the tool to toggle")
+end)
+
+print("[ZENX Phone] loaded · " .. tostring(Stats.tracked) .. " vehicles tracked · press P to toggle")
