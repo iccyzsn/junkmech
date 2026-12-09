@@ -1,11 +1,13 @@
 --!nocheck
 --═════════════════════════════════════════════════════════════════════════
---  ZENX PHONE · VEHICLE INTELLIGENCE
+--  ZENX PAD · VEHICLE INTELLIGENCE
 --  Game: [UPD] Junk Mechanics (PlaceId 70435795041539)
 --
 --  Single-file client script. No external libraries, no loadstring, no
---  HttpGet, no RemoteEvents. Open with the "ZENX Phone" tool in your
---  backpack, or press P. Escape closes the phone.
+--  HttpGet, no RemoteEvents. Bigger iPad-style tablet body (3:4 portrait,
+--  ~600px wide on a 1080p viewport) rendering a fixed 460-wide design
+--  canvas through a UIScale. Open with the "ZENX Pad" tool in your
+--  backpack, or press P. Escape closes the tablet.
 --
 --  * 6 pages: Dashboard / Vehicles / Deals / Garage / ESP / Settings
 --  * Custom inertial scroll physics, glass cards, toasts, bottom-sheet
@@ -33,8 +35,12 @@ local LP        = Players.LocalPlayer
 local PlayerGui = LP:WaitForChild("PlayerGui")
 
 -- kill a previous instance of this script
+if _G.__ZENX_PAD_CLEANUP then
+        pcall(_G.__ZENX_PAD_CLEANUP)
+end
 if _G.__ZENX_PHONE_CLEANUP then
-        pcall(_G.__ZENX_PHONE_CLEANUP)
+        pcall(_G.__ZENX_PHONE_CLEANUP)   -- shut down an older ZENX Phone build
+        _G.__ZENX_PHONE_CLEANUP = nil
 end
 
 local Alive       = true
@@ -44,7 +50,7 @@ local function bind(signal, handler)
         Connections[#Connections + 1] = c
         return c
 end
-_G.__ZENX_PHONE_CLEANUP = function()
+_G.__ZENX_PAD_CLEANUP = function()
         Alive = false
         for _, c in ipairs(Connections) do
                 pcall(function() c:Disconnect() end)
@@ -69,7 +75,7 @@ local FS_OK = (safeType(FS_WRITEFILE) == "function")
         and (safeType(FS_ISFOLDER) == "function")
         and (safeType(FS_MAKEFOLDER) == "function")
 
-local CONFIG_DIR  = "ZENX_Phone"
+local CONFIG_DIR  = "ZENX_Phone"   -- kept so saved settings from the phone build carry over
 local CONFIG_FILE = CONFIG_DIR .. "/config.json"
 
 --═════════════════════════════════════════════════════════════════════════
@@ -379,6 +385,11 @@ end
 --═════════════════════════════════════════════════════════════════════════
 -- 6 · SCROLL PHYSICS (custom, not Roblox default)
 --═════════════════════════════════════════════════════════════════════════
+-- design→screen scale factor (assigned in the tablet shell section).
+-- Drag input arrives in screen pixels while canvas positions are written
+-- in design units, so the scroll math converts through this factor.
+local UI_SCALE = 1
+
 local SCROLL_LERP     = 16
 local SCROLL_DEADZONE = 3
 local SCROLL_RUBBER   = 0.28
@@ -427,7 +438,7 @@ bind(UserInputService.InputChanged, function(io)
                 if not InputLock then
                         for _, st in ipairs(ScrollStates) do
                                 if st.dragging then
-                                        local dy = io.Position.Y - st.lastY
+                                        local dy = (io.Position.Y - st.lastY) / UI_SCALE
                                         local now = clock()
                                         local dt = now - st.lastT
                                         if dt <= 0 then dt = 1 / 120 end
@@ -462,7 +473,7 @@ end)
 bind(RunService.RenderStepped, function(dt)
         for _, st in ipairs(ScrollStates) do
                 if st.canvas.Parent and st.viewport.AbsoluteSize.Y > 0 then
-                        local maxY = math.max(0, st.canvas.AbsoluteSize.Y - st.viewport.AbsoluteSize.Y)
+                        local maxY = math.max(0, (st.canvas.AbsoluteSize.Y - st.viewport.AbsoluteSize.Y) / UI_SCALE)
                         local desired = st.target
                         if st.dragging then
                                 if desired < 0 then
@@ -557,7 +568,7 @@ local function addHover(btn, step)
 end
 
 --═════════════════════════════════════════════════════════════════════════
--- 8 · PHONE SHELL
+-- 8 · TABLET SHELL
 --═════════════════════════════════════════════════════════════════════════
 -- forward declarations resolved later in the file
 local togglePhone, setPhone, showPage, rebuildPage
@@ -567,14 +578,18 @@ local buildPreviewText, updatePreview, openNotificationsModal
 local openVehicleModal, teleportTo
 
 local Root = mk(PlayerGui, "ScreenGui", {
-        Name = "ZENX_Phone_Root",
+        Name = "ZENX_Pad_Root",
         ResetOnSpawn = false,
         IgnoreGuiInset = true,
         DisplayOrder = 999,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 })
 
--- viewport geometry (9:19.5 aspect, width = min(380, vw*0.28))
+-- viewport geometry (tablet form factor: 3:4 portrait, iPad-Air-like,
+-- width = min(600, vw*0.36)). The whole interface is authored on a fixed
+-- 460-wide design canvas and rendered through a UIScale, so widget
+-- literals stay resolution-independent while the body gets bigger and
+-- wider than the old 9:19.5 phone.
 local vpW, vpH = 1920, 1080
 pcall(function()
         local cam = Workspace.CurrentCamera
@@ -584,72 +599,88 @@ pcall(function()
         end
 end)
 
-local phoneW = math.min(380, math.floor(vpW * 0.28 + 0.5))
-local phoneH = math.floor(phoneW * 19.5 / 9 + 0.5)
-if phoneH > vpH - 50 then
-        local k = (vpH - 50) / phoneH
-        phoneH = math.floor(phoneH * k)
-        phoneW = math.floor(phoneW * k)
+local DESIGN_W = 460                                   -- design canvas width
+local padW = math.min(600, math.floor(vpW * 0.36 + 0.5))
+local padH = math.floor(padW * 4 / 3 + 0.5)
+if padH > vpH - 40 then
+        local k = (vpH - 40) / padH
+        padH = math.floor(padH * k)
+        padW = math.floor(padW * k)
 end
+-- the screen sits 12px inside the bezel on every side, so the design
+-- canvas is scaled to the *inner* width; its height is derived from the
+-- inner height (~613 design rows on a 3:4 body) so bottom-anchored
+-- chrome sits flush with the screen edge
+UI_SCALE = (padW - 24) / DESIGN_W
+local DESIGN_H = math.floor((padH - 24) / UI_SCALE + 0.5)
 
-local phoneOpen = false
+local padOpen = false
 local currentPage = "dashboard"
 
--- phone container (starts off-screen right; slides in on open)
-local Phone = mk(Root, "Frame", {
+-- tablet container (starts off-screen right; slides in on open)
+local Pad = mk(Root, "Frame", {
         BackgroundTransparency = 1,
         AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, 20 + phoneW, 0.5, 0),
-        Size = UDim2.fromOffset(phoneW, phoneH),
+        Position = UDim2.new(1, 20 + padW, 0.5, 0),
+        Size = UDim2.fromOffset(padW, padH),
         ZIndex = 10,
 })
 
 -- drop shadows (two layers)
-local shadow1 = mk(Phone, "Frame", {
+local shadow1 = mk(Pad, "Frame", {
         BackgroundColor3 = Color3.new(0, 0, 0),
         BackgroundTransparency = 0.88,
-        Size = UDim2.new(1, 28, 1, 28),
-        Position = UDim2.new(0, -14, 0, 0),
+        Size = UDim2.new(1, 44, 1, 44),
+        Position = UDim2.new(0, -22, 0, 0),
         ZIndex = 1,
 })
-crn(shadow1, 48)
-local shadow2 = mk(Phone, "Frame", {
+crn(shadow1, 64)
+local shadow2 = mk(Pad, "Frame", {
         BackgroundColor3 = Color3.new(0, 0, 0),
         BackgroundTransparency = 0.78,
-        Size = UDim2.new(1, 28, 1, 28),
-        Position = UDim2.new(0, -14, 0, 12),
+        Size = UDim2.new(1, 44, 1, 44),
+        Position = UDim2.new(0, -22, 0, 18),
         ZIndex = 2,
 })
-crn(shadow2, 48)
+crn(shadow2, 64)
 
 -- bezel + screen
-local Bezel = mk(Phone, "Frame", {
+local Bezel = mk(Pad, "Frame", {
         BackgroundColor3 = B.bezel,
         Size = UDim2.new(1, 0, 1, 0),
         ZIndex = 3,
 })
-crn(Bezel, 36)
+crn(Bezel, 42)
 strk(Bezel, Color3.fromRGB(42, 46, 55), 1, 0.4)
 
 local Screen = mk(Bezel, "Frame", {
-        Position = UDim2.fromOffset(8, 8),
-        Size = UDim2.new(1, -16, 1, -16),
+        Position = UDim2.fromOffset(12, 12),
+        Size = UDim2.new(1, -24, 1, -24),
         BackgroundColor3 = B.card2,
         ClipsDescendants = true,
         ZIndex = 4,
 })
-crn(Screen, 28)
+crn(Screen, 32)
 grad(Screen, Color3.fromRGB(11, 17, 28), Color3.fromRGB(5, 7, 12), 90)
 
--- notch / dynamic island
-local Notch = mk(Screen, "Frame", {
+-- design root: renders the fixed 460-wide design canvas at UI_SCALE,
+-- filling the inner screen edge to edge
+local DesignRoot = mk(Screen, "Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.fromOffset(DESIGN_W, DESIGN_H),
+        ZIndex = 5,
+})
+mk(DesignRoot, "UIScale", { Scale = UI_SCALE })
+
+-- notch / dynamic island (slimmer on the wider tablet body)
+local Notch = mk(DesignRoot, "Frame", {
         BackgroundColor3 = Color3.fromRGB(2, 2, 4),
         AnchorPoint = Vector2.new(0.5, 0),
-        Position = UDim2.new(0.5, 0, 0, 8),
-        Size = UDim2.fromOffset(96, 22),
+        Position = UDim2.new(0.5, 0, 0, 7),
+        Size = UDim2.fromOffset(84, 18),
         ZIndex = 60,
 })
-crn(Notch, 11)
+crn(Notch, 9)
 local camDot = mk(Notch, "Frame", {
         BackgroundColor3 = Color3.fromRGB(28, 40, 58),
         AnchorPoint = Vector2.new(1, 0.5),
@@ -659,7 +690,7 @@ local camDot = mk(Notch, "Frame", {
 crn(camDot, 3)
 
 -- status bar
-local StatusBar = mk(Screen, "Frame", {
+local StatusBar = mk(DesignRoot, "Frame", {
         BackgroundTransparency = 1,
         Position = UDim2.fromOffset(14, 6),
         Size = UDim2.new(1, -28, 0, 22),
@@ -685,7 +716,7 @@ label(StatusBar, {
 })
 
 -- top bar (brand + actions)
-local TopBar = mk(Screen, "Frame", {
+local TopBar = mk(DesignRoot, "Frame", {
         BackgroundTransparency = 1,
         Position = UDim2.fromOffset(0, 30),
         Size = UDim2.new(1, 0, 0, 44),
@@ -766,15 +797,15 @@ crn(bellDot, 3)
 BellBtn.MouseButton1Click:Connect(function() openNotificationsModal() end)
 
 -- content host (between top bar and nav)
-local ContentHost = mk(Screen, "Frame", {
+local ContentHost = mk(DesignRoot, "Frame", {
         BackgroundTransparency = 1,
         Position = UDim2.fromOffset(0, 74),
-        Size = UDim2.new(1, 0, 1, -148),
+        Size = UDim2.new(1, 0, 1, -144),
         ZIndex = 10,
 })
 
 -- bottom nav (4 tabs)
-local NavBar = mk(Screen, "Frame", {
+local NavBar = mk(DesignRoot, "Frame", {
         BackgroundColor3 = B.navBg,
         BackgroundTransparency = 0.12,
         AnchorPoint = Vector2.new(0.5, 1),
@@ -841,7 +872,7 @@ createNavButton(3, "deals", "◆", "DEALS")
 createNavButton(4, "garage", "▤", "GARAGE")
 
 -- home indicator
-local HomeBar = mk(Screen, "Frame", {
+local HomeBar = mk(DesignRoot, "Frame", {
         BackgroundColor3 = Color3.new(1, 1, 1),
         BackgroundTransparency = 0.7,
         AnchorPoint = Vector2.new(0.5, 1),
@@ -852,7 +883,7 @@ local HomeBar = mk(Screen, "Frame", {
 crn(HomeBar, 2)
 
 -- toast area
-local ToastArea = mk(Screen, "Frame", {
+local ToastArea = mk(DesignRoot, "Frame", {
         BackgroundTransparency = 1,
         Position = UDim2.fromOffset(0, 78),
         Size = UDim2.new(1, 0, 0, 130),
@@ -865,7 +896,7 @@ mk(ToastArea, "UIListLayout", {
 pad(ToastArea, 12, 0, 12, 0)
 
 -- modal shell (bottom sheet)
-local ModalBackdrop = mk(Screen, "TextButton", {
+local ModalBackdrop = mk(DesignRoot, "TextButton", {
         Name = "ModalBackdrop",
         BackgroundColor3 = Color3.new(0, 0, 0),
         BackgroundTransparency = 0.6,
@@ -973,10 +1004,10 @@ end
 -- open / close animations
 --═════════════════════════════════════════════════════════════════════════
 function setPhone(open)
-        if open == phoneOpen then return end
-        phoneOpen = open
-        local pos = open and UDim2.new(1, -20, 0.5, 0) or UDim2.new(1, 20 + phoneW, 0.5, 0)
-        TweenService:Create(Phone,
+        if open == padOpen then return end
+        padOpen = open
+        local pos = open and UDim2.new(1, -20, 0.5, 0) or UDim2.new(1, 20 + padW, 0.5, 0)
+        TweenService:Create(Pad,
                 TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
                 { Position = pos }):Play()
         if open then
@@ -987,7 +1018,7 @@ function setPhone(open)
 end
 
 function togglePhone()
-        setPhone(not phoneOpen)
+        setPhone(not padOpen)
 end
 
 function updateClock()
@@ -2750,7 +2781,7 @@ PageBuilders.settings = function(cv)
         sectionHead(cv, "About", "ZENX", 30)
         local ab = glassCard(cv, 92, 31)
         label(ab, {
-                Text = "ZENX Phone is a read-only client overlay for [UPD] Junk Mechanics. It scans Workspace for vehicles, matches them against a 74-car catalog, and renders live dashboards, deals and ESP. No RemoteEvents are fired; your character only moves when you press Teleport.",
+                Text = "ZENX Pad is a read-only client overlay for [UPD] Junk Mechanics. It scans Workspace for vehicles, matches them against a 74-car catalog, and renders live dashboards, deals and ESP on a larger tablet body. No RemoteEvents are fired; your character only moves when you press Teleport.",
                 TextSize = 8,
                 TextColor3 = B.dim,
                 Position = UDim2.fromOffset(0, 2),
@@ -2920,14 +2951,14 @@ end
 --═════════════════════════════════════════════════════════════════════════
 -- 15 · TOOL + KEYBINDS
 --═════════════════════════════════════════════════════════════════════════
-local function createPhoneTool()
+local function createPadTool()
         pcall(function()
                 local backpack = LP:FindFirstChildOfClass("Backpack")
                 if not backpack then return end
-                local existing = backpack:FindFirstChild("ZENX Phone")
+                local existing = backpack:FindFirstChild("ZENX Pad")
                 if existing then existing:Destroy() end
                 local tool = Instance.new("Tool")
-                tool.Name = "ZENX Phone"
+                tool.Name = "ZENX Pad"
                 tool.RequiresHandle = false
                 tool.CanBeDropped = false
                 tool.Activated:Connect(function() togglePhone() end)
@@ -2937,17 +2968,17 @@ end
 
 -- recreate the tool on respawn (0.5s delay)
 bind(LP.CharacterAdded, function()
-        task.delay(0.5, createPhoneTool)
+        task.delay(0.5, createPadTool)
 end)
 
--- keybinds: P toggles the phone, Escape closes (modal first)
+-- keybinds: P toggles the tablet, Escape closes (modal first)
 bind(UserInputService.InputBegan, function(io, gp)
         if io.KeyCode == Enum.KeyCode.P and not gp then
                 togglePhone()
         elseif io.KeyCode == Enum.KeyCode.Escape then
                 if ModalBackdrop.Visible then
                         closeModal()
-                elseif phoneOpen then
+                elseif padOpen then
                         setPhone(false)
                 end
         end
@@ -2964,12 +2995,12 @@ task.spawn(function()
         end
 end)
 
--- live refresh (4s while the phone is open; skips re-render while typing)
+-- live refresh (4s while the tablet is open; skips re-render while typing)
 task.spawn(function()
         while Alive do
                 task.wait(4)
                 pcall(function()
-                        if phoneOpen and Root.Parent then
+                        if padOpen and Root.Parent then
                                 refreshData()
                                 local typing = false
                                 pcall(function() typing = (UserInputService:GetFocusedTextBox() ~= nil) end)
@@ -3030,13 +3061,18 @@ pcall(function()
 end)
 
 pcall(refreshData)
-pushNotification("ZENX Phone started", "Live workspace monitoring active", "System")
+pushNotification("ZENX Pad started", "Live workspace monitoring active", "System")
 showPage("dashboard")
 setPhone(true)
-createPhoneTool()
+createPadTool()
 
 task.delay(1.0, function()
-        toast("ZENX Phone ready", "Press P or equip the tool to toggle")
+        toast("ZENX Pad ready", "Press P or equip the tool to toggle")
 end)
 
-print("[ZENX Phone] loaded · " .. tostring(Stats.tracked) .. " vehicles tracked · press P to toggle")
+print("[ZENX Pad] loaded · " .. tostring(Stats.tracked) .. " vehicles tracked · press P to toggle")
+
+
+
+
+
