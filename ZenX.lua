@@ -1,23 +1,24 @@
 --!nocheck
 --═════════════════════════════════════════════════════════════════════════
---  ZENX PAD · VEHICLE INTELLIGENCE
+--  ZENX HUB · VEHICLE INTELLIGENCE
 --  Game: [UPD] Junk Mechanics (PlaceId 70435795041539)
 --
 --  Single-file client script. No external libraries, no loadstring, no
---  HttpGet, no RemoteEvents. Big iPad Pro M2-class tablet body (1:1.4
---  portrait, ~760px wide on a 1080p viewport) rendering a fixed 560-wide
---  design canvas through a UIScale. Open with the "ZENX Pad" tool in your
---  backpack, or press P. Escape closes the tablet. Works on PC, Android
---  and iOS: every list scrolls by drag/fling through a single global
---  touch hit-test (touch may begin on any card or button).
+--  HttpGet, no RemoteEvents. A classic script-hub window (big, wide and
+--  draggable, ~1080x780 on a 1080p viewport) rendering a fixed 1000-wide
+--  design canvas through a UIScale. Carried in your backpack as the
+--  "ZENX Hub" tool: equip/activate it or press P to toggle. Escape
+--  hides the hub. Works on PC, Android and iOS: every list scrolls by
+--  mouse wheel, drag and touch fling through a single global input
+--  hit-test (touch may begin on any card or button).
 --
---  * 6 pages: Dashboard / Vehicles / Deals / Garage / ESP / Settings
+--  * 6 tabs: Dashboard / Vehicles / Deals / Garage / ESP / Settings
 --  * Catalog images: every vehicle renders its real artwork asset
 --   (rbxassetid:// from the game's own catalog data).
---  * Reads real game data modules when present (Junkyards grades,
---   garage slot grades, vehicle weights) and live player stats
---   (Money / XP / Rank).
---  * Custom inertial scroll physics, glass cards, toasts, bottom-sheet
+--  * Reads the game's live PlayerProfile replica (ReplicaService) for
+--   Money / XP / race wins, plus junkyard grades, garage slot grades,
+--   vehicle weights and the Cmdr Rank attribute.
+--  * Custom inertial scroll physics, glass cards, toasts, centered
 --    modals, live 4s rescans, catalog-backed vehicle identification.
 --  * ESP renders real Highlights + BillboardGuis from live config.
 --  * Teleport (only on explicit tap) uses PivotTo + velocity zeroing +
@@ -42,8 +43,12 @@ local LP        = Players.LocalPlayer
 local PlayerGui = LP:WaitForChild("PlayerGui")
 
 -- kill a previous instance of this script
+if _G.__ZENX_HUB_CLEANUP then
+        pcall(_G.__ZENX_HUB_CLEANUP)
+end
 if _G.__ZENX_PAD_CLEANUP then
-        pcall(_G.__ZENX_PAD_CLEANUP)
+        pcall(_G.__ZENX_PAD_CLEANUP)     -- shut down an older ZENX Pad build
+        _G.__ZENX_PAD_CLEANUP = nil
 end
 if _G.__ZENX_PHONE_CLEANUP then
         pcall(_G.__ZENX_PHONE_CLEANUP)   -- shut down an older ZENX Phone build
@@ -57,7 +62,7 @@ local function bind(signal, handler)
         Connections[#Connections + 1] = c
         return c
 end
-_G.__ZENX_PAD_CLEANUP = function()
+_G.__ZENX_HUB_CLEANUP = function()
         Alive = false
         for _, c in ipairs(Connections) do
                 pcall(function() c:Disconnect() end)
@@ -70,6 +75,7 @@ end
 --═════════════════════════════════════════════════════════════════════════
 local safeType = typeof or type        -- typeof fallback on low-UNC executors
 local clock    = os.clock              -- never call tick() directly
+local BOOT_TIME = clock()               -- session start (live "session time" stat)
 
 local FS_WRITEFILE = writefile
 local FS_READFILE  = readfile
@@ -492,7 +498,7 @@ end
 --═════════════════════════════════════════════════════════════════════════
 -- 6 · SCROLL PHYSICS (custom, not Roblox default)
 --═════════════════════════════════════════════════════════════════════════
--- design→screen scale factor (assigned in the tablet shell section).
+-- design→screen scale factor (assigned in the window shell section).
 -- Drag input arrives in screen pixels while canvas positions are written
 -- in design units, so the scroll math converts through this factor.
 local UI_SCALE = 1
@@ -701,7 +707,7 @@ local function addHover(btn, step)
 end
 
 --═════════════════════════════════════════════════════════════════════════
--- 8 · TABLET SHELL
+-- 8 · SCRIPT-HUB WINDOW SHELL
 --═════════════════════════════════════════════════════════════════════════
 -- forward declarations resolved later in the file
 local togglePhone, setPhone, showPage, rebuildPage
@@ -711,18 +717,18 @@ local buildPreviewText, updatePreview, openNotificationsModal
 local openVehicleModal, teleportTo
 
 local Root = mk(PlayerGui, "ScreenGui", {
-        Name = "ZENX_Pad_Root",
+        Name = "ZENX_Hub_Root",
         ResetOnSpawn = false,
         IgnoreGuiInset = true,
         DisplayOrder = 999,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 })
 
--- viewport geometry (iPad Pro M2-class form factor: 1:1.4 portrait,
--- width = min(760, vw*0.46)). The whole interface is authored on a fixed
--- 560-wide design canvas and rendered through a UIScale, so widget
--- literals stay resolution-independent while the body is much bigger and
--- wider than the old 9:19.5 phone.
+-- viewport geometry: a normal script-hub window — big, wide and centered
+-- (width = min(1080, vw*0.84), height = min(780, vh*0.9)). The whole
+-- interface is authored on a fixed 1000-wide design canvas and rendered
+-- through a UIScale, so widget literals stay resolution-independent while
+-- the window is far bigger and wider than the old phone-shaped body.
 local vpW, vpH = 1920, 1080
 pcall(function()
         local cam = Workspace.CurrentCamera
@@ -732,34 +738,28 @@ pcall(function()
         end
 end)
 
-local DESIGN_W = 560                                   -- design canvas width
-local padW = math.min(760, math.floor(vpW * 0.46 + 0.5))
-local padH = math.floor(padW * 1.4 + 0.5)
-if padH > vpH - 32 then
-        local k = (vpH - 32) / padH
-        padH = math.floor(padH * k)
-        padW = math.floor(padW * k)
-end
--- the screen sits 14px inside the bezel on every side, so the design
--- canvas is scaled to the *inner* width; its height is derived from the
--- inner height so bottom-anchored chrome sits flush with the screen edge
-UI_SCALE = (padW - 28) / DESIGN_W
-local DESIGN_H = math.floor((padH - 28) / UI_SCALE + 0.5)
+local DESIGN_W = 1000                                   -- design canvas width
+local padW = math.min(1080, math.floor(vpW * 0.84 + 0.5))
+local padH = math.min(780, math.floor(vpH * 0.9 + 0.5))
+UI_SCALE = padW / DESIGN_W
+local DESIGN_H = math.floor(padH / UI_SCALE + 0.5)
 
 local padOpen = false
 local currentPage = "dashboard"
 
--- tablet container (starts off-screen right; slides in on open)
+-- hub window container (starts off-screen right; slides in on open and
+-- can be dragged anywhere by its title bar)
 local Pad = mk(Root, "Frame", {
+        Name = "HubWindow",
         BackgroundTransparency = 1,
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, 20 + padW, 0.5, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(1.5, 0, 0.5, 0),
         Size = UDim2.fromOffset(padW, padH),
         ZIndex = 10,
 })
 
--- ambient accent glow behind the body (theme-tinted, like the reference
--- shell's 0 0 70px accent halo) plus a two-layer deep drop shadow
+-- ambient accent glow behind the window (theme-tinted halo) plus a
+-- two-layer deep drop shadow — the classic script-hub look
 ShadowGlow = mk(Pad, "Frame", {
         BackgroundColor3 = T.A,
         BackgroundTransparency = 0.955,
@@ -785,138 +785,85 @@ local shadow2 = mk(Pad, "Frame", {
 })
 crn(shadow2, 60)
 
--- bezel + screen
+-- window body: one rounded dark panel (no device bezel — a normal hub)
 local Bezel = mk(Pad, "Frame", {
+        Name = "Body",
         BackgroundColor3 = B.bezel,
         Size = UDim2.new(1, 0, 1, 0),
+        ClipsDescendants = true,
         ZIndex = 3,
 })
-crn(Bezel, 56)
+crn(Bezel, 20)
 strk(Bezel, Color3.fromRGB(42, 46, 55), 1, 0.4)
 grad(Bezel, Color3.fromRGB(24, 24, 30), Color3.fromRGB(12, 12, 16), 90)
 
-local Screen = mk(Bezel, "Frame", {
-        Position = UDim2.fromOffset(14, 14),
-        Size = UDim2.new(1, -28, 1, -28),
-        BackgroundColor3 = B.card2,
-        ClipsDescendants = true,
-        ZIndex = 4,
-})
-crn(Screen, 44)
-grad(Screen, Color3.fromRGB(11, 17, 28), Color3.fromRGB(4, 6, 10), 90)
-
--- top-of-screen aurora wash (theme-tinted, fades down into the base
--- gradient — matches the reference shell's dark blue backdrop glow)
-Aurora = mk(Screen, "Frame", {
+-- top-of-window aurora wash (theme-tinted, fades down into the base
+-- gradient behind the content)
+Aurora = mk(Bezel, "Frame", {
         BackgroundColor3 = T.A,
         BackgroundTransparency = 0.93,
-        Size = UDim2.new(1, 0, 0, 190),
+        Size = UDim2.new(1, 0, 0, 220),
         ZIndex = 4,
 })
-crn(Aurora, 44)
+crn(Aurora, 20)
 AuroraGrad = grad(Aurora, T.A:Lerp(Color3.fromRGB(16, 26, 44), 0.35), Color3.fromRGB(5, 8, 14), 90)
 
--- design root: renders the fixed 560-wide design canvas at UI_SCALE,
--- filling the inner screen edge to edge
-local DesignRoot = mk(Screen, "Frame", {
+-- design root: renders the fixed 1000-wide design canvas at UI_SCALE,
+-- filling the window body edge to edge
+local DesignRoot = mk(Bezel, "Frame", {
         BackgroundTransparency = 1,
         Size = UDim2.fromOffset(DESIGN_W, DESIGN_H),
         ZIndex = 5,
 })
 mk(DesignRoot, "UIScale", { Scale = UI_SCALE })
 
--- iPad-style front camera module (small centered housing + lens dot)
-local CamHousing = mk(DesignRoot, "Frame", {
-        BackgroundColor3 = Color3.fromRGB(2, 2, 4),
-        AnchorPoint = Vector2.new(0.5, 0),
-        Position = UDim2.new(0.5, 0, 0, 6),
-        Size = UDim2.fromOffset(30, 13),
-        ZIndex = 60,
-})
-crn(CamHousing, 7)
-strk(CamHousing, Color3.fromRGB(30, 36, 46), 1, 0.5)
-local camDot = mk(CamHousing, "Frame", {
-        BackgroundColor3 = Color3.fromRGB(38, 54, 78),
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, -6, 0.5, 0),
-        Size = UDim2.fromOffset(7, 7),
-})
-crn(camDot, 4)
-local camGlint = mk(camDot, "Frame", {
-        BackgroundColor3 = Color3.fromRGB(120, 170, 220),
-        BackgroundTransparency = 0.45,
-        Position = UDim2.fromOffset(1, 1),
-        Size = UDim2.fromOffset(2, 2),
-})
-crn(camGlint, 1)
-
--- status bar
-local StatusBar = mk(DesignRoot, "Frame", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(14, 6),
-        Size = UDim2.new(1, -28, 0, 22),
+--═════════════════════════════════════════════════════════════════════════
+-- 8b · TITLE BAR (brand, clock, actions, window drag handle)
+--═════════════════════════════════════════════════════════════════════════
+local TitleBar = mk(DesignRoot, "Frame", {
+        Name = "TitleBar",
+        BackgroundColor3 = B.navBg,
+        BackgroundTransparency = 0.35,
+        Size = UDim2.new(1, 0, 0, 56),
         ZIndex = 40,
+        Active = true,
 })
-local statusCol = Color3.fromRGB(219, 232, 248)
-local ClockLabel = label(StatusBar, {
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
-        TextColor3 = statusCol,
-        Position = UDim2.fromOffset(0, 5),
-        Size = UDim2.fromOffset(70, 12),
-})
-label(StatusBar, {
-        Text = "5G ▮▮▮",
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
-        TextColor3 = statusCol,
-        Position = UDim2.new(1, 0, 0, 5),
-        AnchorPoint = Vector2.new(1, 0),
-        Size = UDim2.fromOffset(90, 12),
-        TextXAlignment = Enum.TextXAlignment.Right,
-})
+grad(TitleBar, Color3.fromRGB(14, 20, 31), Color3.fromRGB(9, 14, 23), 90)
 
--- top bar (brand + actions)
-local TopBar = mk(DesignRoot, "Frame", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(0, 30),
-        Size = UDim2.new(1, 0, 0, 44),
-        ZIndex = 40,
-})
-local BrandMark = mk(TopBar, "Frame", {
+local BrandMark = mk(TitleBar, "Frame", {
         BackgroundColor3 = T.A,
-        Position = UDim2.fromOffset(12, 6),
-        Size = UDim2.fromOffset(32, 32),
+        Position = UDim2.fromOffset(14, 11),
+        Size = UDim2.fromOffset(34, 34),
 })
 BrandGrad = grad(BrandMark, T.A2, T.AD, 135)
-crn(BrandMark, 12)
+crn(BrandMark, 10)
 label(BrandMark, {
         Text = "Z",
         Font = Enum.Font.GothamBlack,
-        TextSize = 17,
+        TextSize = 18,
         TextColor3 = Color3.new(1, 1, 1),
         Size = UDim2.new(1, 0, 1, 0),
         TextXAlignment = Enum.TextXAlignment.Center,
         TextYAlignment = Enum.TextYAlignment.Center,
 })
-label(TopBar, {
-        Text = "ZENX",
+label(TitleBar, {
+        Text = "ZENX HUB",
         Font = Enum.Font.GothamBold,
-        TextSize = 14,
-        Position = UDim2.fromOffset(54, 7),
-        Size = UDim2.fromOffset(110, 15),
+        TextSize = 15,
+        Position = UDim2.fromOffset(58, 10),
+        Size = UDim2.fromOffset(120, 16),
 })
-label(TopBar, {
-        Text = "VEHICLE INTELLIGENCE",
+label(TitleBar, {
+        Text = "JUNK MECHANICS · VEHICLE INTELLIGENCE",
         TextSize = 8,
         TextColor3 = B.muted,
-        Position = UDim2.fromOffset(54, 24),
-        Size = UDim2.fromOffset(180, 9),
+        Position = UDim2.fromOffset(58, 29),
+        Size = UDim2.fromOffset(250, 10),
 })
--- SOLID build chip next to the wordmark (like the reference shell)
-SolidChip = mk(TopBar, "Frame", {
+-- SOLID build chip next to the wordmark
+SolidChip = mk(TitleBar, "Frame", {
         BackgroundColor3 = T.AF,
-        Position = UDim2.fromOffset(112, 9),
+        Position = UDim2.fromOffset(176, 12),
         Size = UDim2.fromOffset(44, 14),
         ZIndex = 41,
 })
@@ -931,15 +878,26 @@ SolidChipText = label(SolidChip, {
         TextXAlignment = Enum.TextXAlignment.Center,
         TextYAlignment = Enum.TextYAlignment.Center,
 })
-local GearBtn = mk(TopBar, "TextButton", {
+-- clock in the title bar
+local ClockLabel = label(TitleBar, {
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = Color3.fromRGB(219, 232, 248),
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -152, 0, 22),
+        Size = UDim2.fromOffset(90, 12),
+        TextXAlignment = Enum.TextXAlignment.Right,
+})
+-- title bar actions (gear · bell · minimize · close)
+local GearBtn = mk(TitleBar, "TextButton", {
         BackgroundColor3 = B.card,
         BackgroundTransparency = 0.55,
         AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -12, 0, 7),
+        Position = UDim2.new(1, -124, 0, 13),
         Size = UDim2.fromOffset(30, 30),
         Text = "⚙",
         Font = Enum.Font.Gotham,
-        TextSize = 13,
+        TextSize = 14,
         TextColor3 = B.text,
         AutoButtonColor = false,
         ZIndex = 41,
@@ -949,15 +907,15 @@ strk(GearBtn, B.line, 1, 0.3)
 addHover(GearBtn)
 GearBtn.MouseButton1Click:Connect(function() showPage("settings") end)
 
-local BellBtn = mk(TopBar, "TextButton", {
+local BellBtn = mk(TitleBar, "TextButton", {
         BackgroundColor3 = B.card,
         BackgroundTransparency = 0.55,
         AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -48, 0, 7),
+        Position = UDim2.new(1, -88, 0, 13),
         Size = UDim2.fromOffset(30, 30),
         Text = "✉",
         Font = Enum.Font.Gotham,
-        TextSize = 12,
+        TextSize = 13,
         TextColor3 = B.text,
         AutoButtonColor = false,
         ZIndex = 41,
@@ -975,26 +933,91 @@ local bellDot = mk(BellBtn, "Frame", {
 crn(bellDot, 3)
 BellBtn.MouseButton1Click:Connect(function() openNotificationsModal() end)
 
--- content host (between top bar and nav)
-local ContentHost = mk(DesignRoot, "Frame", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(0, 74),
-        Size = UDim2.new(1, 0, 1, -144),
-        ZIndex = 10,
+local MinBtn = mk(TitleBar, "TextButton", {
+        BackgroundColor3 = B.card,
+        BackgroundTransparency = 0.55,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -52, 0, 13),
+        Size = UDim2.fromOffset(30, 30),
+        Text = "—",
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = B.text,
+        AutoButtonColor = false,
+        ZIndex = 41,
 })
+crn(MinBtn, 9)
+strk(MinBtn, B.line, 1, 0.3)
+addHover(MinBtn)
+MinBtn.MouseButton1Click:Connect(function()
+        setPhone(false)
+end)
 
--- bottom nav (4 tabs)
+local CloseBtn = mk(TitleBar, "TextButton", {
+        BackgroundColor3 = B.card,
+        BackgroundTransparency = 0.55,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -16, 0, 13),
+        Size = UDim2.fromOffset(30, 30),
+        Text = "✕",
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = B.text,
+        AutoButtonColor = false,
+        ZIndex = 41,
+})
+crn(CloseBtn, 9)
+strk(CloseBtn, B.line, 1, 0.3)
+addHover(CloseBtn)
+CloseBtn.MouseButton1Click:Connect(function()
+        setPhone(false)
+        task.delay(0.4, function()
+                toast("Hub hidden", "Press P or activate the tool to reopen")
+        end)
+end)
+
+-- window dragging (mouse or touch on the title bar)
+local hubDrag = { active = false, sx = 0, sy = 0, px = 0, py = 0 }
+TitleBar.InputBegan:Connect(function(io)
+        local t = io.UserInputType
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+                hubDrag.active = true
+                hubDrag.sx, hubDrag.sy = io.Position.X, io.Position.Y
+                hubDrag.px, hubDrag.py = Pad.Position.X.Offset, Pad.Position.Y.Offset
+                ScrollTouched = clock()   -- suppress accidental taps under the bar
+        end
+end)
+bind(UserInputService.InputChanged, function(io)
+        local t = io.UserInputType
+        if hubDrag.active
+        and (t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch) then
+                local dx = io.Position.X - hubDrag.sx
+                local dy = io.Position.Y - hubDrag.sy
+                local nx = math.clamp(hubDrag.px + dx, -(vpW / 2) + 70, (vpW / 2) - 70)
+                local ny = math.clamp(hubDrag.py + dy, -(vpH / 2) + 28, (vpH / 2) - 28)
+                Pad.Position = UDim2.new(0.5, nx, 0.5, ny)
+        end
+end)
+bind(UserInputService.InputEnded, function(io)
+        local t = io.UserInputType
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+                hubDrag.active = false
+        end
+end)
+
+--═════════════════════════════════════════════════════════════════════════
+-- 8c · TAB BAR (6 tabs across the top, under the title bar)
+--═════════════════════════════════════════════════════════════════════════
 local NavBar = mk(DesignRoot, "Frame", {
         BackgroundColor3 = B.navBg,
-        BackgroundTransparency = 0.12,
-        AnchorPoint = Vector2.new(0.5, 1),
-        Position = UDim2.new(0.5, 0, 1, -10),
-        Size = UDim2.new(1, -24, 0, 56),
-        ZIndex = 50,
+        BackgroundTransparency = 0.2,
+        Position = UDim2.fromOffset(8, 62),
+        Size = UDim2.new(1, -16, 0, 42),
+        ZIndex = 45,
 })
-crn(NavBar, 18)
-strk(NavBar, B.line, 1, 0.2)
-pad(NavBar, 6, 6, 6, 6)
+crn(NavBar, 12)
+strk(NavBar, B.line, 1, 0.25)
+pad(NavBar, 5, 4, 5, 4)
 
 local NavButtons = {}
 local function createNavButton(slot, pageName, glyph, caption)
@@ -1002,31 +1025,39 @@ local function createNavButton(slot, pageName, glyph, caption)
                 Name = "NAV_" .. pageName,
                 BackgroundColor3 = Color3.new(1, 1, 1),
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0.25 * (slot - 1), 0, 0, 0),
-                Size = UDim2.new(0.25, -2, 1, 0),
+                Position = UDim2.new((slot - 1) / 6, 2, 0, 0),
+                Size = UDim2.new(1 / 6, -4, 1, 0),
                 Text = "",
                 AutoButtonColor = false,
                 ZIndex = 51,
         })
-        crn(b, 12)
-        label(b, {
+        crn(b, 9)
+        local pair = mk(b, "Frame", {
+                Name = "Pair",
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0.5, 0),
+                Size = UDim2.fromOffset(140, 18),
+        })
+        label(pair, {
                 Name = "Icon",
                 Text = glyph,
-                TextSize = 14,
+                TextSize = 12,
                 TextColor3 = B.dim,
-                Position = UDim2.fromOffset(0, 7),
-                Size = UDim2.new(1, 0, 0, 16),
+                Position = UDim2.fromOffset(0, 2),
+                Size = UDim2.fromOffset(16, 14),
                 TextXAlignment = Enum.TextXAlignment.Center,
+                TextYAlignment = Enum.TextYAlignment.Center,
         })
-        label(b, {
+        label(pair, {
                 Name = "Cap",
                 Text = caption,
                 Font = Enum.Font.GothamBold,
-                TextSize = 8,
+                TextSize = 9,
                 TextColor3 = B.dim,
-                Position = UDim2.fromOffset(0, 26),
-                Size = UDim2.new(1, 0, 0, 10),
-                TextXAlignment = Enum.TextXAlignment.Center,
+                Position = UDim2.fromOffset(20, 3),
+                Size = UDim2.new(1, -20, 0, 12),
+                TextXAlignment = Enum.TextXAlignment.Left,
         })
         b.MouseButton1Click:Connect(function() showPage(pageName) end)
         NavButtons[#NavButtons + 1] = b
@@ -1038,8 +1069,8 @@ function styleNav()
                 local active = (b.Name == "NAV_" .. (currentPage or ""))
                 b.BackgroundColor3 = active and T.AF or Color3.new(1, 1, 1)
                 b.BackgroundTransparency = active and 0.8 or 1
-                local ic = b:FindFirstChild("Icon")
-                local cap = b:FindFirstChild("Cap")
+                local ic = b:FindFirstChild("Icon", true)
+                local cap = b:FindFirstChild("Cap", true)
                 if ic then ic.TextColor3 = active and T.A2 or B.dim end
                 if cap then cap.TextColor3 = active and B.text or B.dim end
         end
@@ -1049,22 +1080,21 @@ createNavButton(1, "dashboard", "⌂", "HOME")
 createNavButton(2, "vehicles", "▣", "VEHICLES")
 createNavButton(3, "deals", "◆", "DEALS")
 createNavButton(4, "garage", "▤", "GARAGE")
+createNavButton(5, "esp", "◈", "ESP")
+createNavButton(6, "settings", "⚙", "SETTINGS")
 
--- home indicator
-local HomeBar = mk(DesignRoot, "Frame", {
-        BackgroundColor3 = Color3.new(1, 1, 1),
-        BackgroundTransparency = 0.7,
-        AnchorPoint = Vector2.new(0.5, 1),
-        Position = UDim2.new(0.5, 0, 1, -3),
-        Size = UDim2.fromOffset(100, 4),
-        ZIndex = 55,
+-- content host (between tab bar and the window bottom edge)
+local ContentHost = mk(DesignRoot, "Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 110),
+        Size = UDim2.new(1, 0, 1, -110),
+        ZIndex = 10,
 })
-crn(HomeBar, 2)
 
--- toast area
+-- toast area (overlays the top of the content host)
 local ToastArea = mk(DesignRoot, "Frame", {
         BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(0, 78),
+        Position = UDim2.fromOffset(0, 114),
         Size = UDim2.new(1, 0, 0, 130),
         ZIndex = 70,
 })
@@ -1074,7 +1104,7 @@ mk(ToastArea, "UIListLayout", {
 })
 pad(ToastArea, 12, 0, 12, 0)
 
--- modal shell (bottom sheet)
+-- modal shell (centered dialog, scrollable body)
 local ModalBackdrop = mk(DesignRoot, "TextButton", {
         Name = "ModalBackdrop",
         BackgroundColor3 = Color3.new(0, 0, 0),
@@ -1088,9 +1118,9 @@ local ModalBackdrop = mk(DesignRoot, "TextButton", {
 local ModalSheet = mk(ModalBackdrop, "Frame", {
         BackgroundColor3 = B.card,
         Active = true,
-        AnchorPoint = Vector2.new(0.5, 1),
-        Position = UDim2.new(0.5, 0, 1, -8),
-        Size = UDim2.new(1, -12, 0.62, 0),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        Size = UDim2.new(0.84, -8, 0.72, 0),
         ZIndex = 81,
 })
 crn(ModalSheet, 18)
@@ -1099,8 +1129,8 @@ grad(ModalSheet, B.card, B.card2, 90)
 
 local ModalHead = mk(ModalSheet, "Frame", {
         BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 8),
-        Size = UDim2.new(1, -24, 0, 26),
+        Position = UDim2.fromOffset(16, 10),
+        Size = UDim2.new(1, -32, 0, 26),
 })
 local ModalTitle = label(ModalHead, {
         Font = Enum.Font.GothamBold,
@@ -1128,14 +1158,14 @@ ModalBackdrop.MouseButton1Click:Connect(function() closeModal() end)
 
 local ModalViewport = mk(ModalSheet, "Frame", {
         BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(0, 40),
-        Size = UDim2.new(1, 0, 1, -48),
+        Position = UDim2.fromOffset(0, 44),
+        Size = UDim2.new(1, 0, 1, -52),
         ClipsDescendants = true,
 })
 local ModalBody = mk(ModalViewport, "Frame", {
         BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(12, 4),
-        Size = UDim2.new(1, -24, 0, 0),
+        Position = UDim2.fromOffset(16, 4),
+        Size = UDim2.new(1, -32, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y,
 })
 mk(ModalBody, "UIListLayout", {
@@ -1189,7 +1219,8 @@ end
 function setPhone(open)
         if open == padOpen then return end
         padOpen = open
-        local pos = open and UDim2.new(1, -20, 0.5, 0) or UDim2.new(1, 20 + padW, 0.5, 0)
+        -- reopen returns to center; close slides out to the right edge
+        local pos = open and UDim2.new(0.5, 0, 0.5, 0) or UDim2.new(1.5, 0, 0.5, 0)
         TweenService:Create(Pad,
                 TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
                 { Position = pos }):Play()
@@ -1289,13 +1320,14 @@ local function sectionHead(parent, text, small, order)
         return f
 end
 
--- stat card + 2x2 grid
-local function statCard(row, spec, slot)
+-- stat card + N-per-row grid (4 across on the wide hub canvas)
+local function statCard(row, spec, slot, cols)
         if not spec then return end
+        cols = cols or 4
         local f = mk(row, "Frame", {
                 BackgroundTransparency = 1,
-                Size = UDim2.new(0.5, -4, 1, 0),
-                Position = UDim2.new(0.5 * (slot - 1), (slot == 2) and 4 or 0, 0, 0),
+                Size = UDim2.new(1 / cols, -4, 1, 0),
+                Position = UDim2.new((slot - 1) / cols, 0, 0, 0),
         })
         local card = mk(f, "Frame", {
                 BackgroundColor3 = B.card,
@@ -1339,8 +1371,9 @@ local function statCard(row, spec, slot)
         return card
 end
 
-local function statGrid(parent, specs, order)
-        local rows = math.ceil(#specs / 2)
+local function statGrid(parent, specs, order, cols)
+        cols = cols or 4
+        local rows = math.ceil(#specs / cols)
         local base = order or 0
         for r = 1, rows do
                 local row = mk(parent, "Frame", {
@@ -1348,8 +1381,9 @@ local function statGrid(parent, specs, order)
                         Size = UDim2.new(1, 0, 0, 64),
                         LayoutOrder = base + r,
                 })
-                statCard(row, specs[(r - 1) * 2 + 1], 1)
-                statCard(row, specs[(r - 1) * 2 + 2], 2)
+                for c = 1, cols do
+                        statCard(row, specs[(r - 1) * cols + c], c, cols)
+                end
         end
 end
 
@@ -1702,7 +1736,7 @@ local function vehicleCard(parent, e, order, onTap)
         return card
 end
 
--- compact grid card (2 per row on the wide tablet canvas, artwork on top)
+-- compact grid card (3 per row on the wide hub canvas, artwork on top)
 local function vehicleGridCard(cell, e, onTap)
         local card = mk(cell, "TextButton", {
                 BackgroundColor3 = B.card,
@@ -2122,7 +2156,8 @@ local GarageDetected = false
 local Notifications = {}
 local Stats = {
         balance = nil, balanceSrc = nil, netWorth = nil,
-        xp = nil, xpSrc = nil, playtime = nil, rank = nil,
+        xp = nil, xpSrc = nil, playtime = nil, playtimeIsSession = false, rank = nil,
+        raceWins = nil, dragWins = nil,
         tracked = 0, yardCount = 0, junkValue = 0, cheapest = nil, avgPrice = 0,
         garageValue = 0, closest = nil, tierCounts = { 0, 0, 0, 0, 0 },
 }
@@ -2384,10 +2419,43 @@ local function computeStatus(e, now)
         return "PARKED", "stationary"
 end
 
--- balance + stats from leaderstats values or player attributes
--- (the game exposes Money / XP / PlayTime plus a Rank attribute that gates
--- its Cmdr console)
+-- balance + stats: this game has NO leaderstats — the real numbers live in
+-- the PlayerProfile replica (ReplicaService) that the game replicates to
+-- every client: Data.Economy.Money, Data.Profile.XP, Data.RaceWins,
+-- Data.DragWins. We hook ReplicaClient.OnNew("PlayerProfile") which fires
+-- immediately for the already-registered replica. leaderstats and player
+-- attributes stay as generic fallbacks for other games.
+local ProfileRep = nil        -- live PlayerProfile replica table
+local ProfileHookTries = 0
+
+local function profileField(n)
+        if not ProfileRep then return nil end
+        local d = ProfileRep.Data
+        if safeType(d) ~= "table" then return nil end
+        local v
+        if n == "Money" or n == "Cash" or n == "Balance" or n == "Coins" or n == "Funds" then
+                if safeType(d.Economy) == "table" then v = d.Economy.Money end
+        elseif n == "XP" then
+                if safeType(d.Profile) == "table" then v = d.Profile.XP end
+        elseif n == "RaceWins" or n == "DragWins" then
+                v = d[n]
+        else
+                if safeType(d.Profile) == "table" then v = d.Profile[n] end
+                if v == nil and safeType(d.Economy) == "table" then v = d.Economy[n] end
+        end
+        if safeType(v) == "number" then return v end
+        return nil
+end
+
 local function readStat(names)
+        -- 1 · live PlayerProfile replica (this game's real source)
+        for _, n in ipairs(names) do
+                local v = profileField(n)
+                if v ~= nil then
+                        return v, "profile." .. n
+                end
+        end
+        -- 2 · leaderstats (generic fallback for other games)
         local ls = LP:FindFirstChild("leaderstats")
         if ls then
                 for _, v in ipairs(ls:GetChildren()) do
@@ -2400,6 +2468,7 @@ local function readStat(names)
                         end
                 end
         end
+        -- 3 · player attributes
         for _, n in ipairs(names) do
                 local a = LP:GetAttribute(n)
                 if safeType(a) == "number" then
@@ -2411,6 +2480,39 @@ end
 
 local function readBalance()
         return readStat({ "Cash", "Money", "Balance", "Coins", "Funds" })
+end
+
+-- attach the profile hook (bounded retries; called from refreshData)
+local function hookProfileReplica()
+        if ProfileRep or not Alive or ProfileHookTries >= 8 then return end
+        ProfileHookTries = ProfileHookTries + 1
+        pcall(function()
+                local shared = ReplicatedStorage:WaitForChild("Shared", 5)
+                if not shared then return end
+                local libs = shared:WaitForChild("Libs", 3)
+                if not libs then return end
+                local rc = require(libs:WaitForChild("ReplicaClient", 5))
+                if safeType(rc) ~= "table" or safeType(rc.OnNew) ~= "function" then return end
+                -- ReplicaToken lives in the PlayerProfileSchema module; the
+                -- shipped game uses "PlayerProfile"
+                local token = "PlayerProfile"
+                pcall(function()
+                        local prof = shared:FindFirstChild("Data")
+                        prof = prof and prof:FindFirstChild("Profiles")
+                        prof = prof and prof:FindFirstChild("PlayerProfileSchema")
+                        if prof then
+                                local schema = require(prof)
+                                if safeType(schema) == "table" and safeType(schema.ReplicaToken) == "string" then
+                                        token = schema.ReplicaToken
+                                end
+                        end
+                end)
+                rc.OnNew(token, function(replica)
+                        if safeType(replica) == "table" and safeType(replica.Data) == "table" then
+                                ProfileRep = replica
+                        end
+                end)
+        end)
 end
 
 --═════════════════════════════════════════════════════════════════════════
@@ -2521,14 +2623,22 @@ function refreshData()
                 end
         end
         Stats.avgPrice = #yard > 0 and Stats.junkValue / #yard or 0
+        -- keep attaching the profile replica in the background until it takes
+        task.spawn(function()
+                if not ProfileRep then hookProfileReplica() end
+        end)
         local bal, src = readBalance()
         Stats.balance = bal
         Stats.balanceSrc = src
         local xp, xpsrc = readStat({ "XP" })
         Stats.xp = xp
         Stats.xpSrc = xpsrc
+        Stats.raceWins = profileField("RaceWins")
+        Stats.dragWins = profileField("DragWins")
+        -- playtime is server-side in this game; show live session time instead
         local pt = readStat({ "PlayTime" })
-        Stats.playtime = pt
+        Stats.playtime = pt or (clock() - BOOT_TIME)
+        Stats.playtimeIsSession = (pt == nil)
         local rank = LP:GetAttribute("Rank")
         Stats.rank = (safeType(rank) == "number") and rank or nil
         local garage = {}
@@ -2738,7 +2848,7 @@ PageBuilders.dashboard = function(cv)
         end
 
         local balStr = Stats.balance and fmtPrice(Stats.balance) or "UNAVAILABLE"
-        local balSub = Stats.balance and Stats.balanceSrc or "no leaderstats found"
+        local balSub = Stats.balance and Stats.balanceSrc or "connecting to profile…"
         local netStr = Stats.netWorth and fmtPrice(Stats.netWorth) or "UNAVAILABLE"
         local netSub = Stats.netWorth and "cash + garage value" or "requires balance source"
         local closest = Stats.closest
@@ -2865,8 +2975,9 @@ PageBuilders.dashboard = function(cv)
                 { "Vehicle weights",    weightsLive and "LIVE" or "UNAVAILABLE" },
                 { "Junkyard grades",    #YARD_GRADES > 0 and "LIVE" or "UNAVAILABLE" },
                 { "Junkyard detection", Stats.yardCount > 0 and "LIVE" or "PARTIAL" },
-                { "Garage inventory",   GarageDetected and "LIVE" or "UNAVAILABLE" },
-                { "Player balance",     Stats.balance and "LIVE" or "UNAVAILABLE" },
+                { "Garage inventory",   GarageDetected and "LIVE" or "PARTIAL" },
+                { "Profile replica",    ProfileRep and "LIVE" or "PARTIAL" },
+                { "Player balance",     Stats.balance and "LIVE" or "PARTIAL" },
         }
         local capCard = glassCard(cv, #caps * 24 + 12, 41)
         for i, c in ipairs(caps) do
@@ -2933,7 +3044,7 @@ local function rebuildVehiclesList()
                         and "No vehicles detected in Workspace yet."
                         or "No vehicles match this search or filter.", 2)
         else
-                gridRows(cv, list, 2, 116, 2, function(cell, e)
+                gridRows(cv, list, 3, 116, 2, function(cell, e)
                         vehicleGridCard(cell, e, openVehicleModal)
                 end)
         end
@@ -3048,13 +3159,13 @@ end
 --═════════════════════════════════════════════════════════════════════════
 PageBuilders.deals = function(cv)
         sectionHead(cv, "Deal intelligence", "JUNKYARD LIVE", 1)
-        local cheapName = Stats.cheapest and Stats.cheapest.name or "UNAVAILABLE"
-        local cheapSub = Stats.cheapest and fmtPrice(Stats.cheapest.price) or "no listings"
+        local cheapName = Stats.cheapest and Stats.cheapest.name or "no listings"
+        local cheapSub = Stats.cheapest and fmtPrice(Stats.cheapest.price) or "junkyard empty"
         statGrid(cv, {
                 { "CANDIDATES", Stats.yardCount .. " vehicles", "junkyard listings" },
                 { "TOTAL VALUE", fmtPrice(Stats.junkValue), "listing prices" },
                 { "CHEAPEST",   cheapName, cheapSub },
-                { "AVG PRICE",  Stats.avgPrice > 0 and fmtPrice(Stats.avgPrice) or "UNAVAILABLE", "mean listing" },
+                { "AVG PRICE",  Stats.avgPrice > 0 and fmtPrice(Stats.avgPrice) or "no listings", "mean listing" },
         }, 2)
 
         sectionHead(cv, "Featured opportunity", "HIGHEST VALUE", 10)
@@ -3138,7 +3249,7 @@ PageBuilders.deals = function(cv)
                 for i, e in ipairs(yards) do
                         if i <= 26 then shown[#shown + 1] = e end
                 end
-                gridRows(cv, shown, 2, 116, 21, function(cell, e)
+                gridRows(cv, shown, 3, 116, 21, function(cell, e)
                         vehicleGridCard(cell, e, openVehicleModal)
                 end)
         end
@@ -3158,12 +3269,14 @@ PageBuilders.garage = function(cv)
                 { "FREE SLOTS", tostring(math.max(0, baseSlots - #GarageList)), "open bays" },
         }, 2)
 
-        sectionHead(cv, "Player profile", "LIVE STATS", 10)
-        local pp = glassCard(cv, 104, 11)
+        sectionHead(cv, "Player profile", "LIVE REPLICA DATA", 10)
+        local pp = glassCard(cv, 144, 11)
         miniRow(pp, "Money", Stats.balance and fmtPrice(Stats.balance) or "UNAVAILABLE", 1)
         miniRow(pp, "XP", Stats.xp and fmtPrice(Stats.xp) or "UNAVAILABLE", 2)
-        miniRow(pp, "Play time", Stats.playtime and string.format("%.0f", Stats.playtime) or "UNAVAILABLE", 3)
-        miniRow(pp, "Rank", Stats.rank and tostring(Stats.rank) or "UNAVAILABLE", 4)
+        miniRow(pp, Stats.playtimeIsSession and "Session time" or "Play time", string.format("%d min", (Stats.playtime or 0) / 60 + 0.5), 3)
+        miniRow(pp, "Race wins", Stats.raceWins ~= nil and tostring(Stats.raceWins) or "UNAVAILABLE", 4)
+        miniRow(pp, "Drag wins", Stats.dragWins ~= nil and tostring(Stats.dragWins) or "UNAVAILABLE", 5)
+        miniRow(pp, "Console rank", Stats.rank and tostring(Stats.rank) or "UNAVAILABLE", 6)
 
         sectionHead(cv, "Garage grades", "GAME DATA", 20)
         if #GARAGE_GRADES > 0 then
@@ -3255,14 +3368,14 @@ PageBuilders.garage = function(cv)
                 emptyState(cv, "Garage grade data unavailable — the game's Shared data modules were not reachable from this executor.", 21)
         end
 
-        sectionHead(cv, "Stored vehicles", GarageDetected and "PLAYER OWNED" or "UNAVAILABLE", 30)
+        sectionHead(cv, "Stored vehicles", GarageDetected and "PLAYER OWNED" or "EMPTY", 30)
         if not GarageDetected then
                 emptyState(cv, "No garage inventory detected for your player. Owned vehicles appear here once the game exposes them under your name or UserId.", 31)
         else
                 local sorted = {}
                 for _, e in ipairs(GarageList) do sorted[#sorted + 1] = e end
                 table.sort(sorted, function(a, b) return a.price > b.price end)
-                gridRows(cv, sorted, 2, 116, 31, function(cell, e)
+                gridRows(cv, sorted, 3, 116, 31, function(cell, e)
                         vehicleGridCard(cell, e, openVehicleModal)
                 end)
         end
@@ -3397,7 +3510,7 @@ PageBuilders.settings = function(cv)
         miniRow(ab, "Catalog artwork", "74 images", 3)
         miniRow(ab, "Console rank", Stats.rank and tostring(Stats.rank) or "UNAVAILABLE", 4)
         label(ab, {
-                Text = "ZENX Pad is a read-only client overlay for [UPD] Junk Mechanics. It scans Workspace for vehicles, matches them against the 74-car catalog (with real artwork), reads the game's own junkyard and garage grade data, and renders live dashboards, deals and ESP on an iPad Pro M2-class tablet body. No RemoteEvents are fired; your character only moves when you press Teleport.",
+                Text = "ZENX Hub is a read-only client overlay for [UPD] Junk Mechanics. It scans Workspace for vehicles, matches them against the 74-car catalog (with real artwork), reads the game's live PlayerProfile replica (money / XP / race wins), its junkyard and garage grade data, and renders live dashboards, deals and ESP in a draggable script-hub window. No RemoteEvents are fired; your character only moves when you press Teleport.",
                 TextSize = 8,
                 TextColor3 = B.dim,
                 Position = UDim2.fromOffset(0, 2),
@@ -3426,17 +3539,17 @@ function openModal(title, buildFn)
         ModalBackdrop.Visible = true
         ModalBackdrop.BackgroundTransparency = 1
         TweenService:Create(ModalBackdrop, TweenInfo.new(0.15), { BackgroundTransparency = 0.6 }):Play()
-        ModalSheet.Position = UDim2.new(0.5, 0, 1, 60)
+        ModalSheet.Position = UDim2.new(0.5, 0, 0.5, 48)
         TweenService:Create(ModalSheet,
                 TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-                { Position = UDim2.new(0.5, 0, 1, -8) }):Play()
+                { Position = UDim2.new(0.5, 0, 0.5, 0) }):Play()
 end
 
 function closeModal()
         if not ModalBackdrop.Visible then return end
         local tw = TweenService:Create(ModalSheet,
                 TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-                { Position = UDim2.new(0.5, 0, 1, 80) })
+                { Position = UDim2.new(0.5, 0, 0.5, 52) })
         tw:Play()
         tw.Completed:Connect(function()
                 if ModalBackdrop.Visible then
@@ -3614,14 +3727,17 @@ end
 --═════════════════════════════════════════════════════════════════════════
 -- 15 · TOOL + KEYBINDS
 --═════════════════════════════════════════════════════════════════════════
-local function createPadTool()
+local function createHubTool()
         pcall(function()
                 local backpack = LP:FindFirstChildOfClass("Backpack")
                 if not backpack then return end
-                local existing = backpack:FindFirstChild("ZENX Pad")
-                if existing then existing:Destroy() end
+                -- remove older builds' tools so exactly one icon stays
+                for _, old in ipairs({ "ZENX Hub", "ZENX Pad", "ZENX Phone" }) do
+                        local ex = backpack:FindFirstChild(old)
+                        if ex then ex:Destroy() end
+                end
                 local tool = Instance.new("Tool")
-                tool.Name = "ZENX Pad"
+                tool.Name = "ZENX Hub"
                 tool.RequiresHandle = false
                 tool.CanBeDropped = false
                 tool.Activated:Connect(function() togglePhone() end)
@@ -3631,10 +3747,10 @@ end
 
 -- recreate the tool on respawn (0.5s delay)
 bind(LP.CharacterAdded, function()
-        task.delay(0.5, createPadTool)
+        task.delay(0.5, createHubTool)
 end)
 
--- keybinds: P toggles the tablet, Escape closes (modal first)
+-- keybinds: P toggles the hub, Escape hides it (modal first)
 bind(UserInputService.InputBegan, function(io, gp)
         if io.KeyCode == Enum.KeyCode.P and not gp then
                 togglePhone()
@@ -3658,7 +3774,7 @@ task.spawn(function()
         end
 end)
 
--- live refresh (4s while the tablet is open; skips re-render while typing)
+-- live refresh (4s while the hub is open; skips re-render while typing)
 task.spawn(function()
         while Alive do
                 task.wait(4)
@@ -3724,17 +3840,17 @@ pcall(function()
 end)
 
 pcall(refreshData)
-pushNotification("ZENX Pad started", "Live workspace monitoring active", "System")
+pushNotification("ZENX Hub started", "Live workspace monitoring active", "System")
 showPage("dashboard")
 setPhone(true)
-createPadTool()
+createHubTool()
 
 task.delay(1.0, function()
-        toast("ZENX Pad ready", "Press P or equip the tool to toggle")
+        toast("ZENX Hub ready", "Press P or activate the tool to toggle")
 end)
 
-print(("[ZENX Pad] loaded · iPad Pro M2-class body · %d vehicles tracked · %d junkyard grades · %d garage grades · artwork %s · press P to toggle")
-        :format(Stats.tracked, #YARD_GRADES, #GARAGE_GRADES, tostring(Config.vehicleImages ~= false)))
+print(("[ZENX Hub] loaded · script-hub window %dx%d · %d vehicles tracked · %d junkyard grades · %d garage grades · artwork %s · press P to toggle")
+        :format(padW, padH, Stats.tracked, #YARD_GRADES, #GARAGE_GRADES, tostring(Config.vehicleImages ~= false)))
 
 
 
