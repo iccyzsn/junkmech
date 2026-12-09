@@ -1,3858 +1,3726 @@
---!nocheck
---═════════════════════════════════════════════════════════════════════════
---  ZENX HUB · VEHICLE INTELLIGENCE
---  Game: [UPD] Junk Mechanics (PlaceId 70435795041539)
---
---  Single-file client script. No external libraries, no loadstring, no
---  HttpGet, no RemoteEvents. A classic script-hub window (big, wide and
---  draggable, ~1080x780 on a 1080p viewport) rendering a fixed 1000-wide
---  design canvas through a UIScale. Carried in your backpack as the
---  "ZENX Hub" tool: equip/activate it or press P to toggle. Escape
---  hides the hub. Works on PC, Android and iOS: every list scrolls by
---  mouse wheel, drag and touch fling through a single global input
---  hit-test (touch may begin on any card or button).
---
---  * 6 tabs: Dashboard / Vehicles / Deals / Garage / ESP / Settings
---  * Catalog images: every vehicle renders its real artwork asset
---   (rbxassetid:// from the game's own catalog data).
---  * Reads the game's live PlayerProfile replica (ReplicaService) for
---   Money / XP / race wins, plus junkyard grades, garage slot grades,
---   vehicle weights and the Cmdr Rank attribute.
---  * Custom inertial scroll physics, glass cards, toasts, centered
---    modals, live 4s rescans, catalog-backed vehicle identification.
---  * ESP renders real Highlights + BillboardGuis from live config.
---  * Teleport (only on explicit tap) uses PivotTo + velocity zeroing +
---    humanoid physics state to resist rubberbanding.
---  * Config persists to disk only when the executor provides the
---    filesystem API; otherwise persistence silently no-ops.
---═════════════════════════════════════════════════════════════════════════
+--[=[
+================================================================================
+ ZENX CAR TRACKER — PREMIUM SCRIPT HUB  ·  v2.0.0
+ Game: [UPD] Junk Mechanics · PlaceId 70435795041539
+================================================================================
+ SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
 
---═════════════════════════════════════════════════════════════════════════
--- 1 · SERVICES + CLEANUP
---═════════════════════════════════════════════════════════════════════════
-local Players           = game:GetService("Players")
-local RunService        = game:GetService("RunService")
-local TweenService      = game:GetService("TweenService")
-local UserInputService  = game:GetService("UserInputService")
-local CollectionService = game:GetService("CollectionService")
-local HttpService       = game:GetService("HttpService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Workspace         = game:GetService("Workspace")
+ WHAT IS REAL DATA vs WHAT IS NOT ACCESSIBLE (read this first):
+ - Player money / net worth / owned vehicles / owned garages / playtime /
+   XP / cars sold  -> read from the game's OWN replicated player profile
+   (ReplicaService "ReplicaClient" profile replica) exactly like the game's
+   own HUD does. 100% server-authoritative, replicated to the client.
+ - Net worth is computed with the game's own Analytics.Networth module
+   (sources: Cash / Trade Tokens / Vehicles / Garages) — identical numbers
+   to the in-game "Networth" frame.
+ - Live junkyard vehicles are discovered via the game's own CollectionService
+   tag "JunkVehicle" with attributes VehicleName / JunkTier / JunkPrice /
+   Grade / JunkSpawnId / JunkSpawnedAt — the same contract the game's
+   JunkSpawn controller uses. Junkyard names come from the game's own
+   Junkyards module (Roadside / Industrial / Regional / Elite Junkyard).
+ - Vehicle catalog (74 cars, tiers 1-5, prices, image ids) mirrors the
+   game's own ReplicatedStorage.Shared.Data.Vehicles.Data module.
+ - Spawn notifications are driven by CollectionService events (no polling,
+   no fabricated chat reading): the game itself sets AnnounceInChat for
+   tiers 1-5; we surface tiers 3-5 as styled cards, deduped by JunkSpawnId.
 
-local LP        = Players.LocalPlayer
-local PlayerGui = LP:WaitForChild("PlayerGui")
+ NOT ACCESSIBLE TO ANY CLIENT SCRIPT (displayed as UNAVAILABLE, never faked):
+ - Lifetime totals money earned / spent (server analytics only)
+ - Total cars purchased (lifetime) — only CarsSold is replicated in Stats
+ - Properties owned (no replicated source; this game has no property system)
+ - Historical net worth % change before this session (no historical series)
 
--- kill a previous instance of this script
-if _G.__ZENX_HUB_CLEANUP then
-        pcall(_G.__ZENX_HUB_CLEANUP)
+ TELEPORTS use the same movement the game allows for the local character
+ (PivotTo + velocity zeroing) to stand next to a junkyard vehicle, with
+ re-validation of the target instance right before the move.
+
+ CONFIG persistence uses writefile/readfile when the executor provides it;
+ otherwise it falls back to safe session-only defaults (status shown in
+ Settings). All loops are event-driven or throttled; every connection is
+ tracked and disconnected on cleanup. Press P / RightShift to toggle,
+ Escape closes. Tool "Car Tracker" appears in your Backpack.
+================================================================================
+]=]
+
+-- Services -------------------------------------------------------------------
+local Players            = game:GetService("Players")
+local RunService         = game:GetService("RunService")
+local TweenService       = game:GetService("TweenService")
+local UserInputService   = game:GetService("UserInputService")
+local CollectionService  = game:GetService("CollectionService")
+local HttpService        = game:GetService("HttpService")
+local Workspace          = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+while LocalPlayer == nil do
+        task.wait(0.05)
+        LocalPlayer = Players.LocalPlayer
 end
-if _G.__ZENX_PAD_CLEANUP then
-        pcall(_G.__ZENX_PAD_CLEANUP)     -- shut down an older ZENX Pad build
-        _G.__ZENX_PAD_CLEANUP = nil
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
+
+-- Environment guards ----------------------------------------------------------
+local genv = _G
+do
+        local ok = pcall(function() genv = getgenv and getgenv() or _G end)
+        if not ok then genv = _G end
 end
-if _G.__ZENX_PHONE_CLEANUP then
-        pcall(_G.__ZENX_PHONE_CLEANUP)   -- shut down an older ZENX Phone build
-        _G.__ZENX_PHONE_CLEANUP = nil
-end
-
-local Alive       = true
-local Connections = {}
-local function bind(signal, handler)
-        local c = signal:Connect(handler)
-        Connections[#Connections + 1] = c
-        return c
-end
-_G.__ZENX_HUB_CLEANUP = function()
-        Alive = false
-        for _, c in ipairs(Connections) do
-                pcall(function() c:Disconnect() end)
-        end
-        Connections = {}
-end
-
---═════════════════════════════════════════════════════════════════════════
--- 2 · SAFE GLOBALS + FILESYSTEM GUARD
---═════════════════════════════════════════════════════════════════════════
-local safeType = typeof or type        -- typeof fallback on low-UNC executors
-local clock    = os.clock              -- never call tick() directly
-local BOOT_TIME = clock()               -- session start (live "session time" stat)
-
-local FS_WRITEFILE = writefile
-local FS_READFILE  = readfile
-local FS_ISFILE    = isfile
-local FS_ISFOLDER  = isfolder
-local FS_MAKEFOLDER = makefolder
-
-local FS_OK = (safeType(FS_WRITEFILE) == "function")
-        and (safeType(FS_READFILE) == "function")
-        and (safeType(FS_ISFOLDER) == "function")
-        and (safeType(FS_MAKEFOLDER) == "function")
-
-local CONFIG_DIR  = "ZENX_Phone"   -- kept so saved settings from the phone build carry over
-local CONFIG_FILE = CONFIG_DIR .. "/config.json"
-
---═════════════════════════════════════════════════════════════════════════
--- 3 · THEME PALETTE (THEMES + B)
---═════════════════════════════════════════════════════════════════════════
-local B = {                                   -- base (non-accent) palette
-        bezel  = Color3.fromRGB(18, 18, 22),
-        card  = Color3.fromRGB(13, 20, 31),
-        card2 = Color3.fromRGB(9, 15, 25),
-        navBg = Color3.fromRGB(11, 17, 27),
-        line  = Color3.fromRGB(38, 54, 74),
-        text  = Color3.fromRGB(233, 242, 255),
-        muted = Color3.fromRGB(155, 168, 184),
-        dim   = Color3.fromRGB(118, 131, 148),
-        green = Color3.fromRGB(55, 217, 154),
-        amber = Color3.fromRGB(255, 180, 84),
-        red   = Color3.fromRGB(255, 100, 125),
-}
-
-local THEMES = {
-        { name = "Ocean",   accent = Color3.fromRGB(22, 139, 255),  accent2 = Color3.fromRGB(57, 217, 255) },
-        { name = "Ember",   accent = Color3.fromRGB(255, 138, 69),  accent2 = Color3.fromRGB(255, 199, 128) },
-        { name = "Forest",  accent = Color3.fromRGB(73, 189, 131),  accent2 = Color3.fromRGB(133, 232, 180) },
-        { name = "Nebula",  accent = Color3.fromRGB(155, 131, 255), accent2 = Color3.fromRGB(199, 182, 255) },
-        { name = "Emerald", accent = Color3.fromRGB(33, 201, 154),   accent2 = Color3.fromRGB(97, 240, 197) },
-        { name = "Crimson", accent = Color3.fromRGB(255, 82, 108),  accent2 = Color3.fromRGB(255, 145, 164) },
-}
-
--- live theme tokens (rebuilt by applyTheme)
-local T = { name = "Ocean", A = THEMES[1].accent, A2 = THEMES[1].accent2, AD = THEMES[1].accent, AF = THEMES[1].accent, AS = THEMES[1].accent }
-
--- forward-declared shell hooks (assigned in section 8)
-local BrandGrad, styleNav, ShadowGlow, Aurora, AuroraGrad
-local SolidChip, SolidChipStrk, SolidChipText
-
-local function themeByName(n)
-        for _, th in ipairs(THEMES) do
-                if th.name == n then return th end
-        end
-        return THEMES[1]
-end
-
-local function applyTheme(name)
-        local th = themeByName(name)
-        T.name = th.name
-        T.A  = th.accent
-        T.A2 = th.accent2
-        T.AD = th.accent:Lerp(Color3.new(0, 0, 0), 0.45)
-        T.AF = th.accent:Lerp(B.card, 0.82)   -- subtle accent fill
-        T.AS = th.accent:Lerp(B.card, 0.52)  -- accent stroke
-        if BrandGrad then
-                pcall(function() BrandGrad.Color = ColorSequence.new(T.A, T.AD) end)
-        end
-        if ShadowGlow then
-                pcall(function() ShadowGlow.BackgroundColor3 = T.A end)
-        end
-        if Aurora then
-                pcall(function()
-                        Aurora.BackgroundColor3 = T.A
-                        if AuroraGrad then
-                                AuroraGrad.Color = ColorSequence.new(
-                                        T.A:Lerp(Color3.fromRGB(16, 26, 44), 0.35),
-                                        Color3.fromRGB(5, 8, 14))
-                        end
-                end)
-        end
-        if SolidChip then
-                pcall(function()
-                        SolidChip.BackgroundColor3 = T.AF
-                        if SolidChipStrk then SolidChipStrk.Color = T.AS end
-                        if SolidChipText then SolidChipText.TextColor3 = T.A2 end
-                end)
-        end
-        if styleNav then
-                pcall(styleNav)
-        end
-end
-
---═════════════════════════════════════════════════════════════════════════
--- 4 · CATALOG (74 vehicles · tiers 1-5)
---═════════════════════════════════════════════════════════════════════════
-local CATALOG = {
-        -- tier 1
-        ["volkswald-bite-classic"] = { name = "Volkswald Bite Classic", tier = 1, price = 8500,    engine = "L4",  profit = 0.7,   image = 90490327688239 },
-        ["chevy"]                  = { name = "Chevlon Sparc",          tier = 1, price = 9000,    engine = "L4",  profit = 0.7,   image = 114725225189613 },
-        ["volkswagen-mk4"]         = { name = "Volkswald Vetta MK4",     tier = 1, price = 10500,   engine = "L4",  profit = 0.7,   image = 120721031885487 },
-        ["expedition-2003"]       = { name = "Falcon Experian",         tier = 1, price = 12100,   engine = "L4",  profit = 0.7,   image = 128795353878695 },
-        ["deep-warner"]            = { name = "Deep Warner",            tier = 1, price = 13500,   engine = "L4",  profit = 0.7,   image = 125028876910625 },
-        ["civic"]                  = { name = "Hondo Civix",            tier = 1, price = 14000,   engine = "L4",  profit = 0.7,   image = 101341361938385 },
-        ["camry"]                  = { name = "Tonyoda Camrio",         tier = 1, price = 16200,   engine = "L4",  profit = 0.65,  image = 122779778427601 },
-        -- tier 2
-        ["cobalt"]                  = { name = "Chevlon Cobble",        tier = 2, price = 23400,   engine = "L4",  profit = 0.6,   image = 76773315487829 },
-        ["audi"]                    = { name = "Avanti A4",             tier = 2, price = 30500,   engine = "L6",  profit = 0.5,   image = 86405409532989 },
-        ["bmw-320i"]                = { name = "Bavari 320i",          tier = 2, price = 37700,   engine = "L6",  profit = 0.5,   image = 107687023500535 },
-        ["sabre-900"]               = { name = "Sabre 900 Turbo",       tier = 2, price = 42000,   engine = "L4",  profit = 0.5,   image = 136862615150416 },
-        ["volkswagen-mk7"]          = { name = "Volkswald Golfo GTI MK7", tier = 2, price = 45000, engine = "L4",  profit = 0.5,   image = 110517013441078 },
-        ["el-paso"]                 = { name = "Chevlon El Paso SS",    tier = 2, price = 47000,   engine = "L6",  profit = 0.4,   image = 109202376220597 },
-        ["civix-rk"]                = { name = "Civix RK",              tier = 2, price = 48500,   engine = "L6",  profit = 0.5,   image = 128300538310608 },
-        ["cooper-s"]                = { name = "Minton Club S",         tier = 2, price = 48500,   engine = "L4",  profit = 0.5,   image = 114964342762020 },
-        ["bmw-e36"]                 = { name = "Bavari 325 E36",       tier = 2, price = 52700,   engine = "L6",  profit = 0.5,   image = 107687023500535 },
-        ["mazda-miata-na"]          = { name = "Mizdo Miato",           tier = 2, price = 52700,   engine = "L4",  profit = 0.5,   image = 127017023885050 },
-        ["rx8"]                     = { name = "Mizdo XR-8",            tier = 2, price = 52700,   engine = "L6",  profit = 0.5,   image = 112462250609828 },
-        ["hondo-integral"]          = { name = "Hondo Integral",        tier = 2, price = 55700,   engine = "L4",  profit = 0.5,   image = 77162175573994 },
-        ["revolution"]              = { name = "Revolution",            tier = 2, price = 56500,   engine = "L4",  profit = 0.5,   image = 90373620932824 },
-        -- tier 3
-        ["subaru"]                  = { name = "Subari WRX",            tier = 3, price = 60600,   engine = "L4",  profit = 0.651, image = 133330639153070 },
-        ["toyota-gr-corolla"]       = { name = "Toyoda GR Corolo",      tier = 3, price = 60600,   engine = "L4",  profit = 0.651, image = 133330639153070 },
-        ["ford"]                    = { name = "Falcon Foco RS",       tier = 3, price = 75500,   engine = "L4",  profit = 0.5301, image = 80578885100909 },
-        ["mustang"]                 = { name = "Falcon Stallion GT",    tier = 3, price = 89000,   engine = "V6",  profit = 0.5115, image = 140379527941138 },
-        ["falcon-f150"]             = { name = "Falcon F-150 Thunderbolt", tier = 3, price = 98000, engine = "V8",  profit = 0.5115, image = 128068819350503 },
-        ["nissan"]                  = { name = "Nitson 350Z",          tier = 3, price = 101800,  engine = "V6",  profit = 0.5115, image = 87705668982270 },
-        ["toyota-supra-mk3"]        = { name = "Tonyoda Supro",        tier = 3, price = 101800,  engine = "L6",  profit = 0.5115, image = 135316111916680 },
-        ["s2000"]                    = { name = "Hondo R2000",           tier = 3, price = 104000,  engine = "L6",  profit = 0.5115, image = 99128042638748 },
-        ["lexus-is350"]             = { name = "Leksoh IZ 350",         tier = 3, price = 105000,  engine = "V6",  profit = 0.5115, image = 99021790384394 },
-        ["300-srt8"]                = { name = "Crylon 300 S8",         tier = 3, price = 113500,  engine = "V6",  profit = 0.5115, image = 112022737036831 },
-        ["gro-juzge"]               = { name = "GRO Juzge",             tier = 3, price = 118000,  engine = "V6",  profit = 0.5115, image = 136037308607490 },
-        ["camaro"]                  = { name = "Chevlon Camero SS",     tier = 3, price = 125000,  engine = "V6",  profit = 0.5208, image = 138218752807382 },
-        ["cadicol-bts-5"]           = { name = "Cadicol BTS-5",         tier = 3, price = 129000,  engine = "V6",  profit = 0.5115, image = 90572839940947 },
-        ["dodge-charger"]           = { name = "Bull Pursuit SRT 392",  tier = 3, price = 135000,  engine = "V8",  profit = 0.5115, image = 138858612554991 },
-        ["bavari-346-je"]           = { name = "Bavari 346 Junk Edition", tier = 3, price = 150000, engine = "V6", profit = 0.5,   image = 139220491744464 },
-        ["mercer-190i"]             = { name = "Mercer 190i",           tier = 3, price = 150000,  engine = "V6",  profit = 0.5,   image = 115286006625327 },
-        ["bavaris-w2"]              = { name = "Bavari W2",             tier = 3, price = 175000,  engine = "L6",  profit = 0.4278, image = 131882136824848 },
-        -- tier 4
-        ["corbeta-s6"]              = { name = "Chevlon Corbeta S6",    tier = 4, price = 167500,  engine = "V8",  profit = 0.55,  image = 120149052347040 },
-        ["phoenix-firehawk"]        = { name = "Phoenix Firehawk",      tier = 4, price = 167500,  engine = "V8",  profit = 0.55,  image = 131209001207433 },
-        ["aston-2018"]              = { name = "Anto Marto",            tier = 4, price = 196000,  engine = "V8",  profit = 0.5,   image = 93902148470398 },
-        ["cobra-apt"]               = { name = "Falcon Stallion Cobra APT", tier = 4, price = 215000, engine = "V8", profit = 0.3,  image = 78033835513973 },
-        ["bmw"]                     = { name = "Bavari W4",             tier = 4, price = 250000,  engine = "L6",  profit = 0.4,   image = 123995069764888 },
-        ["pursuit-1970"]            = { name = "Bull Pursuit R/T '70", tier = 4, price = 250000,  engine = "HEMI-V8-6.2L", profit = 0.55, image = 83764934305831 },
-        ["honda-nsx"]               = { name = "Hondo NZX",             tier = 4, price = 284500,  engine = "V6",  profit = 0.35,  image = 132116860513348 },
-        ["dtx-777"]                 = { name = "DTX 777",               tier = 4, price = 300000,  engine = "V8",  profit = 0.33,  image = 92501644873753 },
-        ["hot-rod"]                 = { name = "Falcon Deuce Roadster", tier = 4, price = 302000, engine = "V8",  profit = 0.55,  image = 71791244441157 },
-        ["fury"]                    = { name = "Plymont Fury",          tier = 4, price = 302000,  engine = "V8",  profit = 0.55,  image = 113054415306370 },
-        ["avanti-rz-k8"]            = { name = "Avanti RZ K8",          tier = 4, price = 320000,  engine = "V8",  profit = 0.33,  image = 139616388719745 },
-        ["mercer-m21"]              = { name = "Mercer M21",             tier = 4, price = 320000,  engine = "V6",  profit = 0.33,  image = 106621834811084 },
-        ["mercedes-sl650"]          = { name = "Mercer SL650",           tier = 4, price = 320000,  engine = "V12", profit = 0.33,  image = 106621834811084 },
-        ["deep-stormclaw"]          = { name = "Deep Stormclaw",         tier = 4, price = 340700,  engine = "V8",  profit = 0.33,  image = 139579316437198 },
-        ["nissan-gtr"]              = { name = "Nitson GR-T",            tier = 4, price = 394000,  engine = "V6",  profit = 0.33,  image = 139657469813404 },
-        ["viper-2016"]              = { name = "Vipz-16",                tier = 4, price = 450000,  engine = "V8",  profit = 0.33,  image = 121135002259948 },
-        ["camero-priest"]           = { name = "Chevlon Camero Priest",  tier = 4, price = 525000,  engine = "V8",  profit = 0.56,  image = 106235580959089 },
-        -- tier 5
-        ["mercedes"]                = { name = "Mercer AMV TG-S",        tier = 5, price = 619800,   engine = "V8",  profit = 0.3,  image = 113460298631877 },
-        ["cobra-rt500"]             = { name = "Falcon Stallion Cobra RT500", tier = 5, price = 705000, engine = "V8", profit = 0.3, image = 92990563806321 },
-        ["avanti-r8"]               = { name = "Avanti R8",              tier = 5, price = 728000,   engine = "V10", profit = 0.3,  image = 133483039634133 },
-        ["corbeta-sr1"]             = { name = "Chevlon Corbeta SR1",    tier = 5, price = 867500,   engine = "V8",  profit = 0.3,  image = 108254214896588 },
-        ["bull-pursuit-hellhack"]   = { name = "Bull Pursuit Hellhack",  tier = 5, price = 920000,   engine = "HEMI-V8-6.2L", profit = 0.33, image = 136767469997056 },
-        ["monarch-gxl"]             = { name = "Mercer Monarch GXL",     tier = 5, price = 930000,   engine = "V8",  profit = 0.4,  image = 81750398967221 },
-        ["bullhorn-rt10"]           = { name = "Bullhorn RT 10",        tier = 5, price = 1000000,  engine = "V10", profit = 0.25, image = 88970162627572 },
-        ["mclaren-570s"]            = { name = "Loren 570Z",             tier = 5, price = 1050000,  engine = "V8",  profit = 0.25, image = 81448200765568 },
-        ["ford-gt"]                 = { name = "Falcon TG",              tier = 5, price = 1250000,  engine = "V8",  profit = 0.25, image = 134688016705810 },
-        ["deep-hellhack"]           = { name = "Deep Hellhack",          tier = 5, price = 1345000,  engine = "HEMI-V8-6.2L", profit = 0.15, image = 138615923588938 },
-        ["leksoh-lpr"]              = { name = "Leksoh LPR",             tier = 5, price = 1380000,  engine = "V10", profit = 0.25, image = 76119580352108 },
-        ["mclaren-765lt"]           = { name = "Loren 765LZ",            tier = 5, price = 1450000,  engine = "V8",  profit = 0.25, image = 75132880839815 },
-        ["cavaretti-512"]           = { name = "Cavaretti Pelirogo 512", tier = 5, price = 1700000,  engine = "V12", profit = 0.2,  image = 128247491578221 },
-        ["ferdinand-119-cs"]        = { name = "Ferdinand 119 CS",       tier = 5, price = 2500000,  engine = "L6",  profit = 0.2,  image = 112823647797388 },
-        ["ferdinand-119-rsr3"]      = { name = "Ferdinand 119 RSR3",     tier = 5, price = 2500000,  engine = "L6",  profit = 0.2,  image = 98925939951317 },
-        ["mazda-787b"]              = { name = "Mizdo 787B",             tier = 5, price = 2500000,  engine = "V8",  profit = 0.35, image = 110988801766829 },
-        ["mosler-mt900"]            = { name = "Mordell MT900",         tier = 5, price = 2800000,  engine = "V8",  profit = 0.35, image = 127370703026610 },
-        ["pegaso-gallante"]         = { name = "Pegaso Gallante SL",     tier = 5, price = 3428000,  engine = "V10", profit = 0.2,  image = 102452484051524 },
-        ["pegaso-tornado-gro"]      = { name = "Pegaso Tornado GRO",     tier = 5, price = 3428000,  engine = "V10", profit = 0.2,  image = 119086739721154 },
-        ["mercer-tk-lt"]            = { name = "Mercer TK-LT",           tier = 5, price = 4500000,  engine = "V12", profit = 0.1,  image = 108914036625515 },
-}
-
---═════════════════════════════════════════════════════════════════════════
--- 4b · REAL GAME DATA (read-only, straight from ReplicatedStorage)
---═════════════════════════════════════════════════════════════════════════
--- The game ships its own shared data modules to the client. Reading them
--- keeps every number on this pad real instead of guessed:
---   Shared.Data.Junk.Junkyards       → junkyard grades (name / icon /
---                                     RequiredNetworth / RequiredXP /
---                                     TeleportFee / tier & vehicle weights)
---   Shared.Data.General.Gen          → garage slot grades (Slots / Cost /
---                                     DisplayName / Icon), starter money,
---                                     inventory & VIP config
--- Player stats live on the player as Money / XP / PlayTime (plus a Rank
--- attribute that gates the game's Cmdr console).
-
-local YARD_GRADES = {}      -- { {grade,name,icon,networth,xp,fee} ... } sorted
-local GARAGE_GRADES = {}    -- { {key,name,icon,slots,cost,order} ... } sorted
-local STARTER_MONEY = nil
-local WEIGHTS = {}          -- slug → junkyard spawn weight (game data)
-
-local function pullWeights(cfg)
-        if safeType(cfg) == "table" and safeType(cfg.VehicleWeights) == "table" then
-                for vId, w in pairs(cfg.VehicleWeights) do
-                        if safeType(w) == "number" then WEIGHTS[vId] = w end
-                end
-        end
-end
-
+local HAS_WRITEFILE = false
+local HAS_READFILE  = false
 pcall(function()
-        local shared = ReplicatedStorage:FindFirstChild("Shared")
-        if not shared then return end
-        local data = shared:FindFirstChild("Data")
-        if not data then return end
-
-        -- junkyard grades
-        local junk = data:FindFirstChild("Junk")
-        local yards = junk and junk:FindFirstChild("Junkyards")
-        if yards then
-                local JD = require(yards)
-                if safeType(JD) == "table" then
-                        local byGrade = JD.ByGrade or JD
-                        local grades = {}
-                        for g, cfg in pairs(byGrade) do
-                                local gn = tonumber(g)
-                                if gn and safeType(cfg) == "table" and safeType(cfg.DisplayName) == "string" then
-                                        grades[#grades + 1] = {
-                                                grade = gn,
-                                                name = cfg.DisplayName,
-                                                icon = (safeType(cfg.Icon) == "string") and cfg.Icon or nil,
-                                                networth = (safeType(cfg.RequiredNetworth) == "number") and cfg.RequiredNetworth or 0,
-                                                xp = (safeType(cfg.RequiredXP) == "number") and cfg.RequiredXP or 0,
-                                                fee = (safeType(cfg.TeleportFee) == "number") and cfg.TeleportFee or 0,
-                                        }
-                                        pullWeights(cfg)
-                                end
-                        end
-                        table.sort(grades, function(a, b) return a.grade < b.grade end)
-                        YARD_GRADES = grades
-                end
-        end
-
-        -- garage grades + starter money + inventory
-        local general = data:FindFirstChild("General")
-        local gen = general and general:FindFirstChild("Gen")
-        if gen then
-                local G = require(gen)
-                if safeType(G) == "table" then
-                        if safeType(G.Starter) == "table" and safeType(G.Starter.Money) == "number" then
-                                STARTER_MONEY = G.Starter.Money
-                        end
-                        local slots = (safeType(G.Garages) == "table") and G.Garages.Slots or nil
-                        if safeType(slots) == "table" then
-                                local out = {}
-                                for key, s in pairs(slots) do
-                                        if safeType(s) == "table" and safeType(s.DisplayName) == "string" then
-                                                out[#out + 1] = {
-                                                        key = key,
-                                                        name = s.DisplayName,
-                                                        icon = (safeType(s.Icon) == "string") and s.Icon or nil,
-                                                        slots = (safeType(s.Slots) == "number") and s.Slots or 0,
-                                                        cost = (safeType(s.Cost) == "number") and s.Cost or 0,
-                                                        order = (safeType(s.Order) == "number") and s.Order or 99,
-                                                }
-                                        end
-                                end
-                                table.sort(out, function(a, b) return a.order < b.order end)
-                                GARAGE_GRADES = out
-                        end
-                end
-        end
+        if type(writefile) == "function" then HAS_WRITEFILE = true end
+        if type(readfile) == "function"  then HAS_READFILE  = true end
 end)
 
--- catalog artwork helper ("rbxassetid://<id>" from an image id)
-local function imgURL(id)
-        if id and safeType(id) == "number" and id > 0 then
-                return "rbxassetid://" .. tostring(math.floor(id))
-        elseif id and safeType(id) == "string" and #id > 0 then
-                return id
-        end
-        return nil
+-- Reload / duplicate-instance protection ---------------------------------------
+-- If a previous copy of this hub is alive, ask it to clean itself up first.
+if type(genv.__ZENX_CAR_TRACKER_CLEANUP) == "function" then
+        pcall(genv.__ZENX_CAR_TRACKER_CLEANUP)
+        genv.__ZENX_CAR_TRACKER_CLEANUP = nil
+        task.wait(0.1)
 end
-
-local function norm(s)
-        return (string.lower(tostring(s)):gsub("[%s%-_%.]", ""))
-end
-
-local SlugIndex, NameToSlug = {}, {}
-for slug, info in pairs(CATALOG) do
-        SlugIndex[slug] = info
-        NameToSlug[norm(slug)] = slug
-        NameToSlug[norm(info.name)] = slug
-end
-
-local TIER_COLOR = {
-        [0] = Color3.fromRGB(160, 160, 160),
-        [1] = Color3.fromRGB(220, 220, 220),
-        [2] = Color3.fromRGB(140, 255, 180),
-        [3] = Color3.fromRGB(120, 220, 255),
-        [4] = Color3.fromRGB(210, 150, 255),
-        [5] = Color3.fromRGB(255, 200, 80),
-}
-
---═════════════════════════════════════════════════════════════════════════
--- 5 · CONFIG + LOAD/SAVE
---═════════════════════════════════════════════════════════════════════════
-local DEFAULTS = {
-        theme = "Ocean",
-        notifications = true,
-        vehicleImages = true,
-        espEnabled = true,
-        espHighlight = true,
-        espBillboard = true,
-        buyableOnly = false,
-        maxDist = 500,
-        maxLabels = 20,
-        updateRate = 1.0,
-        labelPos = "Above",
-        tiers = { true, true, true, true, true },
-        fields = {
-                name = true, tier = true, price = true, weight = false,
-                distance = true, buyability = false, sell = false, profit = false,
-        },
-}
-
-local function copyDefaults()
-        local c = {}
-        for k, v in pairs(DEFAULTS) do
-                if safeType(v) == "table" then
-                        local t = {}
-                        for k2, v2 in pairs(v) do t[k2] = v2 end
-                        c[k] = t
-                else
-                        c[k] = v
-                end
-        end
-        return c
-end
-
-local Config = copyDefaults()
-
-local function loadConfig()
-        if not FS_OK then return end
+for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs"}) do
         pcall(function()
-                if not FS_ISFILE(CONFIG_FILE) then return end
-                local data = HttpService:JSONDecode(FS_READFILE(CONFIG_FILE))
-                if safeType(data) ~= "table" then return end
-                for _, th in ipairs(THEMES) do
-                        if data.theme == th.name then Config.theme = data.theme end
-                end
-                if safeType(data.notifications) == "boolean" then Config.notifications = data.notifications end
-                for _, k in ipairs({ "espEnabled", "espHighlight", "espBillboard", "buyableOnly", "vehicleImages" }) do
-                        if safeType(data[k]) == "boolean" then Config[k] = data[k] end
-                end
-                for _, k in ipairs({ "maxDist", "maxLabels", "updateRate" }) do
-                        if safeType(data[k]) == "number" then Config[k] = data[k] end
-                end
-                if data.labelPos == "Above" or data.labelPos == "Below" or data.labelPos == "Center" then
-                        Config.labelPos = data.labelPos
-                end
-                if safeType(data.tiers) == "table" and #data.tiers == 5 then
-                        for i = 1, 5 do
-                                if data.tiers[i] == true or data.tiers[i] == false then
-                                        Config.tiers[i] = data.tiers[i]
-                                end
-                        end
-                end
-                if safeType(data.fields) == "table" then
-                        for k, v in pairs(data.fields) do
-                                if Config.fields[k] ~= nil and safeType(v) == "boolean" then
-                                        Config.fields[k] = v
-                                end
-                        end
-                end
+                local old = PlayerGui:FindFirstChild(guiName)
+                if old then old:Destroy() end
         end)
 end
-
-local function saveConfig()
-        if not FS_OK then
-                return false, "Filesystem API unavailable on this executor"
-        end
-        local ok = pcall(function()
-                if not FS_ISFOLDER(CONFIG_DIR) then FS_MAKEFOLDER(CONFIG_DIR) end
-                FS_WRITEFILE(CONFIG_FILE, HttpService:JSONEncode(Config))
-        end)
-        if ok then
-                return true, "Saved " .. CONFIG_FILE
-        end
-        return false, "Write failed"
-end
-
-local function resetConfig()
-        Config = copyDefaults()
-end
-
-loadConfig()
-applyTheme(Config.theme)
-
---═════════════════════════════════════════════════════════════════════════
--- formatting helpers
---═════════════════════════════════════════════════════════════════════════
-local function fmtDist(d)
-        if not d or d ~= d or d == math.huge then return "—" end
-        if d >= 1000 then return string.format("%.2fkm", d / 1000) end
-        return string.format("%dm", math.floor(d + 0.5))
-end
-
-local function fmtPrice(n)
-        if not n or n <= 0 then return "$0" end
-        local s = tostring(math.floor(n + 0.5))
-        s = s:reverse():gsub("(%d%d%d)", "%1,")
-        s = s:reverse():gsub("^,", "")
-        return "$" .. s
-end
-
-local function nowHM()
-        local ok, s = pcall(function()
-                local t = os.date("*t")
-                local h = t.hour % 12
-                if h == 0 then h = 12 end
-                return string.format("%d:%02d", h, t.min)
-        end)
-        return ok and s or "?"
-end
-
---═════════════════════════════════════════════════════════════════════════
--- 6 · SCROLL PHYSICS (custom, not Roblox default)
---═════════════════════════════════════════════════════════════════════════
--- design→screen scale factor (assigned in the window shell section).
--- Drag input arrives in screen pixels while canvas positions are written
--- in design units, so the scroll math converts through this factor.
-local UI_SCALE = 1
-
-local SCROLL_LERP     = 16
-local SCROLL_DEADZONE = 3
-local SCROLL_RUBBER   = 0.28
-local SCROLL_WHEEL    = 48
-local SCROLL_INERTIA  = 0.14
-
-local ScrollStates = {}
-local hoveredScroll = nil
-local ScrollTouched = 0   -- clock() of last drag movement (suppresses accidental taps)
-local InputLock = false   -- true while dragging a slider
-
-local function makeScroll(name, viewport, canvas, activeCheck)
-        local st = {
-                name = name, viewport = viewport, canvas = canvas,
-                activeCheck = activeCheck or function() return true end,
-                target = 0, current = 0, dragVel = 0,
-                dragging = false, lastY = 0, lastT = 0,
-        }
-        ScrollStates[#ScrollStates + 1] = st
-        viewport.MouseEnter:Connect(function() hoveredScroll = st end)
-        viewport.MouseLeave:Connect(function()
-                if hoveredScroll == st then hoveredScroll = nil end
-        end)
-        return st
-end
-
--- Global drag hit-testing: one handler for PC mouse AND Android/iOS touch.
--- Touching a list ANYWHERE (even on top of a card, toggle or button) starts
--- a scroll drag on the deepest visible scroll viewport that contains the
--- touch point. Deferred a tick so slider rows (which grab InputLock first)
--- always win the gesture.
-bind(UserInputService.InputBegan, function(io)
-        local t = io.UserInputType
-        if t ~= Enum.UserInputType.MouseButton1
-        and t ~= Enum.UserInputType.Touch then
-                return
-        end
-        task.defer(function()
-                if not Alive or InputLock then return end
-                local x = io.Position.X
-                local y = io.Position.Y
-                for _, st in ipairs(ScrollStates) do
-                        if st.dragging then
-                                return   -- a gesture is already active
-                        end
-                        if st.activeCheck() and st.viewport.Parent then
-                                local ap = st.viewport.AbsolutePosition
-                                local as = st.viewport.AbsoluteSize
-                                if as.X > 0 and as.Y > 0
-                                and x >= ap.X and x <= ap.X + as.X
-                                and y >= ap.Y and y <= ap.Y + as.Y then
-                                        st.dragging = true
-                                        st.dragVel = 0
-                                        st.lastY = y
-                                        st.lastT = clock()
-                                        return
-                                end
-                        end
-                end
-        end)
-end)
-
--- wheel + drag movement (single global handler)
-bind(UserInputService.InputChanged, function(io)
-        local t = io.UserInputType
-        if t == Enum.UserInputType.Wheel then
-                if hoveredScroll then
-                        hoveredScroll.target = hoveredScroll.target - io.Position.Z * SCROLL_WHEEL
-                end
-        elseif t == Enum.UserInputType.MouseMovement
-        or t == Enum.UserInputType.Touch then
-                if not InputLock then
-                        for _, st in ipairs(ScrollStates) do
-                                if st.dragging then
-                                        local dy = (io.Position.Y - st.lastY) / UI_SCALE
-                                        local now = clock()
-                                        local dt = now - st.lastT
-                                        if dt <= 0 then dt = 1 / 120 end
-                                        if math.abs(dy) >= SCROLL_DEADZONE then
-                                                st.target = st.target + dy
-                                                st.dragVel = dy / dt
-                                                st.lastY = io.Position.Y
-                                                st.lastT = now
-                                                ScrollTouched = now
-                                        end
-                                end
-                        end
-                end
-        end
-end)
-
--- drag release → fling
-bind(UserInputService.InputEnded, function(io)
-        local t = io.UserInputType
-        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-                for _, st in ipairs(ScrollStates) do
-                        if st.dragging then
-                                st.dragging = false
-                                st.target = st.target + st.dragVel * SCROLL_INERTIA
-                                st.dragVel = 0
-                        end
-                end
-        end
-end)
-
--- per-frame integration
-bind(RunService.RenderStepped, function(dt)
-        for _, st in ipairs(ScrollStates) do
-                if st.canvas.Parent and st.viewport.AbsoluteSize.Y > 0 then
-                        local maxY = math.max(0, (st.canvas.AbsoluteSize.Y - st.viewport.AbsoluteSize.Y) / UI_SCALE)
-                        local desired = st.target
-                        if st.dragging then
-                                if desired < 0 then
-                                        desired = desired * SCROLL_RUBBER
-                                elseif desired > maxY then
-                                        desired = maxY + (desired - maxY) * SCROLL_RUBBER
-                                end
-                        else
-                                if desired < 0 then desired = 0 end
-                                if desired > maxY then desired = maxY end
-                                st.target = desired
-                        end
-                        local diff = desired - st.current
-                        if math.abs(diff) > 0.25 then
-                                st.current = st.current + diff * math.min(1, dt * SCROLL_LERP)
-                        else
-                                st.current = desired
-                        end
-                        st.canvas.Position = UDim2.fromOffset(12, math.floor(st.current + 0.5))
-                end
-        end
-end)
-
---═════════════════════════════════════════════════════════════════════════
--- 7 · PRIMITIVES (crn / strk / grad / pad / mk / label)
---═════════════════════════════════════════════════════════════════════════
-local function mk(parent, class, props)
-        local inst = Instance.new(class)
-        if props then
-                for k, v in pairs(props) do inst[k] = v end
-        end
-        inst.Parent = parent
-        return inst
-end
-
-local function crn(parent, r)
-        return mk(parent, "UICorner", { CornerRadius = UDim.new(0, r) })
-end
-
-local function strk(parent, color, th, trans)
-        return mk(parent, "UIStroke", {
-                Color = color or B.line,
-                Thickness = th or 1,
-                Transparency = trans or 0.2,
-                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-        })
-end
-
-local function grad(parent, c1, c2, rot)
-        return mk(parent, "UIGradient", {
-                Color = ColorSequence.new(c1, c2),
-                Rotation = rot or 90,
-        })
-end
-
-local function pad(parent, l, t, r, b)
-        return mk(parent, "UIPadding", {
-                PaddingLeft = UDim.new(0, l),
-                PaddingTop = UDim.new(0, t),
-                PaddingRight = UDim.new(0, r),
-                PaddingBottom = UDim.new(0, b),
-        })
-end
-
-local function label(parent, props)
-        local p = props or {}
-        p.BackgroundTransparency = p.BackgroundTransparency or 1
-        p.Font = p.Font or Enum.Font.Gotham
-        p.TextColor3 = p.TextColor3 or B.text
-        p.TextSize = p.TextSize or 9
-        p.Text = p.Text or ""
-        p.TextXAlignment = p.TextXAlignment or Enum.TextXAlignment.Left
-        p.BorderSizePixel = 0
-        return mk(parent, "TextLabel", p)
-end
-
--- hover + press feedback for interactive elements
-local function addHover(btn, step)
-        local s = step or 0.06
-        btn.MouseEnter:Connect(function()
-                btn.BackgroundTransparency = math.max(0, btn.BackgroundTransparency - s)
-        end)
-        btn.MouseLeave:Connect(function()
-                btn.BackgroundTransparency = math.min(1, btn.BackgroundTransparency + s)
-        end)
-        btn.MouseButton1Down:Connect(function()
-                btn.BackgroundTransparency = math.max(0, btn.BackgroundTransparency - s * 2)
-        end)
-        btn.MouseButton1Up:Connect(function()
-                btn.BackgroundTransparency = math.min(1, btn.BackgroundTransparency + s * 2)
-        end)
-end
-
---═════════════════════════════════════════════════════════════════════════
--- 8 · SCRIPT-HUB WINDOW SHELL
---═════════════════════════════════════════════════════════════════════════
--- forward declarations resolved later in the file
-local togglePhone, setPhone, showPage, rebuildPage
-local openModal, closeModal, toast
-local refreshData, updateClock
-local buildPreviewText, updatePreview, openNotificationsModal
-local openVehicleModal, teleportTo
-
-local Root = mk(PlayerGui, "ScreenGui", {
-        Name = "ZENX_Hub_Root",
-        ResetOnSpawn = false,
-        IgnoreGuiInset = true,
-        DisplayOrder = 999,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-})
-
--- viewport geometry: a normal script-hub window — big, wide and centered
--- (width = min(1080, vw*0.84), height = min(780, vh*0.9)). The whole
--- interface is authored on a fixed 1000-wide design canvas and rendered
--- through a UIScale, so widget literals stay resolution-independent while
--- the window is far bigger and wider than the old phone-shaped body.
-local vpW, vpH = 1920, 1080
 pcall(function()
-        local cam = Workspace.CurrentCamera
-        if cam then
-                local vs = cam.ViewportSize
-                vpW, vpH = vs.X, vs.Y
-        end
-end)
-
-local DESIGN_W = 1000                                   -- design canvas width
-local padW = math.min(1080, math.floor(vpW * 0.84 + 0.5))
-local padH = math.min(780, math.floor(vpH * 0.9 + 0.5))
-UI_SCALE = padW / DESIGN_W
-local DESIGN_H = math.floor(padH / UI_SCALE + 0.5)
-
-local padOpen = false
-local currentPage = "dashboard"
-
--- hub window container (starts off-screen right; slides in on open and
--- can be dragged anywhere by its title bar)
-local Pad = mk(Root, "Frame", {
-        Name = "HubWindow",
-        BackgroundTransparency = 1,
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(1.5, 0, 0.5, 0),
-        Size = UDim2.fromOffset(padW, padH),
-        ZIndex = 10,
-})
-
--- ambient accent glow behind the window (theme-tinted halo) plus a
--- two-layer deep drop shadow — the classic script-hub look
-ShadowGlow = mk(Pad, "Frame", {
-        BackgroundColor3 = T.A,
-        BackgroundTransparency = 0.955,
-        Size = UDim2.new(1, 150, 1, 150),
-        Position = UDim2.new(0, -75, 0, -75),
-        ZIndex = 0,
-})
-crn(ShadowGlow, 110)
-local shadow1 = mk(Pad, "Frame", {
-        BackgroundColor3 = Color3.new(0, 0, 0),
-        BackgroundTransparency = 0.9,
-        Size = UDim2.new(1, 120, 1, 120),
-        Position = UDim2.new(0, -60, 0, 8),
-        ZIndex = 1,
-})
-crn(shadow1, 90)
-local shadow2 = mk(Pad, "Frame", {
-        BackgroundColor3 = Color3.new(0, 0, 0),
-        BackgroundTransparency = 0.8,
-        Size = UDim2.new(1, 66, 1, 66),
-        Position = UDim2.new(0, -33, 0, 22),
-        ZIndex = 2,
-})
-crn(shadow2, 60)
-
--- window body: one rounded dark panel (no device bezel — a normal hub)
-local Bezel = mk(Pad, "Frame", {
-        Name = "Body",
-        BackgroundColor3 = B.bezel,
-        Size = UDim2.new(1, 0, 1, 0),
-        ClipsDescendants = true,
-        ZIndex = 3,
-})
-crn(Bezel, 20)
-strk(Bezel, Color3.fromRGB(42, 46, 55), 1, 0.4)
-grad(Bezel, Color3.fromRGB(24, 24, 30), Color3.fromRGB(12, 12, 16), 90)
-
--- top-of-window aurora wash (theme-tinted, fades down into the base
--- gradient behind the content)
-Aurora = mk(Bezel, "Frame", {
-        BackgroundColor3 = T.A,
-        BackgroundTransparency = 0.93,
-        Size = UDim2.new(1, 0, 0, 220),
-        ZIndex = 4,
-})
-crn(Aurora, 20)
-AuroraGrad = grad(Aurora, T.A:Lerp(Color3.fromRGB(16, 26, 44), 0.35), Color3.fromRGB(5, 8, 14), 90)
-
--- design root: renders the fixed 1000-wide design canvas at UI_SCALE,
--- filling the window body edge to edge
-local DesignRoot = mk(Bezel, "Frame", {
-        BackgroundTransparency = 1,
-        Size = UDim2.fromOffset(DESIGN_W, DESIGN_H),
-        ZIndex = 5,
-})
-mk(DesignRoot, "UIScale", { Scale = UI_SCALE })
-
---═════════════════════════════════════════════════════════════════════════
--- 8b · TITLE BAR (brand, clock, actions, window drag handle)
---═════════════════════════════════════════════════════════════════════════
-local TitleBar = mk(DesignRoot, "Frame", {
-        Name = "TitleBar",
-        BackgroundColor3 = B.navBg,
-        BackgroundTransparency = 0.35,
-        Size = UDim2.new(1, 0, 0, 56),
-        ZIndex = 40,
-        Active = true,
-})
-grad(TitleBar, Color3.fromRGB(14, 20, 31), Color3.fromRGB(9, 14, 23), 90)
-
-local BrandMark = mk(TitleBar, "Frame", {
-        BackgroundColor3 = T.A,
-        Position = UDim2.fromOffset(14, 11),
-        Size = UDim2.fromOffset(34, 34),
-})
-BrandGrad = grad(BrandMark, T.A2, T.AD, 135)
-crn(BrandMark, 10)
-label(BrandMark, {
-        Text = "Z",
-        Font = Enum.Font.GothamBlack,
-        TextSize = 18,
-        TextColor3 = Color3.new(1, 1, 1),
-        Size = UDim2.new(1, 0, 1, 0),
-        TextXAlignment = Enum.TextXAlignment.Center,
-        TextYAlignment = Enum.TextYAlignment.Center,
-})
-label(TitleBar, {
-        Text = "ZENX HUB",
-        Font = Enum.Font.GothamBold,
-        TextSize = 15,
-        Position = UDim2.fromOffset(58, 10),
-        Size = UDim2.fromOffset(120, 16),
-})
-label(TitleBar, {
-        Text = "JUNK MECHANICS · VEHICLE INTELLIGENCE",
-        TextSize = 8,
-        TextColor3 = B.muted,
-        Position = UDim2.fromOffset(58, 29),
-        Size = UDim2.fromOffset(250, 10),
-})
--- SOLID build chip next to the wordmark
-SolidChip = mk(TitleBar, "Frame", {
-        BackgroundColor3 = T.AF,
-        Position = UDim2.fromOffset(176, 12),
-        Size = UDim2.fromOffset(44, 14),
-        ZIndex = 41,
-})
-crn(SolidChip, 7)
-SolidChipStrk = strk(SolidChip, T.AS, 1, 0.3)
-SolidChipText = label(SolidChip, {
-        Text = "SOLID",
-        Font = Enum.Font.GothamBold,
-        TextSize = 7,
-        TextColor3 = T.A2,
-        Size = UDim2.new(1, 0, 1, 0),
-        TextXAlignment = Enum.TextXAlignment.Center,
-        TextYAlignment = Enum.TextYAlignment.Center,
-})
--- clock in the title bar
-local ClockLabel = label(TitleBar, {
-        Font = Enum.Font.GothamBold,
-        TextSize = 11,
-        TextColor3 = Color3.fromRGB(219, 232, 248),
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -152, 0, 22),
-        Size = UDim2.fromOffset(90, 12),
-        TextXAlignment = Enum.TextXAlignment.Right,
-})
--- title bar actions (gear · bell · minimize · close)
-local GearBtn = mk(TitleBar, "TextButton", {
-        BackgroundColor3 = B.card,
-        BackgroundTransparency = 0.55,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -124, 0, 13),
-        Size = UDim2.fromOffset(30, 30),
-        Text = "⚙",
-        Font = Enum.Font.Gotham,
-        TextSize = 14,
-        TextColor3 = B.text,
-        AutoButtonColor = false,
-        ZIndex = 41,
-})
-crn(GearBtn, 9)
-strk(GearBtn, B.line, 1, 0.3)
-addHover(GearBtn)
-GearBtn.MouseButton1Click:Connect(function() showPage("settings") end)
-
-local BellBtn = mk(TitleBar, "TextButton", {
-        BackgroundColor3 = B.card,
-        BackgroundTransparency = 0.55,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -88, 0, 13),
-        Size = UDim2.fromOffset(30, 30),
-        Text = "✉",
-        Font = Enum.Font.Gotham,
-        TextSize = 13,
-        TextColor3 = B.text,
-        AutoButtonColor = false,
-        ZIndex = 41,
-})
-crn(BellBtn, 9)
-strk(BellBtn, B.line, 1, 0.3)
-addHover(BellBtn)
-local bellDot = mk(BellBtn, "Frame", {
-        BackgroundColor3 = T.A2,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -5, 0, 4),
-        Size = UDim2.fromOffset(5, 5),
-        ZIndex = 42,
-})
-crn(bellDot, 3)
-BellBtn.MouseButton1Click:Connect(function() openNotificationsModal() end)
-
-local MinBtn = mk(TitleBar, "TextButton", {
-        BackgroundColor3 = B.card,
-        BackgroundTransparency = 0.55,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -52, 0, 13),
-        Size = UDim2.fromOffset(30, 30),
-        Text = "—",
-        Font = Enum.Font.GothamBold,
-        TextSize = 12,
-        TextColor3 = B.text,
-        AutoButtonColor = false,
-        ZIndex = 41,
-})
-crn(MinBtn, 9)
-strk(MinBtn, B.line, 1, 0.3)
-addHover(MinBtn)
-MinBtn.MouseButton1Click:Connect(function()
-        setPhone(false)
-end)
-
-local CloseBtn = mk(TitleBar, "TextButton", {
-        BackgroundColor3 = B.card,
-        BackgroundTransparency = 0.55,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -16, 0, 13),
-        Size = UDim2.fromOffset(30, 30),
-        Text = "✕",
-        Font = Enum.Font.GothamBold,
-        TextSize = 12,
-        TextColor3 = B.text,
-        AutoButtonColor = false,
-        ZIndex = 41,
-})
-crn(CloseBtn, 9)
-strk(CloseBtn, B.line, 1, 0.3)
-addHover(CloseBtn)
-CloseBtn.MouseButton1Click:Connect(function()
-        setPhone(false)
-        task.delay(0.4, function()
-                toast("Hub hidden", "Press P or activate the tool to reopen")
-        end)
-end)
-
--- window dragging (mouse or touch on the title bar)
-local hubDrag = { active = false, sx = 0, sy = 0, px = 0, py = 0 }
-TitleBar.InputBegan:Connect(function(io)
-        local t = io.UserInputType
-        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-                hubDrag.active = true
-                hubDrag.sx, hubDrag.sy = io.Position.X, io.Position.Y
-                hubDrag.px, hubDrag.py = Pad.Position.X.Offset, Pad.Position.Y.Offset
-                ScrollTouched = clock()   -- suppress accidental taps under the bar
-        end
-end)
-bind(UserInputService.InputChanged, function(io)
-        local t = io.UserInputType
-        if hubDrag.active
-        and (t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch) then
-                local dx = io.Position.X - hubDrag.sx
-                local dy = io.Position.Y - hubDrag.sy
-                local nx = math.clamp(hubDrag.px + dx, -(vpW / 2) + 70, (vpW / 2) - 70)
-                local ny = math.clamp(hubDrag.py + dy, -(vpH / 2) + 28, (vpH / 2) - 28)
-                Pad.Position = UDim2.new(0.5, nx, 0.5, ny)
-        end
-end)
-bind(UserInputService.InputEnded, function(io)
-        local t = io.UserInputType
-        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-                hubDrag.active = false
-        end
-end)
-
---═════════════════════════════════════════════════════════════════════════
--- 8c · TAB BAR (6 tabs across the top, under the title bar)
---═════════════════════════════════════════════════════════════════════════
-local NavBar = mk(DesignRoot, "Frame", {
-        BackgroundColor3 = B.navBg,
-        BackgroundTransparency = 0.2,
-        Position = UDim2.fromOffset(8, 62),
-        Size = UDim2.new(1, -16, 0, 42),
-        ZIndex = 45,
-})
-crn(NavBar, 12)
-strk(NavBar, B.line, 1, 0.25)
-pad(NavBar, 5, 4, 5, 4)
-
-local NavButtons = {}
-local function createNavButton(slot, pageName, glyph, caption)
-        local b = mk(NavBar, "TextButton", {
-                Name = "NAV_" .. pageName,
-                BackgroundColor3 = Color3.new(1, 1, 1),
-                BackgroundTransparency = 1,
-                Position = UDim2.new((slot - 1) / 6, 2, 0, 0),
-                Size = UDim2.new(1 / 6, -4, 1, 0),
-                Text = "",
-                AutoButtonColor = false,
-                ZIndex = 51,
-        })
-        crn(b, 9)
-        local pair = mk(b, "Frame", {
-                Name = "Pair",
-                BackgroundTransparency = 1,
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.new(0.5, 0, 0.5, 0),
-                Size = UDim2.fromOffset(140, 18),
-        })
-        label(pair, {
-                Name = "Icon",
-                Text = glyph,
-                TextSize = 12,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(0, 2),
-                Size = UDim2.fromOffset(16, 14),
-                TextXAlignment = Enum.TextXAlignment.Center,
-                TextYAlignment = Enum.TextYAlignment.Center,
-        })
-        label(pair, {
-                Name = "Cap",
-                Text = caption,
-                Font = Enum.Font.GothamBold,
-                TextSize = 9,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(20, 3),
-                Size = UDim2.new(1, -20, 0, 12),
-                TextXAlignment = Enum.TextXAlignment.Left,
-        })
-        b.MouseButton1Click:Connect(function() showPage(pageName) end)
-        NavButtons[#NavButtons + 1] = b
-        return b
-end
-
-function styleNav()
-        for _, b in ipairs(NavButtons) do
-                local active = (b.Name == "NAV_" .. (currentPage or ""))
-                b.BackgroundColor3 = active and T.AF or Color3.new(1, 1, 1)
-                b.BackgroundTransparency = active and 0.8 or 1
-                local ic = b:FindFirstChild("Icon", true)
-                local cap = b:FindFirstChild("Cap", true)
-                if ic then ic.TextColor3 = active and T.A2 or B.dim end
-                if cap then cap.TextColor3 = active and B.text or B.dim end
-        end
-end
-
-createNavButton(1, "dashboard", "⌂", "HOME")
-createNavButton(2, "vehicles", "▣", "VEHICLES")
-createNavButton(3, "deals", "◆", "DEALS")
-createNavButton(4, "garage", "▤", "GARAGE")
-createNavButton(5, "esp", "◈", "ESP")
-createNavButton(6, "settings", "⚙", "SETTINGS")
-
--- content host (between tab bar and the window bottom edge)
-local ContentHost = mk(DesignRoot, "Frame", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(0, 110),
-        Size = UDim2.new(1, 0, 1, -110),
-        ZIndex = 10,
-})
-
--- toast area (overlays the top of the content host)
-local ToastArea = mk(DesignRoot, "Frame", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(0, 114),
-        Size = UDim2.new(1, 0, 0, 130),
-        ZIndex = 70,
-})
-mk(ToastArea, "UIListLayout", {
-        Padding = UDim.new(0, 6),
-        SortOrder = Enum.SortOrder.LayoutOrder,
-})
-pad(ToastArea, 12, 0, 12, 0)
-
--- modal shell (centered dialog, scrollable body)
-local ModalBackdrop = mk(DesignRoot, "TextButton", {
-        Name = "ModalBackdrop",
-        BackgroundColor3 = Color3.new(0, 0, 0),
-        BackgroundTransparency = 0.6,
-        Size = UDim2.new(1, 0, 1, 0),
-        Visible = false,
-        Text = "",
-        AutoButtonColor = false,
-        ZIndex = 80,
-})
-local ModalSheet = mk(ModalBackdrop, "Frame", {
-        BackgroundColor3 = B.card,
-        Active = true,
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0.5, 0),
-        Size = UDim2.new(0.84, -8, 0.72, 0),
-        ZIndex = 81,
-})
-crn(ModalSheet, 18)
-strk(ModalSheet, Color3.fromRGB(41, 65, 91), 1, 0.15)
-grad(ModalSheet, B.card, B.card2, 90)
-
-local ModalHead = mk(ModalSheet, "Frame", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(16, 10),
-        Size = UDim2.new(1, -32, 0, 26),
-})
-local ModalTitle = label(ModalHead, {
-        Font = Enum.Font.GothamBold,
-        TextSize = 13,
-        Position = UDim2.fromOffset(0, 6),
-        Size = UDim2.new(1, -40, 0, 16),
-        TextTruncate = Enum.TextTruncate.AtEnd,
-})
-local ModalClose = mk(ModalHead, "TextButton", {
-        BackgroundColor3 = B.card2,
-        BackgroundTransparency = 0.2,
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, 0, 0, 0),
-        Size = UDim2.fromOffset(26, 26),
-        Text = "✕",
-        Font = Enum.Font.GothamBold,
-        TextSize = 11,
-        TextColor3 = B.muted,
-        AutoButtonColor = false,
-})
-crn(ModalClose, 8)
-addHover(ModalClose)
-ModalClose.MouseButton1Click:Connect(function() closeModal() end)
-ModalBackdrop.MouseButton1Click:Connect(function() closeModal() end)
-
-local ModalViewport = mk(ModalSheet, "Frame", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(0, 44),
-        Size = UDim2.new(1, 0, 1, -52),
-        ClipsDescendants = true,
-})
-local ModalBody = mk(ModalViewport, "Frame", {
-        BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(16, 4),
-        Size = UDim2.new(1, -32, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
-})
-mk(ModalBody, "UIListLayout", {
-        Padding = UDim.new(0, 6),
-        SortOrder = Enum.SortOrder.LayoutOrder,
-})
-local ModalScrollState = makeScroll("modal", ModalViewport, ModalBody, function()
-        return ModalBackdrop.Visible
-end)
-
---═════════════════════════════════════════════════════════════════════════
--- 9 · PAGE SHELLS (6 scrollable pages)
---═════════════════════════════════════════════════════════════════════════
-local Pages = {}
-local function createPage(name)
-        local frame = mk(ContentHost, "Frame", {
-                Name = "Page_" .. name,
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 1, 0),
-                Visible = false,
-        })
-        local viewport = mk(frame, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 1, 0),
-                ClipsDescendants = true,
-        })
-        local canvas = mk(viewport, "Frame", {
-                BackgroundTransparency = 1,
-                Position = UDim2.fromOffset(12, 4),
-                Size = UDim2.new(1, -24, 0, 0),
-                AutomaticSize = Enum.AutomaticSize.Y,
-        })
-        mk(canvas, "UIListLayout", {
-                Padding = UDim.new(0, 8),
-                SortOrder = Enum.SortOrder.LayoutOrder,
-        })
-        local st = makeScroll(name, viewport, canvas, function()
-                return frame.Visible
-        end)
-        Pages[name] = { frame = frame, viewport = viewport, canvas = canvas, scroll = st }
-        return Pages[name]
-end
-
-for _, name in ipairs({ "dashboard", "vehicles", "deals", "garage", "esp", "settings" }) do
-        createPage(name)
-end
-
---═════════════════════════════════════════════════════════════════════════
--- open / close animations
---═════════════════════════════════════════════════════════════════════════
-function setPhone(open)
-        if open == padOpen then return end
-        padOpen = open
-        -- reopen returns to center; close slides out to the right edge
-        local pos = open and UDim2.new(0.5, 0, 0.5, 0) or UDim2.new(1.5, 0, 0.5, 0)
-        TweenService:Create(Pad,
-                TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-                { Position = pos }):Play()
-        if open then
-                if not currentPage then showPage("dashboard") end
-        elseif ModalBackdrop.Visible then
-                closeModal()
-        end
-end
-
-function togglePhone()
-        setPhone(not padOpen)
-end
-
-function updateClock()
-        pcall(function() ClockLabel.Text = nowHM() end)
-end
-
---═════════════════════════════════════════════════════════════════════════
--- 10 · SHARED UI COMPONENTS
---═════════════════════════════════════════════════════════════════════════
-
--- returns true when the list has NOT just been scrolled (safe to treat as a tap)
-local function tapOk()
-        return (clock() - ScrollTouched) > 0.25
-end
-
--- config access that understands "tiers.3" and "fields.price" style keys
-local function cfgGet(key)
-        local head = string.sub(key, 1, 6)
-        if head == "tiers." then
-                return Config.tiers[tonumber(string.sub(key, 7))]
-        end
-        if string.sub(key, 1, 7) == "fields." then
-                return Config.fields[string.sub(key, 8)]
-        end
-        return Config[key]
-end
-
-local function cfgSet(key, v)
-        if string.sub(key, 1, 6) == "tiers." then
-                Config.tiers[tonumber(string.sub(key, 7))] = v
-                return
-        end
-        if string.sub(key, 1, 7) == "fields." then
-                Config.fields[string.sub(key, 8)] = v
-                return
-        end
-        Config[key] = v
-end
-
--- glass card
-local function glassCard(parent, height, order)
-        local f = mk(parent, "Frame", {
-                BackgroundColor3 = B.card,
-                BackgroundTransparency = 0.15,
-                Size = UDim2.new(1, 0, 0, height),
-                LayoutOrder = order or 0,
-        })
-        grad(f, B.card, B.card2, 90)
-        crn(f, 12)
-        strk(f, B.line, 1, 0.15)
-        pad(f, 8, 8, 8, 8)
-        mk(f, "UIListLayout", {
-                Padding = UDim.new(0, 4),
-                SortOrder = Enum.SortOrder.LayoutOrder,
-        })
-        return f
-end
-
--- section header
-local function sectionHead(parent, text, small, order)
-        local f = mk(parent, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 18),
-                LayoutOrder = order or 0,
-        })
-        label(f, {
-                Text = string.upper(text),
-                Font = Enum.Font.GothamBold,
-                TextSize = 9,
-                TextColor3 = B.text,
-                Position = UDim2.fromOffset(0, 3),
-                Size = UDim2.new(1, -110, 0, 12),
-        })
-        if small then
-                label(f, {
-                        Text = string.upper(small),
-                        TextSize = 8,
-                        TextColor3 = B.dim,
-                        Position = UDim2.new(1, 0, 0, 4),
-                        AnchorPoint = Vector2.new(1, 0),
-                        Size = UDim2.fromOffset(105, 10),
-                        TextXAlignment = Enum.TextXAlignment.Right,
-                })
-        end
-        return f
-end
-
--- stat card + N-per-row grid (4 across on the wide hub canvas)
-local function statCard(row, spec, slot, cols)
-        if not spec then return end
-        cols = cols or 4
-        local f = mk(row, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1 / cols, -4, 1, 0),
-                Position = UDim2.new((slot - 1) / cols, 0, 0, 0),
-        })
-        local card = mk(f, "Frame", {
-                BackgroundColor3 = B.card,
-                BackgroundTransparency = 0.2,
-                Size = UDim2.new(1, 0, 1, 0),
-        })
-        grad(card, B.card, B.card2, 90)
-        crn(card, 12)
-        strk(card, B.line, 1, 0.15)
-        pad(card, 8, 6, 8, 6)
-        label(card, {
-                Text = spec[1],
-                TextSize = 8,
-                TextColor3 = B.muted,
-                Position = UDim2.fromOffset(0, 2),
-                Size = UDim2.new(1, -12, 0, 10),
-        })
-        local dot = mk(card, "Frame", {
-                BackgroundColor3 = T.A,
-                AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, -4, 0, 4),
-                Size = UDim2.fromOffset(6, 6),
-        })
-        crn(dot, 3)
-        label(card, {
-                Text = spec[2],
-                Font = Enum.Font.GothamBold,
-                TextSize = 14,
-                Position = UDim2.fromOffset(0, 16),
-                Size = UDim2.new(1, 0, 0, 16),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        label(card, {
-                Text = spec[3],
-                TextSize = 8,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(0, 38),
-                Size = UDim2.new(1, 0, 0, 10),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        return card
-end
-
-local function statGrid(parent, specs, order, cols)
-        cols = cols or 4
-        local rows = math.ceil(#specs / cols)
-        local base = order or 0
-        for r = 1, rows do
-                local row = mk(parent, "Frame", {
-                        BackgroundTransparency = 1,
-                        Size = UDim2.new(1, 0, 0, 64),
-                        LayoutOrder = base + r,
-                })
-                for c = 1, cols do
-                        statCard(row, specs[(r - 1) * cols + c], c, cols)
-                end
-        end
-end
-
--- toggle row (pill toggle bound to config)
-local function toggleRow(parent, key, title, desc, order, onChange)
-        local h = desc and 38 or 30
-        local row = mk(parent, "TextButton", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, h),
-                LayoutOrder = order or 0,
-                Text = "",
-                AutoButtonColor = false,
-        })
-        label(row, {
-                Text = title,
-                Font = Enum.Font.GothamMedium or Enum.Font.Gotham,
-                TextSize = 10,
-                Position = UDim2.fromOffset(0, desc and 3 or 9),
-                Size = UDim2.new(1, -44, 0, 12),
-        })
-        if desc then
-                label(row, {
-                        Text = desc,
-                        TextSize = 8,
-                        TextColor3 = B.dim,
-                        Position = UDim2.fromOffset(0, 17),
-                        Size = UDim2.new(1, -44, 0, 10),
-                        TextTruncate = Enum.TextTruncate.AtEnd,
-                })
-        end
-        local tg = mk(row, "Frame", {
-                BackgroundColor3 = Color3.fromRGB(52, 65, 82),
-                AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, 0, 0, desc and 11 or 7),
-                Size = UDim2.fromOffset(30, 16),
-        })
-        crn(tg, 8)
-        local knob = mk(tg, "Frame", {
-                BackgroundColor3 = Color3.new(1, 1, 1),
-                Position = UDim2.fromOffset(2, 2),
-                Size = UDim2.fromOffset(12, 12),
-        })
-        crn(knob, 6)
-        local function setVisual(on)
-                tg.BackgroundColor3 = on and T.A or Color3.fromRGB(52, 65, 82)
-                TweenService:Create(knob,
-                        TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-                        { Position = on and UDim2.fromOffset(16, 2) or UDim2.fromOffset(2, 2) }):Play()
-        end
-        setVisual(cfgGet(key) and true or false)
-        row.MouseButton1Click:Connect(function()
-                if not tapOk() then return end
-                cfgSet(key, not cfgGet(key))
-                setVisual(cfgGet(key) and true or false)
-                if onChange then pcall(onChange, cfgGet(key)) end
-        end)
-        addHover(row, 0.02)
-        return row
-end
-
--- slider row (custom track + fill + thumb + drag handler)
-local ActiveSlider = nil
-
-local function sliderRow(parent, key, title, minv, maxv, stepv, suffix, order, onChange)
-        local row = mk(parent, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 42),
-                LayoutOrder = order or 0,
-        })
-        label(row, {
-                Text = title,
-                TextSize = 9,
-                TextColor3 = B.muted,
-                Position = UDim2.fromOffset(0, 2),
-                Size = UDim2.new(1, -70, 0, 11),
-        })
-        local valLbl = label(row, {
-                Text = "",
-                Font = Enum.Font.GothamBold,
-                TextSize = 10,
-                TextColor3 = T.A2,
-                AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, 0, 0, 0),
-                Size = UDim2.fromOffset(66, 11),
-                TextXAlignment = Enum.TextXAlignment.Right,
-        })
-        local track = mk(row, "Frame", {
-                BackgroundColor3 = Color3.fromRGB(38, 50, 66),
-                Position = UDim2.fromOffset(0, 26),
-                Size = UDim2.new(1, 0, 0, 4),
-        })
-        crn(track, 2)
-        local fill = mk(track, "Frame", {
-                BackgroundColor3 = T.A,
-                Size = UDim2.new(0.5, 0, 1, 0),
-        })
-        crn(fill, 2)
-        local thumb = mk(row, "Frame", {
-                BackgroundColor3 = T.A2,
-                Position = UDim2.new(0.5, -5, 0, 23),
-                Size = UDim2.fromOffset(10, 10),
-        })
-        crn(thumb, 5)
-        local hit = mk(row, "TextButton", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 42),
-                Text = "",
-                AutoButtonColor = false,
-                ZIndex = 5,
-        })
-
-        local function fmtVal(v)
-                if stepv < 1 then
-                        return string.format("%.1f", v) .. (suffix or "")
-                end
-                return tostring(math.floor(v + 0.5)) .. (suffix or "")
-        end
-
-        local function apply(v, fire)
-                v = math.clamp(v, minv, maxv)
-                local stepped = math.floor((v - minv) / stepv + 0.5) * stepv + minv
-                v = math.clamp(stepped, minv, maxv)
-                cfgSet(key, v)
-                local frac = (maxv == minv) and 0 or (v - minv) / (maxv - minv)
-                frac = math.clamp(frac, 0, 1)
-                valLbl.Text = fmtVal(v)
-                fill.Size = UDim2.new(frac, 0, 1, 0)
-                thumb.Position = UDim2.new(frac, -5, 0, 23)
-                if fire and onChange then pcall(onChange, v) end
-        end
-        apply(cfgGet(key), false)
-
-        local function fromX(x)
-                local frac = (x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X)
-                frac = math.clamp(frac, 0, 1)
-                apply(minv + frac * (maxv - minv), true)
-        end
-
-        hit.InputBegan:Connect(function(io)
-                if io.UserInputType == Enum.UserInputType.MouseButton1
-                or io.UserInputType == Enum.UserInputType.Touch then
-                        InputLock = true
-                        for _, st in ipairs(ScrollStates) do
-                                st.dragging = false
-                        end
-                        ActiveSlider = fromX
-                        fromX(io.Position.X)
-                end
-        end)
-        return row
-end
-
--- global slider drag handling
-bind(UserInputService.InputChanged, function(io)
-        if ActiveSlider then
-                local t = io.UserInputType
-                if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
-                        pcall(ActiveSlider, io.Position.X)
-                end
-        end
-end)
-bind(UserInputService.InputEnded, function(io)
-        if ActiveSlider then
-                local t = io.UserInputType
-                if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-                        ActiveSlider = nil
-                        InputLock = false
-                end
-        end
-end)
-
--- dropdown row (cycle button)
-local function dropdownRow(parent, key, title, opts, order, onChange)
-        local row = mk(parent, "TextButton", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 30),
-                LayoutOrder = order or 0,
-                Text = "",
-                AutoButtonColor = false,
-        })
-        label(row, {
-                Text = title,
-                TextSize = 10,
-                Position = UDim2.fromOffset(0, 9),
-                Size = UDim2.new(1, -110, 0, 12),
-        })
-        local box = mk(row, "Frame", {
-                BackgroundColor3 = B.card2,
-                AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, 0, 0, 5),
-                Size = UDim2.fromOffset(104, 20),
-        })
-        crn(box, 6)
-        strk(box, B.line, 1, 0.25)
-        local cur = label(box, {
-                Text = tostring(cfgGet(key)),
-                Font = Enum.Font.GothamBold,
-                TextSize = 9,
-                TextColor3 = T.A2,
-                Position = UDim2.fromOffset(8, 4),
-                Size = UDim2.new(1, -32, 0, 12),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        label(box, {
-                Text = "◂▸",
-                TextSize = 8,
-                TextColor3 = B.dim,
-                AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, -6, 0, 6),
-                Size = UDim2.fromOffset(20, 10),
-                TextXAlignment = Enum.TextXAlignment.Right,
-        })
-        row.MouseButton1Click:Connect(function()
-                if not tapOk() then return end
-                local idx = 1
-                for i, o in ipairs(opts) do
-                        if o == cfgGet(key) then idx = i end
-                end
-                idx = idx % #opts + 1
-                cfgSet(key, opts[idx])
-                cur.Text = tostring(opts[idx])
-                if onChange then pcall(onChange, opts[idx]) end
-        end)
-        addHover(row, 0.02)
-        return row
-end
-
--- status → color
-local function statusColor(status)
-        if status == "YARD" or status == "PARKED" or status == "AVAILABLE" then
-                return B.green
-        elseif status == "MOVING" or status == "SETTLING" then
-                return B.amber
-        elseif status == "OCCUPIED" then
-                return B.red
-        end
-        return B.dim
-end
-
--- vehicle card (catalog artwork + name + meta + status pill, tap → modal)
-local function vehicleCard(parent, e, order, onTap)
-        local card = mk(parent, "TextButton", {
-                BackgroundColor3 = B.card,
-                BackgroundTransparency = 0.2,
-                Size = UDim2.new(1, 0, 0, 58),
-                LayoutOrder = order or 0,
-                Text = "",
-                AutoButtonColor = false,
-        })
-        grad(card, B.card, B.card2, 90)
-        crn(card, 12)
-        strk(card, B.line, 1, 0.2)
-
-        -- artwork slot: the vehicle's real catalog image asset
-        local art = mk(card, "Frame", {
-                BackgroundColor3 = e.color:Lerp(B.card2, 0.78),
-                Position = UDim2.fromOffset(8, 9),
-                Size = UDim2.fromOffset(78, 40),
-        })
-        crn(art, 8)
-        local url = imgURL(Config.vehicleImages and e.image or nil)
-        if url then
-                mk(art, "ImageLabel", {
-                        BackgroundTransparency = 1,
-                        Size = UDim2.new(1, 0, 1, 0),
-                        Image = url,
-                        ScaleType = Enum.ScaleType.Fit,
-                        ImageTransparency = 0.05,
-                })
-        else
-                label(art, {
-                        Text = "T" .. e.tier,
-                        Font = Enum.Font.GothamBlack,
-                        TextSize = 15,
-                        TextColor3 = e.color,
-                        Size = UDim2.new(1, 0, 1, 0),
-                        TextXAlignment = Enum.TextXAlignment.Center,
-                        TextYAlignment = Enum.TextYAlignment.Center,
-                })
-        end
-        -- tier badge overlapping the artwork corner
-        local tBadge = mk(card, "Frame", {
-                BackgroundColor3 = Color3.new(0, 0, 0),
-                BackgroundTransparency = 0.35,
-                Position = UDim2.fromOffset(8, 37),
-                Size = UDim2.fromOffset(22, 12),
-                ZIndex = 3,
-        })
-        crn(tBadge, 4)
-        label(tBadge, {
-                Text = "TIER " .. e.tier,
-                Font = Enum.Font.GothamBold,
-                TextSize = 7,
-                TextColor3 = e.color,
-                Size = UDim2.new(1, 0, 1, 0),
-                TextXAlignment = Enum.TextXAlignment.Center,
-                TextYAlignment = Enum.TextYAlignment.Center,
-        })
-        label(card, {
-                Text = e.name,
-                Font = Enum.Font.GothamBold,
-                TextSize = 11,
-                Position = UDim2.fromOffset(96, 7),
-                Size = UDim2.new(1, -96 - 64, 0, 13),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        local meta = fmtDist(e.dist) .. "  ·  " .. fmtPrice(e.price)
-        if e.engine then meta = meta .. "  ·  " .. e.engine end
-        label(card, {
-                Text = meta,
-                TextSize = 8,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(96, 23),
-                Size = UDim2.new(1, -96 - 64, 0, 10),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        local sc = statusColor(e.status)
-        local pill = mk(card, "Frame", {
-                BackgroundColor3 = sc:Lerp(B.card2, 0.82),
-                AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, -8, 0, 10),
-                Size = UDim2.fromOffset(52, 14),
-        })
-        crn(pill, 4)
-        label(pill, {
-                Text = e.status,
-                Font = Enum.Font.GothamBold,
-                TextSize = 8,
-                TextColor3 = sc,
-                Size = UDim2.new(1, 0, 1, 0),
-                TextXAlignment = Enum.TextXAlignment.Center,
-                TextYAlignment = Enum.TextYAlignment.Center,
-        })
-        if e.owned then
-                label(card, {
-                        Text = "OWNED",
-                        Font = Enum.Font.GothamBold,
-                        TextSize = 7,
-                        TextColor3 = B.green,
-                        AnchorPoint = Vector2.new(1, 0),
-                        Position = UDim2.new(1, -8, 0, 28),
-                        Size = UDim2.fromOffset(52, 9),
-                        TextXAlignment = Enum.TextXAlignment.Right,
-                })
-        end
-        card.MouseButton1Click:Connect(function()
-                if onTap and tapOk() then pcall(onTap, e) end
-        end)
-        addHover(card, 0.03)
-        return card
-end
-
--- compact grid card (3 per row on the wide hub canvas, artwork on top)
-local function vehicleGridCard(cell, e, onTap)
-        local card = mk(cell, "TextButton", {
-                BackgroundColor3 = B.card,
-                BackgroundTransparency = 0.2,
-                Size = UDim2.new(1, 0, 1, 0),
-                Text = "",
-                AutoButtonColor = false,
-        })
-        grad(card, B.card, B.card2, 90)
-        crn(card, 12)
-        strk(card, B.line, 1, 0.2)
-
-        local art = mk(card, "Frame", {
-                BackgroundColor3 = e.color:Lerp(B.card2, 0.82),
-                Position = UDim2.fromOffset(6, 6),
-                Size = UDim2.new(1, -12, 0, 62),
-        })
-        crn(art, 9)
-        local url = imgURL(Config.vehicleImages and e.image or nil)
-        if url then
-                mk(art, "ImageLabel", {
-                        BackgroundTransparency = 1,
-                        Size = UDim2.new(1, 0, 1, 0),
-                        Image = url,
-                        ScaleType = Enum.ScaleType.Fit,
-                        ImageTransparency = 0.05,
-                })
-        else
-                label(art, {
-                        Text = "T" .. e.tier,
-                        Font = Enum.Font.GothamBlack,
-                        TextSize = 20,
-                        TextColor3 = e.color,
-                        Size = UDim2.new(1, 0, 1, 0),
-                        TextXAlignment = Enum.TextXAlignment.Center,
-                        TextYAlignment = Enum.TextYAlignment.Center,
-                })
-        end
-        -- live status dot on the artwork corner
-        local sc = statusColor(e.status)
-        local dot = mk(art, "Frame", {
-                BackgroundColor3 = sc,
-                AnchorPoint = Vector2.new(1, 1),
-                Position = UDim2.new(1, -6, 1, -6),
-                Size = UDim2.fromOffset(7, 7),
-                ZIndex = 3,
-        })
-        crn(dot, 4)
-        label(card, {
-                Text = e.name,
-                Font = Enum.Font.GothamBold,
-                TextSize = 10,
-                Position = UDim2.fromOffset(6, 72),
-                Size = UDim2.new(1, -12, 0, 12),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        label(card, {
-                Text = fmtPrice(e.price) .. "  ·  TIER " .. e.tier,
-                Font = Enum.Font.GothamBold,
-                TextSize = 8,
-                TextColor3 = T.A2,
-                Position = UDim2.fromOffset(6, 86),
-                Size = UDim2.new(1, -12, 0, 10),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        label(card, {
-                Text = fmtDist(e.dist) .. (e.owned and "  ·  OWNED" or ""),
-                TextSize = 8,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(6, 98),
-                Size = UDim2.new(1, -12, 0, 10),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        card.MouseButton1Click:Connect(function()
-                if onTap and tapOk() then pcall(onTap, e) end
-        end)
-        addHover(card, 0.03)
-        return card
-end
-
--- lay a list out as fixed-height rows of N cells (fills the wide canvas)
-local function gridRows(parent, list, cols, rowH, order0, buildCell)
-        local i = 0
-        while i < #list do
-                local row = mk(parent, "Frame", {
-                        BackgroundTransparency = 1,
-                        Size = UDim2.new(1, 0, 0, rowH),
-                        LayoutOrder = order0 + math.floor(i / cols) + 1,
-                })
-                for c = 1, cols do
-                        i = i + 1
-                        local e = list[i]
-                        if e then
-                                local cell = mk(row, "Frame", {
-                                        BackgroundTransparency = 1,
-                                        Position = UDim2.new((c - 1) / cols, (c == 1) and 0 or 5, 0, 0),
-                                        Size = UDim2.new(1 / cols, -5, 1, 0),
-                                })
-                                buildCell(cell, e)
+        for _, holder in ipairs({LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character}) do
+                if holder then
+                        local oldTool = holder:FindFirstChild("Car Tracker")
+                        if oldTool and oldTool:GetAttribute("ZCT_Marker") == true then
+                                oldTool:Destroy()
                         end
                 end
         end
+end)
+
+-- Namespace forward declarations (order-free wiring) --------------------------
+local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
+local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
+
+local VERSION   = "2.0.0"
+local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
+local CONFIG_FILE = "zct_config.json"
+
+local CONNS = {}          -- every RBXScriptConnection, disconnected on cleanup
+local LOOPS_STOP = false  -- set true by cleanup; loops exit
+local alive = true
+
+local function bind(conn)
+        if conn then table.insert(CONNS, conn) end
+        return conn
+end
+local function bindAll(list)
+        for i = 1, #list do bind(list[i]) end
 end
 
--- hero banner
-local function heroCard(parent, order, eyebrow, title, subtitle)
-        local h = mk(parent, "Frame", {
-                BackgroundColor3 = B.card,
-                BackgroundTransparency = 0.08,
-                Size = UDim2.new(1, 0, 0, 116),
-                LayoutOrder = order or 0,
-        })
-        grad(h, T.AD:Lerp(B.card2, 0.45), B.card2, 115)
-        crn(h, 16)
-        strk(h, T.AS, 1, 0.1)
-        pad(h, 14, 12, 14, 12)
-        label(h, {
-                Text = eyebrow or "VEHICLE PULSE",
-                Font = Enum.Font.GothamBold,
-                TextSize = 8,
-                TextColor3 = T.A2,
-                Position = UDim2.fromOffset(0, 2),
-                Size = UDim2.new(1, 0, 0, 10),
-        })
-        label(h, {
-                Text = title or "Live scan",
-                Font = Enum.Font.GothamBlack,
-                TextSize = 21,
-                Position = UDim2.fromOffset(0, 14),
-                Size = UDim2.new(1, 0, 0, 26),
-        })
-        label(h, {
-                Text = subtitle or "Workspace vehicle tracking, deal intel and garage analytics.",
-                TextSize = 9,
-                TextColor3 = B.muted,
-                Position = UDim2.fromOffset(0, 46),
-                Size = UDim2.new(1, -20, 0, 22),
-                TextWrapped = true,
-        })
-        local livePill = mk(h, "Frame", {
-                BackgroundColor3 = B.green:Lerp(B.card2, 0.8),
-                AnchorPoint = Vector2.new(0, 1),
-                Position = UDim2.new(0, 0, 1, -2),
-                Size = UDim2.fromOffset(110, 16),
-        })
-        crn(livePill, 8)
-        local pulse = mk(livePill, "Frame", {
-                BackgroundColor3 = B.green,
-                Position = UDim2.fromOffset(8, 5),
-                Size = UDim2.fromOffset(6, 6),
-        })
-        crn(pulse, 3)
-        label(livePill, {
-                Text = "LIVE · " .. "0" .. " TRACKED",
-                Font = Enum.Font.GothamBold,
-                TextSize = 8,
-                TextColor3 = B.green,
-                Position = UDim2.fromOffset(18, 3),
-                Size = UDim2.new(1, -18, 0, 10),
-        })
-        return h, livePill:FindFirstChildOfClass("TextLabel") or nil
-end
-
--- live pill helper (returns a settext closure for the hero)
-local function heroPillText(h)
-        local lbl = nil
-        for _, ch in ipairs(h:GetChildren()) do
-                if ch:IsA("Frame") then
-                        local tl = ch:FindFirstChildOfClass("TextLabel")
-                        if tl then lbl = tl end
-                end
-        end
-        return lbl
-end
-
--- capability row
-local function capabilityRow(parent, nameText, stateText, order)
-        local f = mk(parent, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 20),
-                LayoutOrder = order or 0,
-        })
-        label(f, {
-                Text = nameText,
-                TextSize = 9,
-                Position = UDim2.fromOffset(0, 3),
-                Size = UDim2.new(1, -80, 0, 11),
-        })
-        local col
-        if stateText == "LIVE" then
-                col = B.green
-        elseif stateText == "PARTIAL" then
-                col = B.amber
-        else
-                col = B.red
-        end
-        label(f, {
-                Text = stateText,
-                Font = Enum.Font.GothamBold,
-                TextSize = 8,
-                TextColor3 = col,
-                AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, 0, 0, 3),
-                Size = UDim2.fromOffset(90, 11),
-                TextXAlignment = Enum.TextXAlignment.Right,
-        })
-        return f
-end
-
--- mini row (label left, value right)
-local function miniRow(parent, labelText, valueText, order)
-        local f = mk(parent, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 18),
-                LayoutOrder = order or 0,
-        })
-        label(f, {
-                Text = labelText,
-                TextSize = 9,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(0, 3),
-                Size = UDim2.new(1, -150, 0, 11),
-        })
-        label(f, {
-                Text = valueText,
-                Font = Enum.Font.GothamBold,
-                TextSize = 9,
-                TextColor3 = B.text,
-                AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, 0, 0, 3),
-                Size = UDim2.fromOffset(160, 11),
-                TextXAlignment = Enum.TextXAlignment.Right,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        return f
-end
-
--- empty state
-local function emptyState(parent, msg, order)
-        local f = mk(parent, "Frame", {
-                BackgroundColor3 = B.card2,
-                BackgroundTransparency = 0.35,
-                Size = UDim2.new(1, 0, 0, 52),
-                LayoutOrder = order or 0,
-        })
-        crn(f, 10)
-        strk(f, B.line, 1, 0.3)
-        label(f, {
-                Text = msg,
-                TextSize = 9,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(6, 4),
-                Size = UDim2.new(1, -12, 1, -8),
-                TextWrapped = true,
-                TextYAlignment = Enum.TextYAlignment.Top,
-        })
-        return f
-end
-
--- text button
-local function textButton(parent, txt, order, cb, kind)
-        local b = mk(parent, "TextButton", {
-                BackgroundColor3 = (kind ~= "ghost") and ((kind == "primary") and T.A or B.card) or Color3.new(1, 1, 1),
-                BackgroundTransparency = (kind == "ghost") and 1 or 0.12,
-                Size = UDim2.new(1, 0, 0, 26),
-                LayoutOrder = order or 0,
-                Text = txt,
-                Font = Enum.Font.GothamBold,
-                TextSize = 9,
-                TextColor3 = (kind == "primary") and Color3.fromRGB(6, 10, 16) or B.text,
-                AutoButtonColor = false,
-        })
-        if kind == "primary" then
-                grad(b, T.A2, T.A, 90)
-        end
-        crn(b, 8)
-        if kind ~= "primary" then
-                strk(b, B.line, 1, 0.2)
-        end
-        b.MouseButton1Click:Connect(function()
-                if cb and tapOk() then pcall(cb) end
-        end)
-        addHover(b, 0.04)
-        return b
-end
-
--- tier bar chart (vertical bars, height = count)
-local function barChart(parent, counts, order)
-        local f = mk(parent, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 64),
-                LayoutOrder = order or 0,
-        })
-        local max = 1
-        for i = 1, 5 do
-                if counts[i] and counts[i] > max then max = counts[i] end
-        end
-        for i = 1, 5 do
-                local c = counts[i] or 0
-                local hBar = math.max(3, math.floor(38 * c / max + 0.5))
-                local col = mk(f, "Frame", {
-                        BackgroundTransparency = 1,
-                        Position = UDim2.new((i - 1) * 0.2, 0, 0, 0),
-                        Size = UDim2.new(0.2, 0, 1, 0),
-                })
-                local bar = mk(col, "Frame", {
-                        BackgroundColor3 = T.A,
-                        AnchorPoint = Vector2.new(0.5, 1),
-                        Position = UDim2.new(0.5, 0, 1, -14),
-                        Size = UDim2.fromOffset(20, hBar),
-                })
-                grad(bar, T.A2, T.A, 180)
-                crn(bar, 4)
-                label(col, {
-                        Text = tostring(c),
-                        Font = Enum.Font.GothamBold,
-                        TextSize = 8,
-                        TextColor3 = B.muted,
-                        AnchorPoint = Vector2.new(0.5, 1),
-                        Position = UDim2.new(0.5, 0, 1, -16 - hBar),
-                        Size = UDim2.fromOffset(30, 9),
-                        TextXAlignment = Enum.TextXAlignment.Center,
-                })
-                label(col, {
-                        Text = "T" .. i,
-                        TextSize = 8,
-                        TextColor3 = B.dim,
-                        AnchorPoint = Vector2.new(0.5, 0),
-                        Position = UDim2.new(0.5, 0, 1, -12),
-                        Size = UDim2.fromOffset(30, 9),
-                        TextXAlignment = Enum.TextXAlignment.Center,
-                })
-        end
-        return f
-end
-
--- live label preview card
-local EspPreviewLabel = nil
-local function previewCard(parent, order, title)
-        local f = mk(parent, "Frame", {
-                BackgroundColor3 = B.card2,
-                BackgroundTransparency = 0.25,
-                Size = UDim2.new(1, 0, 0, 64),
-                LayoutOrder = order or 0,
-        })
-        crn(f, 10)
-        strk(f, T.AS, 1, 0.25)
-        pad(f, 8, 8, 8, 8)
-        label(f, {
-                Text = title or "LIVE LABEL PREVIEW",
-                TextSize = 8,
-                TextColor3 = B.muted,
-                Position = UDim2.fromOffset(0, 0),
-                Size = UDim2.new(1, 0, 0, 10),
-        })
-        local lb = label(f, {
-                Text = "",
-                Font = Enum.Font.GothamBold,
-                TextSize = 9,
-                TextColor3 = T.A2,
-                Position = UDim2.fromOffset(0, 12),
-                Size = UDim2.new(1, 0, 0, 36),
-                TextWrapped = true,
-                TextYAlignment = Enum.TextYAlignment.Top,
-        })
-        EspPreviewLabel = lb
-        lb.Text = buildPreviewText()
-        return f
-end
-
-function updatePreview()
-        if EspPreviewLabel and EspPreviewLabel.Parent then
-                EspPreviewLabel.Text = buildPreviewText()
-        end
-end
-
--- search input (debounced)
-local function searchInput(parent, order, placeholder, initial, onEdit)
-        local tb = mk(parent, "TextBox", {
-                BackgroundColor3 = B.card2,
-                BackgroundTransparency = 0.15,
-                Size = UDim2.new(1, 0, 0, 30),
-                LayoutOrder = order or 0,
-                PlaceholderText = placeholder or "Search…",
-                Text = initial or "",
-                Font = Enum.Font.Gotham,
-                TextSize = 10,
-                TextColor3 = B.text,
-                PlaceholderColor3 = B.dim,
-                ClearTextOnFocus = false,
-        })
-        crn(tb, 10)
-        strk(tb, B.line, 1, 0.25)
-        pad(tb, 10, 0, 10, 0)
-        local token = 0
-        tb:GetPropertyChangedSignal("Text"):Connect(function()
-                token = token + 1
-                local mytok = token
-                task.delay(0.25, function()
-                        if mytok == token and Alive then
-                                pcall(onEdit, tb.Text)
-                        end
-                end)
-        end)
-        return tb
-end
-
---═════════════════════════════════════════════════════════════════════════
--- 11 · VEHICLE SCANNER
---═════════════════════════════════════════════════════════════════════════
--- Live state
-local Vehicles = {}      -- sorted array of entries (nearest first)
-local Tracked   = {}      -- model → entry
-local SeenModels = {}
-local GarageList = {}
-local GarageDetected = false
-local Notifications = {}
-local Stats = {
-        balance = nil, balanceSrc = nil, netWorth = nil,
-        xp = nil, xpSrc = nil, playtime = nil, playtimeIsSession = false, rank = nil,
-        raceWins = nil, dragWins = nil,
-        tracked = 0, yardCount = 0, junkValue = 0, cheapest = nil, avgPrice = 0,
-        garageValue = 0, closest = nil, tierCounts = { 0, 0, 0, 0, 0 },
+--]] CONFIG ---------------------------------------------------------------------
+local CONFIG_DEFAULT = {
+        -- interface
+        uiScale         = 1,
+        accent          = "violet",   -- violet | blue | crimson | emerald
+        blurEnabled     = true,
+        animations      = true,
+        sidebarCollapsed= false,
+        -- esp / tracker
+        espGlobal       = true,
+        espT1 = false, espT2 = false, espT3 = true, espT4 = true, espT5 = true,
+        espShowName     = true,
+        espShowTier     = true,
+        espShowDist     = true,
+        espShowPrice    = true,
+        espMaxDist      = 2000,
+        espMaxLabels    = 30,
+        espColorMode    = "tier",     -- tier | custom
+        espCustomColor  = "violet",
+        espSortDist     = true,
+        -- notifier
+        notifEnabled    = true,
+        notifSound      = true,
+        notifDuration   = 6,
+        notifMax        = 4,
+        notifPosition    = "Right",   -- Right | Left
+        notifT3 = true, notifT4 = true, notifT5 = true,
 }
+local CONFIG = {}
 
--- CollectionService intel from the game dump
-local VEHICLE_TAGS = { "Vehicle", "Car", "JunkCar", "JunkVehicle", "SpawnedVehicle" }
-local ZONE_TAGS    = { "Junkyard", "JunkYard", "Scrapyard", "CarLot", "Junk" }
-local PROMPT_TAGS  = { "GaragePC", "TradingHub", "ExitGarage", "OPEN_UI" }
-local JUNKYARD_KEYS = { "yard", "junkyard", "spawn", "lot", "dealer", "stock", "inventory", "forsale", "auction" }
-
-local ZoneSet = {}
-local PromptZoneSet = {}
-
-local function isPlayerCharacter(model)
-        if model == LP.Character then return true end
-        return Players:GetPlayerFromCharacter(model) ~= nil
-end
-
-local function hasAnyTag(inst, tags)
-        for _, t in ipairs(tags) do
-                if CollectionService:HasTag(inst, t) then return true end
-        end
-        return false
-end
-
-local function buildZones()
-        ZoneSet = {}
-        PromptZoneSet = {}
-        pcall(function()
-                for _, tag in ipairs(ZONE_TAGS) do
-                        for _, inst in ipairs(CollectionService:GetTagged(tag)) do
-                                ZoneSet[inst] = true
-                                local p = inst.Parent
-                                while p and p ~= Workspace do
-                                        ZoneSet[p] = true
-                                        p = p.Parent
-                                end
-                        end
-                end
-        end)
-        pcall(function()
-                for _, tag in ipairs(PROMPT_TAGS) do
-                        for _, prompt in ipairs(CollectionService:GetTagged(tag)) do
-                                local p = prompt.Parent
-                                local steps = 0
-                                while p and p ~= Workspace and steps < 5 do
-                                        PromptZoneSet[p] = true
-                                        p = p.Parent
-                                        steps = steps + 1
-                                end
-                        end
-                end
-        end)
-end
-
--- detection cascade (tags → seat → prompt text → name → catalog fuzzy)
-local function isVehicleModel(model)
-        -- primary: CollectionService tags
-        if hasAnyTag(model, VEHICLE_TAGS) then return true end
-        -- secondary: VehicleSeat / DriveSeat in direct children
-        for _, ch in ipairs(model:GetChildren()) do
-                if ch:IsA("VehicleSeat") or ch.Name == "DriveSeat" then return true end
-                if ch:IsA("ProximityPrompt") then
-                        local at = string.lower(ch.ActionText or "")
-                        if at:find("drive", 1, true) or at:find("buy", 1, true) or at:find("enter", 1, true) then
-                                return true
-                        end
-                end
-        end
-        -- tertiary: deep seat search
-        if model:FindFirstChildWhichIsA("VehicleSeat", true) then return true end
-        -- quaternary: name matching
-        local n = string.lower(model.Name or "")
-        if n:find("car", 1, true) or n:find("vehicle", 1, true) or n:find("truck", 1, true) then
-                return true
-        end
-        local nn = norm(model.Name)
-        if NameToSlug[nn] then return true end
-        for slug, info in pairs(CATALOG) do
-                if #nn > 3 then
-                        if nn:find(norm(slug), 1, true) or nn:find(norm(info.name), 1, true) then
-                                return true
-                        end
-                end
-        end
-        return false
-end
-
--- identification (attributes → StringValue/ObjectValue → name → fuzzy)
-local function identifyVehicle(model)
-        for _, key in ipairs({ "CarId", "Slug", "Type", "Id", "VehicleId", "Model", "Car", "Name", "Vehicle" }) do
-                local v = model:GetAttribute(key)
-                if safeType(v) == "string" then
-                        local s = SlugIndex[v] and v or NameToSlug[norm(v)]
-                        if s then return s end
-                end
-        end
-        for _, desc in ipairs(model:GetDescendants()) do
-                if desc:IsA("StringValue") or desc:IsA("ObjectValue") then
-                        local val = desc.Value
-                        local s
-                        if safeType(val) == "string" then
-                                s = SlugIndex[val] and val or NameToSlug[norm(val)]
-                        elseif safeType(val) == "Instance" then
-                                s = SlugIndex[val.Name] and val.Name or NameToSlug[norm(val.Name)]
-                        end
-                        if s then return s end
-                end
-        end
-        local n = norm(model.Name)
-        if NameToSlug[n] then return NameToSlug[n] end
-        local bestSlug, bestLen = nil, 0
-        for slug, info in pairs(CATALOG) do
-                local ns, nm = norm(slug), norm(info.name)
-                if #ns > bestLen and n:find(ns, 1, true) then
-                        bestSlug, bestLen = slug, #ns
-                end
-                if #nm > bestLen and n:find(nm, 1, true) then
-                        bestSlug, bestLen = slug, #nm
-                end
-        end
-        return bestSlug
-end
-
-local function getRoot(model)
-        local root = model.PrimaryPart
-        if root and root:IsA("BasePart") and root.Parent then return root end
-        local driveSeat = model:FindFirstChild("DriveSeat")
-        if driveSeat and driveSeat:IsA("BasePart") then return driveSeat end
-        root = model:FindFirstChildWhichIsA("BasePart", true)
-        if root and root.Parent then return root end
-        return nil
-end
-
-local function isInJunkyard(model)
-        local p, steps = model, 0
-        while p and p ~= Workspace and steps < 6 do
-                if ZoneSet[p] or PromptZoneSet[p] then return true end
-                local pn = string.lower(p.Name or "")
-                for _, kw in ipairs(JUNKYARD_KEYS) do
-                        if pn:find(kw, 1, true) then return true end
-                end
-                if p:GetAttribute("Junkyard") == true
-                or p:GetAttribute("ForSale") == true
-                or p:GetAttribute("Buyable") == true then
-                        return true
-                end
-                p = p.Parent
-                steps = steps + 1
-        end
-        for _, key in ipairs({ "ForSale", "Buyable", "Junkyard", "Stock" }) do
-                if model:GetAttribute(key) == true then return true end
-        end
-        local price = model:GetAttribute("Price") or model:GetAttribute("ForSalePrice")
-        if safeType(price) == "number" and price > 0 then return true end
-        return false
-end
-
-local function detectOwned(model)
-        local p, steps = model, 0
-        local myName = string.lower(LP.Name or "")
-        local myId = tostring(LP.UserId)
-        while p and p ~= Workspace and steps < 8 do
-                local n = string.lower(p.Name or "")
-                if #myName > 2 and n:find(myName, 1, true) then return true end
-                if n:find(myId, 1, true) then return true end
-                local owner = p:GetAttribute("Owner")
-                if owner == LP.UserId or owner == LP.Name then return true end
-                p = p.Parent
-                steps = steps + 1
-        end
-        return false
-end
-
-local function makeEntry(model, slug)
-        local info = slug and SlugIndex[slug] or nil
-        local tier = info and info.tier or 0
-        return {
-                model = model,
-                slug = slug,
-                tier = tier,
-                name = info and info.name or (model.Name ~= "" and model.Name or "Unknown Vehicle"),
-                price = info and info.price or 0,
-                engine = info and info.engine or nil,
-                profit = info and info.profit or nil,
-                image = info and info.image or nil,
-                color = TIER_COLOR[tier] or TIER_COLOR[0],
-                weight = WEIGHTS[slug],
-                root = nil,
-                seat = model:FindFirstChildWhichIsA("VehicleSeat", true),
-                dist = math.huge,
-                yard = false,
-                status = "UNKNOWN",
-                reason = "",
-                owned = false,
-                lastMove = 0,
-                hl = nil,
-                bb = nil,
-                lbl = nil,
-        }
-end
-
-local function tryRegister(inst)
-        if not Alive then return end
-        pcall(function()
-                if not inst:IsA("Model") then return end
-                if Tracked[inst] or isPlayerCharacter(inst) then return end
-                if isVehicleModel(inst) then
-                        local root = getRoot(inst)
-                        if root then
-                                Tracked[inst] = makeEntry(inst, identifyVehicle(inst))
-                                Tracked[inst].root = root
-                        end
-                end
-        end)
-end
-
-local function destroyESP(e)
-        if e.hl then
-                pcall(function() e.hl:Destroy() end)
-                e.hl = nil
-        end
-        if e.bb then
-                pcall(function() e.bb:Destroy() end)
-                e.bb = nil
-                e.lbl = nil
-        end
-end
-
-local function pushNotification(title, detail, kind)
-        Notifications[#Notifications + 1] = {
-                title = title,
-                detail = detail,
-                kind = kind or "System",
-                time = nowHM(),
-        }
-        if #Notifications > 12 then
-                table.remove(Notifications, 1)
-        end
-end
-
--- status machine
-local function computeStatus(e, now)
-        local seat = e.seat
-        if seat and seat.Parent and seat.Occupant then
-                return "OCCUPIED", "seat in use"
-        end
-        local root = e.root
-        if root and root.Parent then
-                local v = root.AssemblyLinearVelocity.Magnitude
-                if v > 2 then
-                        e.lastMove = now
-                        return "MOVING", "in motion"
-                end
-                if now - (e.lastMove or 0) < 1.5 then
-                        return "SETTLING", "recently moved"
-                end
-        end
-        return "PARKED", "stationary"
-end
-
--- balance + stats: this game has NO leaderstats — the real numbers live in
--- the PlayerProfile replica (ReplicaService) that the game replicates to
--- every client: Data.Economy.Money, Data.Profile.XP, Data.RaceWins,
--- Data.DragWins. We hook ReplicaClient.OnNew("PlayerProfile") which fires
--- immediately for the already-registered replica. leaderstats and player
--- attributes stay as generic fallbacks for other games.
-local ProfileRep = nil        -- live PlayerProfile replica table
-local ProfileHookTries = 0
-
-local function profileField(n)
-        if not ProfileRep then return nil end
-        local d = ProfileRep.Data
-        if safeType(d) ~= "table" then return nil end
-        local v
-        if n == "Money" or n == "Cash" or n == "Balance" or n == "Coins" or n == "Funds" then
-                if safeType(d.Economy) == "table" then v = d.Economy.Money end
-        elseif n == "XP" then
-                if safeType(d.Profile) == "table" then v = d.Profile.XP end
-        elseif n == "RaceWins" or n == "DragWins" then
-                v = d[n]
-        else
-                if safeType(d.Profile) == "table" then v = d.Profile[n] end
-                if v == nil and safeType(d.Economy) == "table" then v = d.Economy[n] end
-        end
-        if safeType(v) == "number" then return v end
-        return nil
-end
-
-local function readStat(names)
-        -- 1 · live PlayerProfile replica (this game's real source)
-        for _, n in ipairs(names) do
-                local v = profileField(n)
-                if v ~= nil then
-                        return v, "profile." .. n
-                end
-        end
-        -- 2 · leaderstats (generic fallback for other games)
-        local ls = LP:FindFirstChild("leaderstats")
-        if ls then
-                for _, v in ipairs(ls:GetChildren()) do
-                        if v:IsA("IntValue") or v:IsA("NumberValue") then
-                                for _, n in ipairs(names) do
-                                        if string.lower(v.Name) == string.lower(n) then
-                                                return v.Value, "leaderstats." .. v.Name
-                                        end
-                                end
-                        end
-                end
-        end
-        -- 3 · player attributes
-        for _, n in ipairs(names) do
-                local a = LP:GetAttribute(n)
-                if safeType(a) == "number" then
-                        return a, "attribute " .. n
-                end
-        end
-        return nil, nil
-end
-
-local function readBalance()
-        return readStat({ "Cash", "Money", "Balance", "Coins", "Funds" })
-end
-
--- attach the profile hook (bounded retries; called from refreshData)
-local function hookProfileReplica()
-        if ProfileRep or not Alive or ProfileHookTries >= 8 then return end
-        ProfileHookTries = ProfileHookTries + 1
-        pcall(function()
-                local shared = ReplicatedStorage:WaitForChild("Shared", 5)
-                if not shared then return end
-                local libs = shared:WaitForChild("Libs", 3)
-                if not libs then return end
-                local rc = require(libs:WaitForChild("ReplicaClient", 5))
-                if safeType(rc) ~= "table" or safeType(rc.OnNew) ~= "function" then return end
-                -- ReplicaToken lives in the PlayerProfileSchema module; the
-                -- shipped game uses "PlayerProfile"
-                local token = "PlayerProfile"
-                pcall(function()
-                        local prof = shared:FindFirstChild("Data")
-                        prof = prof and prof:FindFirstChild("Profiles")
-                        prof = prof and prof:FindFirstChild("PlayerProfileSchema")
-                        if prof then
-                                local schema = require(prof)
-                                if safeType(schema) == "table" and safeType(schema.ReplicaToken) == "string" then
-                                        token = schema.ReplicaToken
-                                end
-                        end
-                end)
-                rc.OnNew(token, function(replica)
-                        if safeType(replica) == "table" and safeType(replica.Data) == "table" then
-                                ProfileRep = replica
-                        end
-                end)
-        end)
-end
-
---═════════════════════════════════════════════════════════════════════════
--- ESP label text
---═════════════════════════════════════════════════════════════════════════
-local buildLabelText
-local function buildLabelTextImpl(e)
-        local f = Config.fields
-        local parts = {}
-        if f.name then parts[#parts + 1] = e.name end
-        if f.tier then parts[#parts + 1] = "T" .. e.tier end
-        if f.price and e.price > 0 then parts[#parts + 1] = fmtPrice(e.price) end
-        if f.weight then
-                parts[#parts + 1] = "W:" .. (e.weight and string.format("%.3f", e.weight) or "?")
-        end
-        if f.distance then parts[#parts + 1] = fmtDist(e.dist) end
-        if f.buyability then
-                parts[#parts + 1] = "(" .. (e.reason ~= "" and e.reason or e.status) .. ")"
-        end
-        if f.sell and e.price > 0 then parts[#parts + 1] = "sell " .. fmtPrice(e.price) end
-        if f.profit and e.profit then
-                parts[#parts + 1] = string.format("+%d%%", math.floor(e.profit * 100 + 0.5))
-        end
-        return table.concat(parts, "  ·  ")
-end
-
-function buildPreviewText()
-        local e = Vehicles[1]
-        if not e then
-                return "No vehicles tracked — label appears once a vehicle is detected."
-        end
-        return buildLabelTextImpl(e) .. "  |  pos: " .. string.lower(Config.labelPos)
-end
-
-buildLabelText = buildLabelTextImpl
-
---═════════════════════════════════════════════════════════════════════════
--- full data refresh (rescan distances / statuses / zones / stats)
---═════════════════════════════════════════════════════════════════════════
-function refreshData()
-        if not Alive then return end
-        buildZones()
-        local now = clock()
-        local char = LP.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local myPos = hrp and hrp.Position
-        local list = {}
-        local discovered = 0
-
-        for model, e in pairs(Tracked) do
-                if not model.Parent then
-                        Tracked[model] = nil
-                        SeenModels[model] = nil
-                        destroyESP(e)
-                else
-                        if not SeenModels[model] then
-                                SeenModels[model] = true
-                                if discovered < 3 then
-                                        discovered = discovered + 1
-                                        pushNotification("Vehicle discovered", e.name .. "  ·  T" .. e.tier, "Tracker")
-                                end
-                        end
-                        local root = e.root
-                        if root and root.Parent then
-                                e.dist = myPos and (root.Position - myPos).Magnitude or math.huge
-                                local status, reason = computeStatus(e, now)
-                                e.status = status
-                                e.reason = reason
-                                e.yard = isInJunkyard(model)
-                                if e.yard and e.status == "PARKED" then
-                                        e.status = "YARD"
-                                        e.reason = "junkyard listing"
-                                end
-                                e.owned = detectOwned(model)
-                                list[#list + 1] = e
-                        else
-                                local newRoot = getRoot(model)
-                                if newRoot then
-                                        e.root = newRoot
-                                        list[#list + 1] = e
-                                end
-                        end
-                end
-        end
-
-        table.sort(list, function(a, b) return a.dist < b.dist end)
-        Vehicles = list
-
-        -- stats
-        Stats.tracked = #list
-        Stats.tierCounts = { 0, 0, 0, 0, 0 }
-        for _, e in ipairs(list) do
-                if e.tier >= 1 and e.tier <= 5 then
-                        Stats.tierCounts[e.tier] = Stats.tierCounts[e.tier] + 1
-                end
-        end
-        local yard = {}
-        for _, e in ipairs(list) do
-                if e.yard and e.dist ~= math.huge then yard[#yard + 1] = e end
-        end
-        Stats.yardCount = #yard
-        Stats.junkValue = 0
-        Stats.cheapest = nil
-        for _, e in ipairs(yard) do
-                Stats.junkValue = Stats.junkValue + e.price
-                if not Stats.cheapest or e.price < Stats.cheapest.price then
-                        Stats.cheapest = e
-                end
-        end
-        Stats.avgPrice = #yard > 0 and Stats.junkValue / #yard or 0
-        -- keep attaching the profile replica in the background until it takes
-        task.spawn(function()
-                if not ProfileRep then hookProfileReplica() end
-        end)
-        local bal, src = readBalance()
-        Stats.balance = bal
-        Stats.balanceSrc = src
-        local xp, xpsrc = readStat({ "XP" })
-        Stats.xp = xp
-        Stats.xpSrc = xpsrc
-        Stats.raceWins = profileField("RaceWins")
-        Stats.dragWins = profileField("DragWins")
-        -- playtime is server-side in this game; show live session time instead
-        local pt = readStat({ "PlayTime" })
-        Stats.playtime = pt or (clock() - BOOT_TIME)
-        Stats.playtimeIsSession = (pt == nil)
-        local rank = LP:GetAttribute("Rank")
-        Stats.rank = (safeType(rank) == "number") and rank or nil
-        local garage = {}
-        for _, e in ipairs(list) do
-                if e.owned then garage[#garage + 1] = e end
-        end
-        GarageList = garage
-        GarageDetected = #garage > 0
-        local gval = 0
-        for _, e in ipairs(garage) do gval = gval + e.price end
-        Stats.garageValue = gval
-        Stats.netWorth = bal and (bal + gval) or nil
-        Stats.closest = list[1]
-        updatePreview()
-end
-
---═════════════════════════════════════════════════════════════════════════
--- ESP RENDERER (Highlights + BillboardGuis from live config)
---═════════════════════════════════════════════════════════════════════════
-local function ensureHighlight(e)
-        if e.hl and e.hl.Parent then return e.hl end
-        local hl = Instance.new("Highlight")
-        hl.Adornee = e.model
-        hl.FillTransparency = 1
-        hl.OutlineTransparency = 1
-        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        hl.Parent = PlayerGui
-        e.hl = hl
-        return hl
-end
-
-local function ensureBillboard(e)
-        if e.bb and e.bb.Parent then return e.bb end
-        local bb = Instance.new("BillboardGui")
-        bb.Adornee = e.model
-        bb.AlwaysOnTop = true
-        bb.LightInfluence = 0
-        bb.Size = UDim2.fromOffset(260, 20)
-        bb.Parent = PlayerGui
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, 0, 1, 0)
-        lbl.BackgroundTransparency = 0.35
-        lbl.BackgroundColor3 = Color3.fromRGB(8, 18, 14)
-        lbl.Font = Enum.Font.GothamBold
-        lbl.TextSize = 10
-        lbl.TextColor3 = B.dim
-        lbl.TextTruncate = Enum.TextTruncate.AtEnd
-        lbl.BorderSizePixel = 0
-        local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(0, 4)
-        c.Parent = lbl
-        lbl.Parent = bb
-        e.bb = bb
-        e.lbl = lbl
-        return bb
-end
-
-local function renderESP()
-        if not Alive or not Root.Parent then return end
-        local myPos = nil
-        local char = LP.Character
-        if char then
-                local hrp = char:FindFirstChild("HumanoidRootPart")
-                if hrp then myPos = hrp.Position end
-        end
-        local labeled = 0
-        for _, e in ipairs(Vehicles) do
-                local on = Config.espEnabled
-                if on then
-                        on = (e.tier == 0 or Config.tiers[e.tier])
-                end
-                if on then
-                        if myPos and e.root and e.root.Parent then
-                                local d = (e.root.Position - myPos).Magnitude
-                                if d > Config.maxDist then on = false end
-                        else
-                                on = false
-                        end
-                end
-                if on and Config.buyableOnly and not (e.status == "YARD" or e.status == "PARKED") then
-                        on = false
-                end
-                if on then
-                        if Config.espHighlight then
-                                local hl = ensureHighlight(e)
-                                local buyable = (e.status == "YARD" or e.status == "PARKED")
-                                hl.OutlineColor = buyable and e.color or B.dim
-                                hl.OutlineTransparency = 0.2
-                        elseif e.hl then
-                                e.hl:Destroy()
-                                e.hl = nil
-                        end
-                        if Config.espBillboard and labeled < Config.maxLabels then
-                                labeled = labeled + 1
-                                local bb = ensureBillboard(e)
-                                bb.MaxDistance = Config.maxDist
-                                local off = Vector3.new(0, 3, 0)
-                                if Config.labelPos == "Below" then
-                                        off = Vector3.new(0, -3, 0)
-                                elseif Config.labelPos == "Center" then
-                                        off = Vector3.new(0, 0, 0)
-                                end
-                                bb.StudsOffset = off
-                                e.lbl.Text = buildLabelTextImpl(e)
-                                local buyable = (e.status == "YARD" or e.status == "PARKED")
-                                e.lbl.TextColor3 = buyable and e.color or B.dim
-                        elseif e.bb then
-                                e.bb:Destroy()
-                                e.bb = nil
-                                e.lbl = nil
-                        end
-                else
-                        if e.hl then e.hl:Destroy() e.hl = nil end
-                        if e.bb then e.bb:Destroy() e.bb = nil e.lbl = nil end
-                end
-        end
-end
-
---═════════════════════════════════════════════════════════════════════════
--- TELEPORT (anti-rubberband: velocity zero + physics state + PivotTo)
---═════════════════════════════════════════════════════════════════════════
-function teleportTo(e)
-        local char = LP.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not (hum and hrp) then
-                toast("Teleport failed", "No character")
-                return
-        end
-        if not (e.root and e.root.Parent) then
-                toast("Teleport failed", "Vehicle root missing")
-                return
-        end
-        local target = CFrame.new(e.root.Position + Vector3.new(0, 7, 0))
-        local ok = pcall(function()
-                if hum.Sit then hum.Sit = false end
-                hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-                hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-                hum:ChangeState(Enum.HumanoidStateType.Physics)
-                char:PivotTo(target)
-                hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-                task.wait()
-                hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-        end)
-        if ok then
-                toast("Teleported", e.name .. "  ·  " .. fmtDist(e.dist))
-        else
-                toast("Teleport failed", "Character move rejected")
-        end
-end
-
---═════════════════════════════════════════════════════════════════════════
--- 12 · PAGE BUILDERS
---═════════════════════════════════════════════════════════════════════════
-local PageBuilders = {}
-local vehicleQuery = ""
-local vehicleSort = "distance"
-local vehicleTierFilter = "all"
-
-local function clearCanvas(cv)
-        for _, ch in ipairs(cv:GetChildren()) do
-                if not ch:IsA("UIListLayout") then
-                        ch:Destroy()
-                end
-        end
-end
-
-function rebuildPage(name)
-        local pg = Pages[name]
-        if not pg then return end
-        local keep = pg.scroll and pg.scroll.target or 0
-        clearCanvas(pg.canvas)
-        pcall(PageBuilders[name], pg.canvas)
-        local st = pg.scroll
-        if st then
-                st.target = keep
-                st.current = keep
-                st.dragging = false
-                st.dragVel = 0
-        end
-end
-
-function showPage(name)
-        if not Pages[name] then name = "dashboard" end
-        currentPage = name
-        for k, pg in pairs(Pages) do
-                pg.frame.Visible = (k == name)
-        end
-        styleNav()
-        local st = Pages[name].scroll
-        if st then
-                st.target = 0
-                st.current = 0
-        end
-        rebuildPage(name)
-end
-
---═════════════════════════════════════════════════════════════════════════
--- DASHBOARD
---═════════════════════════════════════════════════════════════════════════
-PageBuilders.dashboard = function(cv)
-        local h, _ = heroCard(cv, 1, "VEHICLE PULSE", "Live scan",
-                "Workspace vehicle tracking, deal intel and garage analytics.")
-        local pillLbl = heroPillText(h)
-        if pillLbl then
-                pillLbl.Text = "LIVE · " .. Stats.tracked .. " TRACKED"
-        end
-
-        local balStr = Stats.balance and fmtPrice(Stats.balance) or "UNAVAILABLE"
-        local balSub = Stats.balance and Stats.balanceSrc or "connecting to profile…"
-        local netStr = Stats.netWorth and fmtPrice(Stats.netWorth) or "UNAVAILABLE"
-        local netSub = Stats.netWorth and "cash + garage value" or "requires balance source"
-        local closest = Stats.closest
-        local cStr = closest and closest.name or "—"
-        local cSub = closest and (fmtDist(closest.dist) .. "  ·  T" .. closest.tier) or "no vehicles tracked"
-
-        statGrid(cv, {
-                { "BALANCE",   balStr, balSub },
-                { "NET WORTH", netStr, netSub },
-                { "TRACKED",   Stats.tracked .. " vehicles", "live scan" },
-                { "CLOSEST",   cStr, cSub },
-        }, 10)
-
-        -- junkyard access: the game's own grade data, gated by live net worth
-        sectionHead(cv, "Junkyard access", "GAME GRADE DATA", 20)
-        if #YARD_GRADES > 0 then
-                local worth = Stats.netWorth or Stats.balance
-                local yc = glassCard(cv, #YARD_GRADES * 46 + 12, 21)
-                for i, yg in ipairs(YARD_GRADES) do
-                        local row = mk(yc, "Frame", {
-                                BackgroundTransparency = 1,
-                                Size = UDim2.new(1, 0, 0, 42),
-                                LayoutOrder = i,
-                        })
-                        local icon = mk(row, "Frame", {
-                                BackgroundColor3 = B.card2,
-                                BackgroundTransparency = 0.1,
-                                Position = UDim2.fromOffset(0, 1),
-                                Size = UDim2.fromOffset(40, 40),
-                        })
-                        crn(icon, 9)
-                        strk(icon, B.line, 1, 0.25)
-                        local icUrl = imgURL(yg.icon)
-                        if icUrl then
-                                mk(icon, "ImageLabel", {
-                                        BackgroundTransparency = 1,
-                                        Size = UDim2.new(1, -6, 1, -6),
-                                        Position = UDim2.fromOffset(3, 3),
-                                        Image = icUrl,
-                                        ScaleType = Enum.ScaleType.Fit,
-                                })
-                        else
-                                label(icon, {
-                                        Text = "G" .. yg.grade,
-                                        Font = Enum.Font.GothamBlack,
-                                        TextSize = 12,
-                                        TextColor3 = B.muted,
-                                        Size = UDim2.new(1, 0, 1, 0),
-                                        TextXAlignment = Enum.TextXAlignment.Center,
-                                        TextYAlignment = Enum.TextYAlignment.Center,
-                                })
-                        end
-                        local short = string.gsub(yg.name, " Junkyard$", "")
-                        label(row, {
-                                Text = string.upper(short),
-                                Font = Enum.Font.GothamBold,
-                                TextSize = 10,
-                                Position = UDim2.fromOffset(50, 3),
-                                Size = UDim2.new(1, -50 - 92, 0, 12),
-                                TextTruncate = Enum.TextTruncate.AtEnd,
-                        })
-                        local req = "net worth " .. fmtPrice(yg.networth) .. "  ·  XP " .. fmtPrice(yg.xp)
-                        if yg.fee > 0 then req = req .. "  ·  fee " .. fmtPrice(yg.fee) end
-                        label(row, {
-                                Text = req,
-                                TextSize = 8,
-                                TextColor3 = B.dim,
-                                Position = UDim2.fromOffset(50, 17),
-                                Size = UDim2.new(1, -50 - 92, 0, 10),
-                                TextTruncate = Enum.TextTruncate.AtEnd,
-                        })
-                        local unlocked
-                        if worth then
-                                unlocked = (worth >= yg.networth)
-                        end
-                        local pTxt, pCol
-                        if unlocked == nil then
-                                pTxt = "CHECK"
-                                pCol = B.amber
-                        elseif unlocked then
-                                pTxt = "UNLOCKED"
-                                pCol = B.green
-                        else
-                                pTxt = "LOCKED"
-                                pCol = B.red
-                        end
-                        local pill = mk(row, "Frame", {
-                                BackgroundColor3 = pCol:Lerp(B.card2, 0.82),
-                                AnchorPoint = Vector2.new(1, 0),
-                                Position = UDim2.new(1, 0, 0, 12),
-                                Size = UDim2.fromOffset(84, 15),
-                        })
-                        crn(pill, 5)
-                        label(pill, {
-                                Text = pTxt,
-                                Font = Enum.Font.GothamBold,
-                                TextSize = 8,
-                                TextColor3 = pCol,
-                                Size = UDim2.new(1, 0, 1, 0),
-                                TextXAlignment = Enum.TextXAlignment.Center,
-                                TextYAlignment = Enum.TextYAlignment.Center,
-                        })
-                end
-        else
-                emptyState(cv, "Junkyard grade data unavailable on this executor — the game's Shared data modules were not reachable.", 21)
-        end
-
-        sectionHead(cv, "Vehicle tracker", "NEAREST 3", 30)
-        if #Vehicles == 0 then
-                emptyState(cv, "No vehicles detected in Workspace yet. The tracker fills automatically as cars spawn.", 31)
-        else
-                for i = 1, math.min(3, #Vehicles) do
-                        vehicleCard(cv, Vehicles[i], 30 + i, openVehicleModal)
-                end
-        end
-
-        sectionHead(cv, "System capabilities", "SOURCE STATUS", 40)
-        local weightsLive = false
-        for _ in pairs(WEIGHTS) do weightsLive = true end
-        local caps = {
-                { "Vehicle tracking",   Stats.tracked > 0 and "LIVE" or "PARTIAL" },
-                { "Catalog pricing",    "LIVE" },
-                { "Catalog artwork",    "LIVE" },
-                { "Vehicle weights",    weightsLive and "LIVE" or "UNAVAILABLE" },
-                { "Junkyard grades",    #YARD_GRADES > 0 and "LIVE" or "UNAVAILABLE" },
-                { "Junkyard detection", Stats.yardCount > 0 and "LIVE" or "PARTIAL" },
-                { "Garage inventory",   GarageDetected and "LIVE" or "PARTIAL" },
-                { "Profile replica",    ProfileRep and "LIVE" or "PARTIAL" },
-                { "Player balance",     Stats.balance and "LIVE" or "PARTIAL" },
-        }
-        local capCard = glassCard(cv, #caps * 24 + 12, 41)
-        for i, c in ipairs(caps) do
-                capabilityRow(capCard, c[1], c[2], i)
-        end
-
-        sectionHead(cv, "ESP control center", "LOCAL", 50)
-        local ec = glassCard(cv, 154, 51)
-        toggleRow(ec, "espEnabled", "Vehicle ESP", "Highlight + billboard labels", 1, updatePreview)
-        previewCard(ec, 2, "CURRENT PREVIEW")
-        textButton(ec, "CONFIGURE ESP", 3, function() showPage("esp") end, "secondary")
-        sectionHead(cv, "Analytics", "TIER DISTRIBUTION", 60)
-        local ac = glassCard(cv, 88, 61)
-        barChart(ac, Stats.tierCounts, 1)
-end
-
---═════════════════════════════════════════════════════════════════════════
--- VEHICLES
---═════════════════════════════════════════════════════════════════════════
-local function filterVehicles()
-        local q = string.lower(vehicleQuery or "")
-        local tf = vehicleTierFilter
+function Utils.shallowCopy(t)
         local out = {}
-        for _, e in ipairs(Vehicles) do
-                local match = true
-                if q ~= "" then
-                        local hay = string.lower(e.name .. " t" .. e.tier .. " tier" .. e.tier)
-                        if not hay:find(q, 1, true) then match = false end
-                end
-                if match and tf ~= "all" then
-                        if e.tier ~= tonumber(tf) then match = false end
-                end
-                if match then out[#out + 1] = e end
-        end
-        if vehicleSort == "name" then
-                table.sort(out, function(a, b) return string.lower(a.name) < string.lower(b.name) end)
-        elseif vehicleSort == "price" then
-                table.sort(out, function(a, b) return a.price > b.price end)
-        elseif vehicleSort == "tier" then
-                table.sort(out, function(a, b)
-                        if a.tier ~= b.tier then return a.tier > b.tier end
-                        return a.dist < b.dist
-                end)
-        else
-                table.sort(out, function(a, b) return a.dist < b.dist end)
-        end
+        for k, v in pairs(t) do out[k] = v end
         return out
 end
 
--- results list lives in its own container so search/sort only rebuild
--- the list (keeps the search box and its focus intact)
-local vehiclesListContainer = nil
-
-local function rebuildVehiclesList()
-        local cv = vehiclesListContainer
-        if not (cv and cv.Parent) then return end
-        for _, ch in ipairs(cv:GetChildren()) do
-                if not ch:IsA("UIListLayout") then ch:Destroy() end
-        end
-        local list = filterVehicles()
-        sectionHead(cv, "Results", #list .. " OF " .. Stats.tracked .. " TRACKED", 1)
-        if #list == 0 then
-                emptyState(cv, Stats.tracked == 0
-                        and "No vehicles detected in Workspace yet."
-                        or "No vehicles match this search or filter.", 2)
-        else
-                gridRows(cv, list, 3, 116, 2, function(cell, e)
-                        vehicleGridCard(cell, e, openVehicleModal)
-                end)
-        end
-end
-
-PageBuilders.vehicles = function(cv)
-        sectionHead(cv, "Vehicle navigation", "LIVE SCAN", 1)
-        searchInput(cv, 2, "Search name or tier…", vehicleQuery, function(t)
-                vehicleQuery = t
-                rebuildVehiclesList()
-        end)
-
-        -- sort segmented control (restyles itself on every change)
-        local sortRow = mk(cv, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 26),
-                LayoutOrder = 3,
-        })
-        local defs = { { "distance", "DISTANCE" }, { "name", "NAME" }, { "price", "PRICE" }, { "tier", "TIER" } }
-        local sortBtns = {}
-        local function restyleSort()
-                for i, b in ipairs(sortBtns) do
-                        local active = (vehicleSort == defs[i][1])
-                        b.BackgroundColor3 = active and T.AF or B.card2
-                        b.BackgroundTransparency = active and 0.5 or 0.1
-                        b.TextColor3 = active and T.A2 or B.muted
-                        local s = b:FindFirstChildOfClass("UIStroke")
-                        if s then s.Color = active and T.AS or B.line end
-                end
-        end
-        for i, d in ipairs(defs) do
-                local b = mk(sortRow, "TextButton", {
-                        BackgroundColor3 = (vehicleSort == d[1]) and T.AF or B.card2,
-                        BackgroundTransparency = (vehicleSort == d[1]) and 0.5 or 0.1,
-                        Position = UDim2.new((i - 1) * 0.25, 0, 0, 0),
-                        Size = UDim2.new(0.245, 0, 1, 0),
-                        Text = d[2],
-                        Font = Enum.Font.GothamBold,
-                        TextSize = 8,
-                        TextColor3 = (vehicleSort == d[1]) and T.A2 or B.muted,
-                        AutoButtonColor = false,
-                })
-                crn(b, 8)
-                strk(b, (vehicleSort == d[1]) and T.AS or B.line, 1, 0.2)
-                addHover(b, 0.04)
-                b.MouseButton1Click:Connect(function()
-                        if not tapOk() then return end
-                        vehicleSort = d[1]
-                        restyleSort()
-                        rebuildVehiclesList()
-                end)
-                sortBtns[#sortBtns + 1] = b
-        end
-
-        -- tier filter chips (ALL / T1..T5)
-        local tierRow = mk(cv, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 22),
-                LayoutOrder = 4,
-        })
-        local tierDefs = { { "all", "ALL" }, { "1", "T1" }, { "2", "T2" }, { "3", "T3" }, { "4", "T4" }, { "5", "T5" } }
-        local tierBtns = {}
-        local function restyleTier()
-                for i, b in ipairs(tierBtns) do
-                        local active = (vehicleTierFilter == tierDefs[i][1])
-                        b.BackgroundColor3 = active and T.AF or B.card2
-                        b.BackgroundTransparency = active and 0.5 or 0.1
-                        b.TextColor3 = active and T.A2 or B.muted
-                        local s = b:FindFirstChildOfClass("UIStroke")
-                        if s then s.Color = active and T.AS or B.line end
-                end
-        end
-        for i, d in ipairs(tierDefs) do
-                local b = mk(tierRow, "TextButton", {
-                        BackgroundColor3 = (vehicleTierFilter == d[1]) and T.AF or B.card2,
-                        BackgroundTransparency = (vehicleTierFilter == d[1]) and 0.5 or 0.1,
-                        Position = UDim2.new((i - 1) / 6, 0, 0, 0),
-                        Size = UDim2.new(1 / 6, -2, 1, 0),
-                        Text = d[2],
-                        Font = Enum.Font.GothamBold,
-                        TextSize = 8,
-                        TextColor3 = (vehicleTierFilter == d[1]) and T.A2 or B.muted,
-                        AutoButtonColor = false,
-                })
-                crn(b, 6)
-                strk(b, (vehicleTierFilter == d[1]) and T.AS or B.line, 1, 0.2)
-                addHover(b, 0.04)
-                b.MouseButton1Click:Connect(function()
-                        if not tapOk() then return end
-                        vehicleTierFilter = d[1]
-                        restyleTier()
-                        rebuildVehiclesList()
-                end)
-                tierBtns[#tierBtns + 1] = b
-        end
-
-        vehiclesListContainer = mk(cv, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 0),
-                AutomaticSize = Enum.AutomaticSize.Y,
-                LayoutOrder = 5,
-        })
-        mk(vehiclesListContainer, "UIListLayout", {
-                Padding = UDim.new(0, 8),
-                SortOrder = Enum.SortOrder.LayoutOrder,
-        })
-        rebuildVehiclesList()
-end
-
---═════════════════════════════════════════════════════════════════════════
--- DEALS
---═════════════════════════════════════════════════════════════════════════
-PageBuilders.deals = function(cv)
-        sectionHead(cv, "Deal intelligence", "JUNKYARD LIVE", 1)
-        local cheapName = Stats.cheapest and Stats.cheapest.name or "no listings"
-        local cheapSub = Stats.cheapest and fmtPrice(Stats.cheapest.price) or "junkyard empty"
-        statGrid(cv, {
-                { "CANDIDATES", Stats.yardCount .. " vehicles", "junkyard listings" },
-                { "TOTAL VALUE", fmtPrice(Stats.junkValue), "listing prices" },
-                { "CHEAPEST",   cheapName, cheapSub },
-                { "AVG PRICE",  Stats.avgPrice > 0 and fmtPrice(Stats.avgPrice) or "no listings", "mean listing" },
-        }, 2)
-
-        sectionHead(cv, "Featured opportunity", "HIGHEST VALUE", 10)
-        local featured = nil
-        for _, e in ipairs(Vehicles) do
-                if e.yard and e.dist ~= math.huge then
-                        if not featured or e.price > featured.price then featured = e end
-                end
-        end
-        if featured then
-                local fc = glassCard(cv, 118, 11)
-                local headRow = mk(fc, "Frame", {
-                        BackgroundTransparency = 1,
-                        Size = UDim2.new(1, 0, 0, 52),
-                        LayoutOrder = 1,
-                })
-                local art = mk(headRow, "Frame", {
-                        BackgroundColor3 = featured.color:Lerp(B.card2, 0.78),
-                        Position = UDim2.fromOffset(0, 2),
-                        Size = UDim2.fromOffset(84, 46),
-                })
-                crn(art, 9)
-                local fUrl = imgURL(Config.vehicleImages and featured.image or nil)
-                if fUrl then
-                        mk(art, "ImageLabel", {
-                                BackgroundTransparency = 1,
-                                Size = UDim2.new(1, 0, 1, 0),
-                                Image = fUrl,
-                                ScaleType = Enum.ScaleType.Fit,
-                                ImageTransparency = 0.05,
-                        })
+function Conf.merge(dst, src)
+        for k, v in pairs(src) do
+                if type(v) == "table" and type(dst[k]) == "table" then
+                        Conf.merge(dst[k], v)
                 else
-                        label(art, {
-                                Text = "T" .. featured.tier,
-                                Font = Enum.Font.GothamBlack,
-                                TextSize = 15,
-                                TextColor3 = featured.color,
-                                Size = UDim2.new(1, 0, 1, 0),
-                                TextXAlignment = Enum.TextXAlignment.Center,
-                                TextYAlignment = Enum.TextYAlignment.Center,
-                        })
+                        dst[k] = v
                 end
-                label(headRow, {
-                        Text = featured.name,
-                        Font = Enum.Font.GothamBold,
-                        TextSize = 12,
-                        Position = UDim2.fromOffset(94, 2),
-                        Size = UDim2.new(1, -94, 0, 14),
-                        TextTruncate = Enum.TextTruncate.AtEnd,
-                })
-                label(headRow, {
-                        Text = fmtPrice(featured.price) .. "  ·  " .. fmtDist(featured.dist) .. "  ·  " .. featured.status,
-                        TextSize = 8,
-                        TextColor3 = B.dim,
-                        Position = UDim2.fromOffset(94, 18),
-                        Size = UDim2.new(1, -94, 0, 10),
-                        TextTruncate = Enum.TextTruncate.AtEnd,
-                })
-                label(headRow, {
-                        Text = "Highest-value junkyard listing in range",
-                        TextSize = 8,
-                        TextColor3 = T.A2,
-                        Position = UDim2.fromOffset(94, 32),
-                        Size = UDim2.new(1, -94, 0, 10),
-                })
-                textButton(fc, "VIEW DETAILS", 2, function() openVehicleModal(featured) end, "secondary")
-        else
-                emptyState(cv, "No junkyard vehicles detected right now. Junkyard listings appear here when the scanner finds them.", 11)
-        end
-
-        sectionHead(cv, "Junkyard candidates", Stats.yardCount .. " LISTINGS", 20)
-        local yards = {}
-        for _, e in ipairs(Vehicles) do
-                if e.yard and e.dist ~= math.huge then yards[#yards + 1] = e end
-        end
-        table.sort(yards, function(a, b) return a.price > b.price end)
-        if #yards == 0 then
-                emptyState(cv, "No junkyard candidates in range.", 21)
-        else
-                local shown = {}
-                for i, e in ipairs(yards) do
-                        if i <= 26 then shown[#shown + 1] = e end
-                end
-                gridRows(cv, shown, 3, 116, 21, function(cell, e)
-                        vehicleGridCard(cell, e, openVehicleModal)
-                end)
         end
 end
 
---═════════════════════════════════════════════════════════════════════════
--- GARAGE
---═════════════════════════════════════════════════════════════════════════
-PageBuilders.garage = function(cv)
-        sectionHead(cv, "Garage analytics", GarageDetected and "LIVE INVENTORY" or "NO SOURCE", 1)
-        local baseSlots = (#GARAGE_GRADES > 0 and GARAGE_GRADES[1].slots or 0)
-        if baseSlots <= 0 then baseSlots = 10 end   -- fallback when game data is unreachable
-        statGrid(cv, {
-                { "STORED",     #GarageList .. " vehicles", "detected inventory" },
-                { "VALUE",      fmtPrice(Stats.garageValue), "catalog pricing" },
-                { "CAPACITY",   #GarageList .. " / " .. baseSlots, "starter garage slots" },
-                { "FREE SLOTS", tostring(math.max(0, baseSlots - #GarageList)), "open bays" },
-        }, 2)
+function Conf.save()
+        if not (HAS_WRITEFILE and HAS_READFILE) then return false end
+        local ok = pcall(function()
+                writefile(CONFIG_FILE, HttpService:JSONEncode(CONFIG))
+        end)
+        return ok
+end
 
-        sectionHead(cv, "Player profile", "LIVE REPLICA DATA", 10)
-        local pp = glassCard(cv, 144, 11)
-        miniRow(pp, "Money", Stats.balance and fmtPrice(Stats.balance) or "UNAVAILABLE", 1)
-        miniRow(pp, "XP", Stats.xp and fmtPrice(Stats.xp) or "UNAVAILABLE", 2)
-        miniRow(pp, Stats.playtimeIsSession and "Session time" or "Play time", string.format("%d min", (Stats.playtime or 0) / 60 + 0.5), 3)
-        miniRow(pp, "Race wins", Stats.raceWins ~= nil and tostring(Stats.raceWins) or "UNAVAILABLE", 4)
-        miniRow(pp, "Drag wins", Stats.dragWins ~= nil and tostring(Stats.dragWins) or "UNAVAILABLE", 5)
-        miniRow(pp, "Console rank", Stats.rank and tostring(Stats.rank) or "UNAVAILABLE", 6)
-
-        sectionHead(cv, "Garage grades", "GAME DATA", 20)
-        if #GARAGE_GRADES > 0 then
-                local gc = glassCard(cv, #GARAGE_GRADES * 46 + 12, 21)
-                for i, gg in ipairs(GARAGE_GRADES) do
-                        local row = mk(gc, "Frame", {
-                                BackgroundTransparency = 1,
-                                Size = UDim2.new(1, 0, 0, 42),
-                                LayoutOrder = i,
-                        })
-                        local icon = mk(row, "Frame", {
-                                BackgroundColor3 = B.card2,
-                                BackgroundTransparency = 0.1,
-                                Position = UDim2.fromOffset(0, 1),
-                                Size = UDim2.fromOffset(40, 40),
-                        })
-                        crn(icon, 9)
-                        strk(icon, B.line, 1, 0.25)
-                        local icUrl = imgURL(gg.icon)
-                        if icUrl then
-                                mk(icon, "ImageLabel", {
-                                        BackgroundTransparency = 1,
-                                        Size = UDim2.new(1, -6, 1, -6),
-                                        Position = UDim2.fromOffset(3, 3),
-                                        Image = icUrl,
-                                        ScaleType = Enum.ScaleType.Fit,
-                                })
-                        else
-                                label(icon, {
-                                        Text = "G" .. i,
-                                        Font = Enum.Font.GothamBlack,
-                                        TextSize = 12,
-                                        TextColor3 = B.muted,
-                                        Size = UDim2.new(1, 0, 1, 0),
-                                        TextXAlignment = Enum.TextXAlignment.Center,
-                                        TextYAlignment = Enum.TextYAlignment.Center,
-                                })
+function Conf.load()
+        CONFIG = Utils.shallowCopy(CONFIG_DEFAULT)
+        if HAS_READFILE then
+                pcall(function()
+                        local raw = readfile(CONFIG_FILE)
+                        local decoded = HttpService:JSONDecode(raw)
+                        if type(decoded) == "table" then
+                                Conf.merge(CONFIG, decoded)
+                                -- sanitize critical numeric ranges
+                                CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.25)
+                                CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 5000)
+                                CONFIG.espMaxLabels  = math.clamp(tonumber(CONFIG.espMaxLabels) or 30, 5, 100)
+                                CONFIG.notifDuration = math.clamp(tonumber(CONFIG.notifDuration) or 6, 2, 20)
+                                CONFIG.notifMax      = math.clamp(tonumber(CONFIG.notifMax) or 4, 1, 10)
                         end
-                        label(row, {
-                                Text = string.upper(gg.name),
-                                Font = Enum.Font.GothamBold,
-                                TextSize = 10,
-                                Position = UDim2.fromOffset(50, 3),
-                                Size = UDim2.new(1, -50 - 92, 0, 12),
-                                TextTruncate = Enum.TextTruncate.AtEnd,
-                        })
-                        local sub = gg.slots .. " slots  ·  " .. (gg.cost > 0 and fmtPrice(gg.cost) or "free")
-                        label(row, {
-                                Text = sub,
-                                TextSize = 8,
-                                TextColor3 = B.dim,
-                                Position = UDim2.fromOffset(50, 17),
-                                Size = UDim2.new(1, -50 - 92, 0, 10),
-                                TextTruncate = Enum.TextTruncate.AtEnd,
-                        })
-                        local afford
-                        if Stats.balance then
-                                afford = (Stats.balance >= gg.cost)
-                        end
-                        local pTxt, pCol
-                        if afford == nil then
-                                pTxt = "CHECK"
-                                pCol = B.amber
-                        elseif afford then
-                                pTxt = "AFFORDABLE"
-                                pCol = B.green
-                        else
-                                pTxt = "LOCKED"
-                                pCol = B.red
-                        end
-                        local pill = mk(row, "Frame", {
-                                BackgroundColor3 = pCol:Lerp(B.card2, 0.82),
-                                AnchorPoint = Vector2.new(1, 0),
-                                Position = UDim2.new(1, 0, 0, 12),
-                                Size = UDim2.fromOffset(84, 15),
-                        })
-                        crn(pill, 5)
-                        label(pill, {
-                                Text = pTxt,
-                                Font = Enum.Font.GothamBold,
-                                TextSize = 8,
-                                TextColor3 = pCol,
-                                Size = UDim2.new(1, 0, 1, 0),
-                                TextXAlignment = Enum.TextXAlignment.Center,
-                                TextYAlignment = Enum.TextYAlignment.Center,
-                        })
-                end
-        else
-                emptyState(cv, "Garage grade data unavailable — the game's Shared data modules were not reachable from this executor.", 21)
-        end
-
-        sectionHead(cv, "Stored vehicles", GarageDetected and "PLAYER OWNED" or "EMPTY", 30)
-        if not GarageDetected then
-                emptyState(cv, "No garage inventory detected for your player. Owned vehicles appear here once the game exposes them under your name or UserId.", 31)
-        else
-                local sorted = {}
-                for _, e in ipairs(GarageList) do sorted[#sorted + 1] = e end
-                table.sort(sorted, function(a, b) return a.price > b.price end)
-                gridRows(cv, sorted, 3, 116, 31, function(cell, e)
-                        vehicleGridCard(cell, e, openVehicleModal)
                 end)
         end
 end
 
---═════════════════════════════════════════════════════════════════════════
--- ESP
---═════════════════════════════════════════════════════════════════════════
-local onEspChanged = function() updatePreview() end
-
-PageBuilders.esp = function(cv)
-        sectionHead(cv, "ESP control center", "LOCAL CONFIG", 1)
-        local m = glassCard(cv, 114, 2)
-        toggleRow(m, "espEnabled", "Vehicle ESP", nil, 1, onEspChanged)
-        toggleRow(m, "espHighlight", "Highlight", nil, 2, onEspChanged)
-        toggleRow(m, "espBillboard", "Billboard", nil, 3, onEspChanged)
-
-        sectionHead(cv, "Display behavior", "RANGE & FILTERS", 10)
-        local d = glassCard(cv, 226, 11)
-        toggleRow(d, "buyableOnly", "Buyable only", "Show yard/parked cars only", 1, onEspChanged)
-        sliderRow(d, "maxDist", "Max distance", 50, 2000, 50, "m", 2, onEspChanged)
-        sliderRow(d, "maxLabels", "Max labels", 1, 50, 1, "", 3, onEspChanged)
-        sliderRow(d, "updateRate", "Update rate", 0.2, 5, 0.2, "s", 4, onEspChanged)
-        dropdownRow(d, "labelPos", "Label position", { "Above", "Below", "Center" }, 5, onEspChanged)
-
-        sectionHead(cv, "Visible tiers", "T1 - T5", 20)
-        local t = glassCard(cv, 182, 21)
-        for i = 1, 5 do
-                toggleRow(t, "tiers." .. i, "Tier " .. i, nil, i, onEspChanged)
-        end
-
-        sectionHead(cv, "Label information", "VISIBLE FIELDS", 30)
-        local fl = glassCard(cv, 284, 31)
-        local fieldDefs = {
-                { "fields.name", "Vehicle name" },
-                { "fields.tier", "Tier" },
-                { "fields.price", "Price" },
-                { "fields.weight", "Weight" },
-                { "fields.distance", "Distance" },
-                { "fields.buyability", "Buyability reason" },
-                { "fields.sell", "Estimated sell value" },
-                { "fields.profit", "Catalog profit" },
-        }
-        for i, fd in ipairs(fieldDefs) do
-                toggleRow(fl, fd[1], fd[2], nil, i, onEspChanged)
-        end
-
-        sectionHead(cv, "Live label preview", "UPDATES INSTANTLY", 40)
-        previewCard(cv, 41, "LIVE LABEL PREVIEW")
+function Conf.reset()
+        CONFIG = Utils.shallowCopy(CONFIG_DEFAULT)
+        Conf.save()
 end
 
---═════════════════════════════════════════════════════════════════════════
--- SETTINGS
---═════════════════════════════════════════════════════════════════════════
-PageBuilders.settings = function(cv)
-        sectionHead(cv, "Settings", "LOCAL PROFILE", 1)
-        local th = glassCard(cv, 70, 2)
-        local themeRow = mk(th, "Frame", {
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 48),
-        })
-        for i, theme in ipairs(THEMES) do
-                local selected = (Config.theme == theme.name)
-                local sw = mk(themeRow, "TextButton", {
-                        BackgroundTransparency = 1,
-                        Position = UDim2.new((i - 1) / 6, 0, 0, 0),
-                        Size = UDim2.new(1 / 6, -2, 1, 0),
-                        Text = "",
-                        AutoButtonColor = false,
-                })
-                local dot = mk(sw, "Frame", {
-                        BackgroundColor3 = theme.accent,
-                        AnchorPoint = Vector2.new(0.5, 0),
-                        Position = UDim2.new(0.5, 0, 0, 8),
-                        Size = UDim2.fromOffset(18, 18),
-                })
-                crn(dot, 9)
-                label(sw, {
-                        Text = string.upper(theme.name),
-                        TextSize = 7,
-                        TextColor3 = selected and T.A2 or B.dim,
-                        AnchorPoint = Vector2.new(0.5, 0),
-                        Position = UDim2.new(0.5, 0, 0, 32),
-                        Size = UDim2.fromOffset(56, 9),
-                        TextXAlignment = Enum.TextXAlignment.Center,
-                })
-                if selected then
-                        strk(sw, T.AS, 1, 0.1)
-                        crn(sw, 9)
-                end
-                sw.MouseButton1Click:Connect(function()
-                        if not tapOk() then return end
-                        Config.theme = theme.name
-                        applyTheme(theme.name)
-                        styleNav()
-                        rebuildPage("settings")
-                        toast("Theme applied", theme.name .. " accent")
+--]] CATALOG: 74 vehicles of Junk Mechanics (mirrors Shared.Data.Vehicles.Data)
+Cat.LIST = {
+        -- Tier 1 (7)
+        {name="Volkswald Bite Classic", tier=1, price=8500,    engine="L4",    profit=0.7,   slug="volkswald-bite-classic", image=90490327688239},
+        {name="Chevlon Sparc",           tier=1, price=9000,    engine="L4",    profit=0.7,   slug="chevy",                  image=114725225189613},
+        {name="Volkswald Vetta MK4",     tier=1, price=10500,   engine="L4",    profit=0.7,   slug="volkswagen-mk4",        image=120721031885487},
+        {name="Falcon Experian",         tier=1, price=12100,   engine="L4",    profit=0.7,   slug="expedition-2003",       image=128795353878695},
+        {name="Deep Warner",             tier=1, price=13500,   engine="L4",    profit=0.7,   slug="deep-warner",           image=125028876910625},
+        {name="Hondo Civix",             tier=1, price=14000,   engine="L4",    profit=0.7,   slug="civic",                 image=101341361938385},
+        {name="Tonyoda Camrio",          tier=1, price=16200,   engine="L4",    profit=0.65,  slug="camry",                 image=122779778427601},
+        -- Tier 2 (13)
+        {name="Chevlon Cobble",          tier=2, price=23400,   engine="L4",    profit=0.6,   slug="cobalt",                image=76773315487829},
+        {name="Avanti A4",               tier=2, price=30500,   engine="L6",    profit=0.5,   slug="audi",                  image=86405409532989},
+        {name="Bavari 320i",             tier=2, price=37700,   engine="L6",    profit=0.5,   slug="bmw-320i",              image=107687023500535},
+        {name="Sabre 900 Turbo",         tier=2, price=42000,   engine="L4",    profit=0.5,   slug="sabre-900",             image=136862615150416},
+        {name="Volkswald Golfo GTI MK7", tier=2, price=45000,   engine="L4",    profit=0.5,   slug="volkswagen-mk7",        image=110517013441078},
+        {name="Chevlon El Paso SS",      tier=2, price=47000,   engine="L6",    profit=0.4,   slug="el-paso",               image=109202376220597},
+        {name="Civix RK",               tier=2, price=48500,   engine="L6",    profit=0.5,   slug="civix-rk",              image=128300538310608},
+        {name="Minton Club S",           tier=2, price=48500,   engine="L4",    profit=0.5,   slug="cooper-s",              image=114964342762020},
+        {name="Bavari 325 E36",         tier=2, price=52700,   engine="L6",    profit=0.5,   slug="bmw-e36",               image=107687023500535},
+        {name="Mizdo Miato",             tier=2, price=52700,   engine="L4",    profit=0.5,   slug="mazda-miata-na",        image=127017023885050},
+        {name="Mizdo XR-8",              tier=2, price=52700,   engine="L6",    profit=0.5,   slug="rx8",                   image=112462250609828},
+        {name="Hondo Integral",         tier=2, price=55700,   engine="L4",    profit=0.5,   slug="hondo-integral",        image=77162175573994},
+        {name="Revolution",              tier=2, price=56500,   engine="L4",    profit=0.5,   slug="revolution",            image=90373620932824},
+        -- Tier 3 (17)
+        {name="Subari WRX",              tier=3, price=60600,   engine="L4",    profit=0.651, slug="subaru",                image=133330639153070},
+        {name="Toyoda GR Corolo",        tier=3, price=60600,   engine="L4",    profit=0.651, slug="toyota-gr-corolla",     image=133330639153070},
+        {name="Falcon Foco RS",          tier=3, price=75500,   engine="L4",    profit=0.5301,slug="ford",                  image=80578885100909},
+        {name="Falcon Stallion GT",      tier=3, price=89000,   engine="V6",    profit=0.5115,slug="mustang",               image=140379527941138},
+        {name="Falcon F-150 Thunderbolt",tier=3, price=98000,   engine="V8",    profit=0.5115,slug="falcon-f150",           image=128068819350503},
+        {name="Nitson 350Z",             tier=3, price=101800,  engine="V6",    profit=0.5115,slug="nissan",                image=87705668982270},
+        {name="Tonyoda Supro",           tier=3, price=101800,  engine="L6",    profit=0.5115,slug="toyota-supra-mk3",     image=135316111916680},
+        {name="Hondo R2000",             tier=3, price=104000,  engine="L6",    profit=0.5115,slug="s2000",                image=99128042638748},
+        {name="Leksoh IZ 350",           tier=3, price=105000,  engine="V6",    profit=0.5115,slug="lexus-is350",          image=99021790384394},
+        {name="Crylon 300 S8",           tier=3, price=113500,  engine="V6",    profit=0.5115,slug="300-srt8",             image=112022737036831},
+        {name="GRO Juzge",               tier=3, price=118000,  engine="V6",    profit=0.5115,slug="gro-juzge",            image=136037308607490},
+        {name="Chevlon Camero SS",       tier=3, price=125000,  engine="V6",    profit=0.5208,slug="camaro",               image=138218752807382},
+        {name="Cadicol BTS-5",            tier=3, price=129000,  engine="V6",    profit=0.5115,slug="cadicol-bts-5",        image=90572839940947},
+        {name="Bull Pursuit SRT 392",    tier=3, price=135000,  engine="V8",    profit=0.5115,slug="dodge-charger",        image=138858612554991},
+        {name="Bavari 346 Junk Edition", tier=3, price=150000,  engine="V6",    profit=0.5,   slug="bavari-346-je",        image=139220491744464},
+        {name="Mercer 190i",             tier=3, price=150000,  engine="V6",    profit=0.5,   slug="mercer-190i",           image=115286006625327},
+        {name="Bavari W2",               tier=3, price=175000,  engine="L6",    profit=0.4278,slug="bavaris-w2",           image=131882136824848},
+        -- Tier 4 (17)
+        {name="Chevlon Corbeta S6",      tier=4, price=167500,  engine="V8",    profit=0.55,  slug="corbeta-s6",           image=120149052347040},
+        {name="Phoenix Firehawk",        tier=4, price=167500,  engine="V8",    profit=0.55,  slug="phoenix-firehawk",      image=131209001207433},
+        {name="Anto Marto",              tier=4, price=196000,  engine="V8",    profit=0.5,   slug="aston-2018",           image=93902148470398},
+        {name="Falcon Stallion Cobra APT",tier=4,price=215000,  engine="V8",    profit=0.3,   slug="cobra-apt",            image=78033835513973},
+        {name="Bavari W4",               tier=4, price=250000,  engine="L6",    profit=0.4,   slug="bmw",                  image=123995069764888},
+        {name="Bull Pursuit R/T '70",    tier=4, price=250000,  engine="HEMI-V8-6.2L", profit=0.55, slug="pursuit-1970", image=83764934305831},
+        {name="Hondo NZX",               tier=4, price=284500,  engine="V6",    profit=0.35,  slug="honda-nsx",            image=132116860513348},
+        {name="DTX 777",                 tier=4, price=300000,  engine="V8",    profit=0.33,  slug="dtx-777",              image=92501644873753},
+        {name="Falcon Deuce Roadster",   tier=4, price=302000,  engine="V8",    profit=0.55,  slug="hot-rod",              image=71791244441157},
+        {name="Plymont Fury",            tier=4, price=302000,  engine="V8",    profit=0.55,  slug="fury",                 image=113054415306370},
+        {name="Avanti RZ K8",            tier=4, price=320000,  engine="V8",    profit=0.33,  slug="avanti-rz-k8",         image=139616388719745},
+        {name="Mercer M21",              tier=4, price=320000,  engine="V6",    profit=0.33,  slug="mercer-m21",           image=106621834811084},
+        {name="Mercer SL650",            tier=4, price=320000,  engine="V12",   profit=0.33,  slug="mercedes-sl650",      image=106621834811084},
+        {name="Deep Stormclaw",          tier=4, price=340700,  engine="V8",    profit=0.33,  slug="deep-stormclaw",       image=139579316437198},
+        {name="Nitson GR-T",             tier=4, price=394000,  engine="V6",    profit=0.33,  slug="nissan-gtr",           image=139657469813404},
+        {name="Vipz-16",                 tier=4, price=450000,  engine="V8",    profit=0.33,  slug="viper-2016",           image=121135002259948},
+        {name="Chevlon Camero Priest",   tier=4, price=525000,  engine="V8",    profit=0.56,  slug="camero-priest",        image=106235580959089},
+        -- Tier 5 (20)
+        {name="Mercer AMV TG-S",         tier=5, price=619800,  engine="V8",    profit=0.3,   slug="mercedes",             image=113460298631877},
+        {name="Falcon Stallion Cobra RT500",tier=5,price=705000,engine="V8",    profit=0.3,   slug="cobra-rt500",          image=92990563806321},
+        {name="Avanti R8",               tier=5, price=728000,  engine="V10",   profit=0.3,   slug="avanti-r8",            image=133483039634133},
+        {name="Chevlon Corbeta SR1",     tier=5, price=867500,  engine="V8",    profit=0.3,   slug="corbeta-sr1",          image=108254214896588},
+        {name="Bull Pursuit Hellhack",   tier=5, price=920000,  engine="HEMI-V8-6.2L", profit=0.33, slug="bull-pursuit-hellhack", image=136767469997056},
+        {name="Mercer Monarch GXL",      tier=5, price=930000,  engine="V8",    profit=0.4,   slug="monarch-gxl",          image=81750398967221},
+        {name="Bullhorn RT 10",          tier=5, price=1000000, engine="V10",   profit=0.25,  slug="bullhorn-rt10",        image=88970162627572},
+        {name="Loren 570Z",              tier=5, price=1050000, engine="V8",    profit=0.25,  slug="mclaren-570s",         image=81448200765568},
+        {name="Falcon TG",               tier=5, price=1250000, engine="V8",    profit=0.25,  slug="ford-gt",             image=134688016705810},
+        {name="Deep Hellhack",           tier=5, price=1345000, engine="HEMI-V8-6.2L", profit=0.15, slug="deep-hellhack", image=138615923588938},
+        {name="Leksoh LPR",              tier=5, price=1380000, engine="V10",   profit=0.25,  slug="leksoh-lpr",          image=76119580352108},
+        {name="Loren 765LZ",             tier=5, price=1450000, engine="V8",    profit=0.25,  slug="mclaren-765lt",        image=75132880839815},
+        {name="Cavaretti Pelirogo 512",  tier=5, price=1700000, engine="V12",   profit=0.2,   slug="cavaretti-512",       image=128247491578221},
+        {name="Ferdinand 119 CS",        tier=5, price=2500000, engine="L6",    profit=0.2,   slug="ferdinand-119-cs",    image=112823647797388},
+        {name="Ferdinand 119 RSR3",      tier=5, price=2500000, engine="L6",    profit=0.2,   slug="ferdinand-119-rsr3",  image=98925939951317},
+        {name="Mizdo 787B",              tier=5, price=2500000, engine="V8",    profit=0.35,  slug="mazda-787b",          image=110988801766829},
+        {name="Mordell MT900",           tier=5, price=2800000, engine="V8",    profit=0.35,  slug="mosler-mt900",         image=127370703026610},
+        {name="Pegaso Gallante SL",      tier=5, price=3428000, engine="V10",   profit=0.2,   slug="pegaso-gallante",     image=102452484051524},
+        {name="Pegaso Tornado GRO",      tier=5, price=3428000, engine="V10",   profit=0.2,   slug="pegaso-tornado-gro",  image=119086739721154},
+        {name="Mercer TK-LT",             tier=5, price=4500000, engine="V12",   profit=0.1,   slug="mercer-tk-lt",        image=108914036625515},
+}
+
+function Utils.norm(s)
+        s = tostring(s or "")
+        s = s:lower()
+        s = s:gsub("%s+", "")
+        s = s:gsub("[^%w]", "")
+        return s
+end
+
+-- Catalog indexes
+Cat.byName = {}
+Cat.byNorm = {}
+Cat.bySlug = {}
+Cat.TIER_COUNTS = {0, 0, 0, 0, 0}
+for i = 1, #Cat.LIST do
+        local e = Cat.LIST[i]
+        e.idx = i
+        e.norm = Utils.norm(e.name)
+        e.slugNorm = Utils.norm(e.slug)
+        Cat.byName[e.name] = e
+        Cat.byNorm[e.norm] = e
+        Cat.byNorm[e.slugNorm] = e
+        Cat.bySlug[e.slug] = e
+        Cat.TIER_COUNTS[e.tier] = Cat.TIER_COUNTS[e.tier] + 1
+end
+
+-- Game-owned live modules (real data sources; all optional + pcall-guarded) ----
+Cat.GameVehicles  = nil  -- Shared.Data.Vehicles.Data
+Cat.GamePricing   = nil  -- Shared.Data.Vehicles.Pricing
+Cat.GameNetworth  = nil  -- Shared.Data.Analytics.Networth
+Cat.GameJunkyards = nil  -- Shared.Data.Junk.Junkyards
+Cat.GameTierColors= nil  -- Shared.Data.Vehicles.TierColors
+do
+        local RS = game:GetService("ReplicatedStorage")
+        local function safeRequire(sharedData, path, store)
+                local ok, mod = pcall(function()
+                        local cur = sharedData
+                        for i = 1, #path do
+                                if not cur then return nil end
+                                cur = cur:WaitForChild(path[i], 5)
+                        end
+                        if not cur then return nil end
+                        return require(cur)
                 end)
+                if ok and type(mod) == "table" then store(mod) end
         end
-
-        sectionHead(cv, "Interface preferences", "LOCAL ONLY", 10)
-        local ip = glassCard(cv, 96, 11)
-        toggleRow(ip, "notifications", "Notifications", "Toasts and the event feed", 1, nil)
-        toggleRow(ip, "vehicleImages", "Catalog artwork", "Vehicle images from game data", 2, function()
-                rebuildPage(currentPage)
+        -- resolve the game's Shared.Data root ONCE (fast bail-out in any other game)
+        local ok, sharedData = pcall(function()
+                local shared = RS:FindFirstChild("Shared") or RS:WaitForChild("Shared", 4)
+                if not shared then return nil end
+                return shared:FindFirstChild("Data") or shared:WaitForChild("Data", 4)
         end)
+        if ok and sharedData then
+                safeRequire(sharedData, {"Vehicles", "Data"},     function(m) Cat.GameVehicles  = m end)
+                safeRequire(sharedData, {"Vehicles", "Pricing"},   function(m) Cat.GamePricing   = m end)
+                safeRequire(sharedData, {"Analytics", "Networth"}, function(m) Cat.GameNetworth  = m end)
+                safeRequire(sharedData, {"Junk", "Junkyards"},     function(m) Cat.GameJunkyards = m end)
+                safeRequire(sharedData, {"Vehicles", "TierColors"},function(m) Cat.GameTierColors = m end)
+        end
+end
 
-        sectionHead(cv, "Configuration management", "PERSISTENCE", 20)
-        local cm = glassCard(cv, 120, 21)
-        miniRow(cm, "Filesystem", FS_OK and "SUPPORTED" or "UNAVAILABLE", 1)
-        miniRow(cm, "Config path", FS_OK and CONFIG_FILE or "memory only", 2)
-        textButton(cm, "SAVE CONFIGURATION", 3, function()
-                local ok, msg = saveConfig()
-                if ok then
-                        toast("Configuration saved", msg)
-                else
-                        toast("Save unavailable", msg)
+-- Price straight from the game's own catalog when the module is reachable.
+function Cat.price(entry)
+        if entry then
+                if Cat.GameVehicles then
+                        local ok, v = pcall(function()
+                                local d = Cat.GameVehicles[entry.name]
+                                if type(d) == "table" and type(d.Price) == "number" then return d.Price end
+                                return nil
+                        end)
+                        if ok and type(v) == "number" then return v end
                 end
-        end, "primary")
-        textButton(cm, "RESET DEFAULTS", 4, function()
-                resetConfig()
-                applyTheme(Config.theme)
-                styleNav()
-                rebuildPage("settings")
-                toast("Defaults restored", "Save to persist")
-        end, "secondary")
-
-        sectionHead(cv, "About", "ZENX", 30)
-        local ab = glassCard(cv, 168, 31)
-        miniRow(ab, "Junkyard grades", #YARD_GRADES > 0 and (#YARD_GRADES .. " loaded" ) or "UNAVAILABLE", 1)
-        miniRow(ab, "Garage grades", #GARAGE_GRADES > 0 and (#GARAGE_GRADES .. " loaded") or "UNAVAILABLE", 2)
-        miniRow(ab, "Catalog artwork", "74 images", 3)
-        miniRow(ab, "Console rank", Stats.rank and tostring(Stats.rank) or "UNAVAILABLE", 4)
-        label(ab, {
-                Text = "ZENX Hub is a read-only client overlay for [UPD] Junk Mechanics. It scans Workspace for vehicles, matches them against the 74-car catalog (with real artwork), reads the game's live PlayerProfile replica (money / XP / race wins), its junkyard and garage grade data, and renders live dashboards, deals and ESP in a draggable script-hub window. No RemoteEvents are fired; your character only moves when you press Teleport.",
-                TextSize = 8,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(0, 2),
-                Size = UDim2.new(1, 0, 0, 60),
-                TextWrapped = true,
-                TextYAlignment = Enum.TextYAlignment.Top,
-                LayoutOrder = 5,
-        })
+                return entry.price
+        end
+        return 0
 end
 
---═════════════════════════════════════════════════════════════════════════
--- 13 · NAVIGATION (declared above as forward local, wired here)
---═════════════════════════════════════════════════════════════════════════
--- showPage / rebuildPage are already defined (see page builders section).
-
---═════════════════════════════════════════════════════════════════════════
--- 14 · MODAL SYSTEM + TOASTS
---═════════════════════════════════════════════════════════════════════════
-function openModal(title, buildFn)
-        if not Alive then return end
-        ModalTitle.Text = title
-        clearCanvas(ModalBody)
-        pcall(buildFn, ModalBody)
-        ModalScrollState.target = 0
-        ModalScrollState.current = 0
-        ModalBackdrop.Visible = true
-        ModalBackdrop.BackgroundTransparency = 1
-        TweenService:Create(ModalBackdrop, TweenInfo.new(0.15), { BackgroundTransparency = 0.6 }):Play()
-        ModalSheet.Position = UDim2.new(0.5, 0, 0.5, 48)
-        TweenService:Create(ModalSheet,
-                TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-                { Position = UDim2.new(0.5, 0, 0.5, 0) }):Play()
+-- Junkyard display names (game's own Junkyards module; static fallbacks match)
+Cat.JUNKYARD_NAMES = {
+        [1] = "Roadside Junkyard",
+        [2] = "Industrial Junkyard",
+        [3] = "Regional Junkyard",
+        [4] = "Elite Junkyard",
+}
+function Cat.junkyardName(grade)
+        if Cat.GameJunkyards then
+                local ok, name = pcall(function()
+                        local g = Cat.GameJunkyards.ByGrade and Cat.GameJunkyards.ByGrade[grade]
+                        if g and type(g.DisplayName) == "string" then return g.DisplayName end
+                        return nil
+                end)
+                if ok and type(name) == "string" then return name end
+        end
+        return Cat.JUNKYARD_NAMES[grade] or ("Junkyard " .. tostring(grade or "?"))
 end
 
-function closeModal()
-        if not ModalBackdrop.Visible then return end
-        local tw = TweenService:Create(ModalSheet,
-                TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-                { Position = UDim2.new(0.5, 0, 0.5, 52) })
-        tw:Play()
-        tw.Completed:Connect(function()
-                if ModalBackdrop.Visible then
-                        ModalBackdrop.Visible = false
+-- Tier colors (game's own TierColors module; static fallbacks match the dump)
+Cat.TIER_COLOR = {
+        [1] = Color3.fromRGB(200, 200, 200),
+        [2] = Color3.fromRGB(140, 255, 140),
+        [3] = Color3.fromRGB(120, 220, 255),
+        [4] = Color3.fromRGB(200, 140, 255),
+        [5] = Color3.fromRGB(255, 196, 80),
+}
+do
+        local ok, colors = pcall(function()
+                if not Cat.GameTierColors then return nil end
+                return Cat.GameTierColors
+        end)
+        if ok and type(colors) == "table" then
+                for tier = 1, 5 do
+                        local c = colors[tier] or colors[tostring(tier)]
+                        if typeof and typeof(c) == "Color3" then Cat.TIER_COLOR[tier] = c end
+                end
+        end
+end
+--]] PROFILE — the game's own ReplicaService player profile ----------------------
+Profile.replica     = nil
+Profile.sources     = {}   -- human-readable list of what data sources are live
+Profile.sessionMoneyBase = nil
+Profile.moneyHistory = {last = nil, earned = 0, spent = 0}
+
+function Profile.isConnected()
+        return Profile.replica ~= nil
+end
+
+-- Wire the replica. OnNew fires immediately if the replica already exists.
+function Profile.connect()
+        local ok, err = pcall(function()
+                local RS = game:GetService("ReplicatedStorage")
+                local shared = RS:WaitForChild("Shared", 8)
+                if not shared then return end
+                local libs = shared:WaitForChild("Libs", 8)
+                local profiles = shared:WaitForChild("Data", 8) and shared.Data:WaitForChild("Profiles", 8)
+                if not (libs and profiles) then return end
+                local ReplicaClient = require(libs:WaitForChild("ReplicaClient", 8))
+                local Schema = require(profiles:WaitForChild("PlayerProfileSchema", 8))
+                if not (ReplicaClient and Schema and Schema.ReplicaToken) then return end
+                bind(ReplicaClient.OnNew(Schema.ReplicaToken, function(replica)
+                        Profile.replica = replica
+                        table.insert(Profile.sources, "ReplicaClient profile (server-authoritative)")
+                        local function hook(path)
+                                pcall(function()
+                                        bind(replica:OnSet(path, function()
+                                                Main.markDataDirty()
+                                        end))
+                                end)
+                        end
+                        hook({"Economy"})
+                        hook({"Garage"})
+                        hook({"Trading"})
+                        hook({"Stats"})
+                        hook({"Profile"})
+                        local m = Profile.money()
+                        if m then Profile.moneyHistory.last = m end
+                        Main.markDataDirty()
+                end))
+        end)
+        if not ok then
+                -- fall through: UI will honestly display UNAVAILABLE for profile data
+        end
+        return ok
+end
+
+local function num(v)
+        if type(v) == "number" and v == v then return v end
+        return nil
+end
+
+function Profile.money()
+        local r = Profile.replica
+        if not r then return nil end
+        local ok, v = pcall(function()
+                local eco = r.Data and r.Data.Economy
+                if type(eco) == "table" and type(eco.Money) == "number" then return eco.Money end
+                return nil
+        end)
+        if ok then return v end
+        return nil
+end
+
+function Profile.xp()
+        local r = Profile.replica
+        if not r then return nil end
+        local ok, v = pcall(function()
+                local p = r.Data and r.Data.Profile
+                if type(p) == "table" then return num(p.XP) end
+                return nil
+        end)
+        if ok then return v end
+        return nil
+end
+
+function Profile.playTime()
+        local r = Profile.replica
+        if not r then return nil end
+        local ok, v = pcall(function()
+                local s = r.Data and r.Data.Stats
+                if type(s) == "table" then return num(s.PlayTime) end
+                return nil
+        end)
+        if ok then return v end
+        return nil
+end
+
+function Profile.carsSold()
+        local r = Profile.replica
+        if not r then return nil end
+        local ok, v = pcall(function()
+                local s = r.Data and r.Data.Stats
+                if type(s) == "table" then return num(s.CarsSold) end
+                return nil
+        end)
+        if ok then return v end
+        return nil
+end
+
+function Profile.studsDriven()
+        local r = Profile.replica
+        if not r then return nil end
+        local ok, v = pcall(function()
+                local s = r.Data and r.Data.Stats
+                if type(s) == "table" then return num(s.StudsDriven) end
+                return nil
+        end)
+        if ok then return v end
+        return nil
+end
+
+function Profile.rank()
+        local r = LocalPlayer:GetAttribute("Rank")
+        if type(r) == "number" and r > 0 then return r end
+        return nil
+end
+
+-- Owned vehicles: array of {entry, value, vehicleTable}
+-- Returns nil ONLY when the garage data source is genuinely unavailable;
+-- returns an empty array when the replica is live and you own nothing.
+function Profile.ownedVehicles()
+        local r = Profile.replica
+        if not r then return nil end
+        local out = {}
+        local hasGarageData = false
+        local ok = pcall(function()
+                local garage = r.Data and r.Data.Garage
+                if type(garage) ~= "table" then return end
+                if type(garage.Vehicles) == "table" then hasGarageData = true end
+                local list = garage.Vehicles
+                if type(list) ~= "table" then return end
+                for _, v in ipairs(list) do
+                        if type(v) == "table" and v.IsTestDrive ~= true then
+                                local vname = v.VehicleName
+                                if type(vname) == "string" then
+                                        local entry = Cat.byName[vname] or Cat.byNorm[Utils.norm(vname)]
+                                        local value = nil
+                                        if Cat.GamePricing then
+                                                local ok2, val = pcall(function()
+                                                        return Cat.GamePricing.ComputeStoredValue(vname, v)
+                                                end)
+                                                if ok2 and type(val) == "number" then value = val end
+                                        end
+                                        if value == nil and entry then value = entry.price end
+                                        if entry then
+                                                table.insert(out, {entry = entry, value = value or entry.price, data = v})
+                                        end
+                                end
+                        end
                 end
         end)
+        if not ok or not hasGarageData then return nil end
+        return out
 end
 
--- vehicle detail modal
-function openVehicleModal(e)
-        openModal(e.name, function(body)
-                -- hero artwork (the vehicle's real catalog image)
-                local mUrl = imgURL(Config.vehicleImages and e.image or nil)
-                local hero = mk(body, "Frame", {
-                        BackgroundColor3 = e.color:Lerp(B.card2, 0.75),
-                        Size = UDim2.new(1, 0, 0, 108),
-                        LayoutOrder = 0,
-                })
-                crn(hero, 12)
-                strk(hero, e.color:Lerp(B.card2, 0.4), 1, 0.3)
-                if mUrl then
-                        mk(hero, "ImageLabel", {
-                                BackgroundTransparency = 1,
-                                Size = UDim2.new(1, -12, 1, -12),
-                                Position = UDim2.fromOffset(6, 6),
-                                Image = mUrl,
-                                ScaleType = Enum.ScaleType.Fit,
-                                ImageTransparency = 0.05,
-                        })
-                else
-                        label(hero, {
-                                Text = "TIER " .. e.tier,
-                                Font = Enum.Font.GothamBlack,
-                                TextSize = 26,
-                                TextColor3 = e.color,
-                                Size = UDim2.new(1, 0, 1, 0),
-                                TextXAlignment = Enum.TextXAlignment.Center,
-                                TextYAlignment = Enum.TextYAlignment.Center,
-                        })
+function Profile.ownsAnything()
+        local r = Profile.replica
+        if not r then return false end
+        local ok, has = pcall(function()
+                local garage = r.Data and r.Data.Garage
+                if type(garage) ~= "table" then return false end
+                if type(garage.Vehicles) == "table" and #garage.Vehicles > 0 then return true end
+                local cars = r.Data.Vehicles and r.Data.Vehicles.Cars
+                if type(cars) == "table" then
+                        for _ in pairs(cars) do return true end
                 end
-                local tierPill = mk(hero, "Frame", {
-                        BackgroundColor3 = e.color:Lerp(B.card2, 0.55),
-                        AnchorPoint = Vector2.new(1, 0),
-                        Position = UDim2.new(1, -10, 0, 8),
-                        Size = UDim2.fromOffset(64, 16),
-                        ZIndex = 3,
-                })
-                crn(tierPill, 5)
-                label(tierPill, {
-                        Text = "TIER " .. e.tier,
-                        Font = Enum.Font.GothamBold,
-                        TextSize = 8,
-                        TextColor3 = e.color,
-                        Size = UDim2.new(1, 0, 1, 0),
-                        TextXAlignment = Enum.TextXAlignment.Center,
-                        TextYAlignment = Enum.TextYAlignment.Center,
-                })
-                miniRow(body, "Catalog price", fmtPrice(e.price), 1)
-                miniRow(body, "Car ID", e.slug and e.slug or "UNKNOWN", 2)
-                if e.engine then
-                        miniRow(body, "Engine", e.engine, 3)
-                end
-                if e.weight then
-                        miniRow(body, "Junk weight", string.format("%.3f", e.weight), 4)
-                end
-                miniRow(body, "Distance", fmtDist(e.dist), 5)
-                miniRow(body, "Status", e.status .. (e.reason ~= "" and ("  ·  " .. e.reason) or ""), 6)
-                miniRow(body, "Location", e.yard and "Junkyard listing" or (e.owned and "Player garage" or "Open world"), 7)
-                if e.root and e.root.Parent then
-                        textButton(body, "TELEPORT TO VEHICLE", 20, function()
-                                closeModal()
-                                teleportTo(e)
-                        end, "primary")
-                        label(body, {
-                                Text = "Teleport pivots your character above the vehicle with velocity zeroed to resist rubberbanding.",
-                                TextSize = 8,
-                                TextColor3 = B.dim,
-                                LayoutOrder = 21,
-                                Size = UDim2.new(1, 0, 0, 24),
-                                TextWrapped = true,
-                                TextYAlignment = Enum.TextYAlignment.Top,
-                        })
-                else
-                        emptyState(body, "No root part — teleport unavailable for this vehicle.", 20)
-                end
+                return false
         end)
+        if ok then return has end
+        return false
 end
 
--- notifications modal
-function openNotificationsModal()
-        openModal("Notifications", function(body)
-                if #Notifications == 0 then
-                        emptyState(body, "No notifications yet. Discoveries and system events appear here.", 1)
+function Profile.ownedGarages()
+        local r = Profile.replica
+        if not r then return nil end
+        local ok, list = pcall(function()
+                local garage = r.Data and r.Data.Garage
+                if type(garage) ~= "table" then return nil end
+                local owned = garage.OwnedGarages
+                if type(owned) ~= "table" then return nil end
+                local names = {}
+                for key, flag in pairs(owned) do
+                        if flag == true then table.insert(names, key) end
+                end
+                return names
+        end)
+        if ok then return list end
+        return nil
+end
+
+function Profile.currentGarage()
+        local r = Profile.replica
+        if not r then return nil end
+        local ok, v = pcall(function()
+                local garage = r.Data and r.Data.Garage
+                if type(garage) == "table" and type(garage.CurrentGarage) == "string" then
+                        return garage.CurrentGarage
+                end
+                return nil
+        end)
+        if ok then return v end
+        return nil
+end
+
+-- Net worth with the game's own Analytics.Networth module.
+-- Returns { total, sources = {{key,name,value}, ...} } or nil when offline.
+function Profile.netWorth()
+        local r = Profile.replica
+        if not r then return nil end
+        local out = {total = 0, sources = {}}
+        local ok = pcall(function()
+                local data = r.Data
+                if Cat.GameNetworth and Cat.GameNetworth.Sources then
+                        for _, src in ipairs(Cat.GameNetworth.Sources) do
+                                local ok2, val = pcall(function()
+                                        return math.max(0, src.Compute(data))
+                                end)
+                                if ok2 and type(val) == "number" then
+                                        out.total = out.total + val
+                                        table.insert(out.sources, {key = src.Key, name = src.Name, value = val})
+                                end
+                        end
                         return
                 end
-                for i, n in ipairs(Notifications) do
-                        local f = mk(body, "Frame", {
-                                BackgroundColor3 = B.card,
-                                BackgroundTransparency = 0.2,
-                                Size = UDim2.new(1, 0, 0, 46),
-                                LayoutOrder = i,
-                        })
-                        crn(f, 10)
-                        strk(f, B.line, 1, 0.15)
-                        label(f, {
-                                Text = n.title,
-                                Font = Enum.Font.GothamBold,
-                                TextSize = 9,
-                                Position = UDim2.fromOffset(0, 2),
-                                Size = UDim2.new(1, -70, 0, 11),
-                                TextTruncate = Enum.TextTruncate.AtEnd,
-                        })
-                        label(f, {
-                                Text = n.detail,
-                                TextSize = 8,
-                                TextColor3 = B.dim,
-                                Position = UDim2.fromOffset(0, 16),
-                                Size = UDim2.new(1, 0, 0, 10),
-                                TextTruncate = Enum.TextTruncate.AtEnd,
-                        })
-                        label(f, {
-                                Text = string.upper(n.kind) .. " · " .. n.time,
-                                TextSize = 7,
-                                TextColor3 = T.A2,
-                                AnchorPoint = Vector2.new(1, 0),
-                                Position = UDim2.new(1, 0, 0, 3),
-                                Size = UDim2.fromOffset(70, 9),
-                                TextXAlignment = Enum.TextXAlignment.Right,
-                                TextTruncate = Enum.TextTruncate.AtEnd,
-                        })
+                -- fallback (same weights, no Trade Tokens/Escrow): cash + vehicles + garages
+                local cash = Profile.money() or 0
+                local vehicles = Profile.ownedVehicles() or {}
+                local vsum = 0
+                for i = 1, #vehicles do vsum = vsum + vehicles[i].value end
+                out.total = cash + vsum
+                table.insert(out.sources, {key = "Cash", name = "Cash", value = cash})
+                table.insert(out.sources, {key = "Vehicles", name = "Vehicles", value = vsum})
+        end)
+        if not ok then return nil end
+        return out
+end
+
+-- Session money movement tracking (honest: labeled "session")
+function Profile.trackMoney()
+        local m = Profile.money()
+        if m == nil then return end
+        local h = Profile.moneyHistory
+        if h.last ~= nil and m ~= h.last then
+                local d = m - h.last
+                if d > 0 then h.earned = h.earned + d else h.spent = h.spent - d end
+                h.last = m
+        elseif h.last == nil then
+                h.last = m
+        end
+end
+
+--]] LIVE VEHICLES — the game's own "JunkVehicle" CollectionService tag ---------
+-- Attribute contract (from Shared.Data.Junk.Constants):
+--   VehicleName, JunkTier, JunkPrice, JunkChance, Grade, JunkSpawnId,
+--   JunkSpawnedAt, JunkSpawnCFrame
+LiveV.tracked = {}      -- [model] = entry-state
+LiveV.entryInstances = {} -- [catalog entry] = {models...}
+LiveV.baselineDone = false
+LiveV.notifiedSpawnIds = {}
+
+local VEHICLE_NAME_ATTR = "VehicleName"
+local TIER_ATTR = "JunkTier"
+local PRICE_ATTR = "JunkPrice"
+local GRADE_ATTR = "Grade"
+local SPAWN_ID_ATTR = "JunkSpawnId"
+local SPAWNED_AT_ATTR = "JunkSpawnedAt"
+
+function LiveV.vehicleRoot(model)
+        if not model or model.Parent == nil then return nil end
+        local ok, root = pcall(function()
+                local r = model.PrimaryPart
+                if not (r and r:IsA("BasePart")) then
+                        r = model:FindFirstChildWhichIsA("BasePart", true)
                 end
+                return r
         end)
+        if ok and root and root.Parent then return root end
+        return nil
 end
 
--- toasts (3s lifetime, fade out)
-local toastSeq = 0
-function toast(title, sub)
-        if not Config.notifications then return end
-        if not (ToastArea and ToastArea.Parent) then return end
-        toastSeq = toastSeq + 1
-        local t = mk(ToastArea, "Frame", {
-                BackgroundColor3 = Color3.fromRGB(16, 29, 44),
-                BackgroundTransparency = 0.15,
-                Size = UDim2.new(1, 0, 0, 34),
-                LayoutOrder = toastSeq,
-        })
-        crn(t, 10)
-        strk(t, T.AS, 1, 0.35)
-        local l1 = label(t, {
-                Text = title,
-                Font = Enum.Font.GothamBold,
-                TextSize = 9,
-                Position = UDim2.fromOffset(8, 5),
-                Size = UDim2.new(1, -16, 0, 11),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        local l2 = label(t, {
-                Text = (sub or "") .. "  ·  " .. nowHM(),
-                TextSize = 8,
-                TextColor3 = B.dim,
-                Position = UDim2.fromOffset(8, 19),
-                Size = UDim2.new(1, -16, 0, 10),
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        task.delay(2.7, function()
-                if not Alive or not t.Parent then return end
-                local tw = TweenService:Create(t, TweenInfo.new(0.3), { BackgroundTransparency = 1 })
-                TweenService:Create(l1, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
-                TweenService:Create(l2, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
-                tw:Play()
-                tw.Completed:Connect(function() t:Destroy() end)
+function LiveV.isOccupied(model)
+        local ok, occ = pcall(function()
+                local seat = model:FindFirstChildWhichIsA("VehicleSeat", true) or model:FindFirstChildWhichIsA("Seat", true)
+                if seat and seat.Occupant then return true end
+                return false
         end)
+        if ok then return occ end
+        return false
 end
 
---═════════════════════════════════════════════════════════════════════════
--- 15 · TOOL + KEYBINDS
---═════════════════════════════════════════════════════════════════════════
-local function createHubTool()
-        pcall(function()
-                local backpack = LP:FindFirstChildOfClass("Backpack")
-                if not backpack then return end
-                -- remove older builds' tools so exactly one icon stays
-                for _, old in ipairs({ "ZENX Hub", "ZENX Pad", "ZENX Phone" }) do
-                        local ex = backpack:FindFirstChild(old)
-                        if ex then ex:Destroy() end
-                end
-                local tool = Instance.new("Tool")
-                tool.Name = "ZENX Hub"
-                tool.RequiresHandle = false
-                tool.CanBeDropped = false
-                tool.Activated:Connect(function() togglePhone() end)
-                tool.Parent = backpack
-        end)
-end
+local function readVehicle(model)
+        if model == nil or model.Parent == nil then return nil end
+        if not (model:IsA("Model") or model:IsA("BasePart")) then return nil end
+        if Players:GetPlayerFromCharacter(model) then return nil end
+        if model == LocalPlayer.Character then return nil end
 
--- recreate the tool on respawn (0.5s delay)
-bind(LP.CharacterAdded, function()
-        task.delay(0.5, createHubTool)
-end)
+        local vname = model:GetAttribute(VEHICLE_NAME_ATTR)
+        if type(vname) ~= "string" or vname == "" then return nil end
+        local tier = model:GetAttribute(TIER_ATTR)
+        if type(tier) ~= "number" then tier = 0 end
+        tier = math.clamp(math.floor(tier), 0, 5)
 
--- keybinds: P toggles the hub, Escape hides it (modal first)
-bind(UserInputService.InputBegan, function(io, gp)
-        if io.KeyCode == Enum.KeyCode.P and not gp then
-                togglePhone()
-        elseif io.KeyCode == Enum.KeyCode.Escape then
-                if ModalBackdrop.Visible then
-                        closeModal()
-                elseif padOpen then
-                        setPhone(false)
+        local entry = Cat.byName[vname] or Cat.byNorm[Utils.norm(vname)]
+        if entry == nil then
+                -- name not in catalog: still trackable with raw data
+                entry = {name = vname, tier = tier, price = 0, engine = "?", profit = 0,
+                        slug = Utils.norm(vname), image = nil, unknown = true,
+                        norm = Utils.norm(vname), idx = 999}
+        end
+
+        local grade = model:GetAttribute(GRADE_ATTR)
+        if type(grade) ~= "number" then
+                -- resolve grade from the junkyard zone ancestor
+                local anc = model.Parent
+                local steps = 0
+                while anc and anc ~= Workspace and steps < 6 do
+                        local g = anc:GetAttribute(GRADE_ATTR)
+                        if type(g) == "number" then grade = g end
+                        anc = anc.Parent
+                        steps = steps + 1
                 end
         end
-end)
+        if type(grade) ~= "number" then grade = 0 end
 
---═════════════════════════════════════════════════════════════════════════
--- 16 · BACKGROUND LOOPS (all pcall-wrapped)
---═════════════════════════════════════════════════════════════════════════
--- clock (30s)
-task.spawn(function()
-        while Alive do
-                pcall(updateClock)
-                task.wait(30)
+        local price = model:GetAttribute(PRICE_ATTR)
+        if type(price) ~= "number" then price = Cat.price(entry) end
+
+        local spawnId = model:GetAttribute(SPAWN_ID_ATTR)
+        local spawnedAt = model:GetAttribute(SPAWNED_AT_ATTR)
+
+        return {
+                model = model,
+                entry = entry,
+                tier = entry.unknown and tier or entry.tier,
+                price = price,
+                grade = grade,
+                location = Cat.junkyardName(grade),
+                spawnId = type(spawnId) == "string" and spawnId or nil,
+                spawnedAt = type(spawnedAt) == "number" and spawnedAt or nil,
+                root = LiveV.vehicleRoot(model),
+                dist = math.huge,
+                seenAt = os.clock(),
+        }
+end
+
+function LiveV.register(model, viaEvent)
+        local info = readVehicle(model)
+        if info == nil then return end
+        if LiveV.tracked[model] then return end
+        LiveV.tracked[model] = info
+        local list = LiveV.entryInstances[info.entry]
+        if not list then
+                list = {}
+                LiveV.entryInstances[info.entry] = list
         end
-end)
+        table.insert(list, model)
 
--- live refresh (4s while the hub is open; skips re-render while typing)
-task.spawn(function()
-        while Alive do
-                task.wait(4)
+        -- Event-driven spawn notification (tiers 3-5 only, deduped by spawnId)
+        if viaEvent and LiveV.baselineDone then
+                local tier = info.tier
+                local tierKey = "notifT" .. tostring(tier)
+                if tier >= 3 and tier <= 5 and CONFIG[tierKey] == true and CONFIG.notifEnabled == true then
+                        local key = info.spawnId or (tostring(info.entry.name) .. ":" .. tostring(info.grade))
+                        if LiveV.notifiedSpawnIds[key] then return end
+                        LiveV.notifiedSpawnIds[key] = os.clock()
+                        Notif.push(info)
+                end
+        end
+end
+
+function LiveV.unregister(model)
+        local info = LiveV.tracked[model]
+        if info == nil then return end
+        LiveV.tracked[model] = nil
+        local list = LiveV.entryInstances[info.entry]
+        if list then
+                for i = #list, 1, -1 do
+                        if list[i] == model then table.remove(list, i) end
+                end
+                if #list == 0 then LiveV.entryInstances[info.entry] = nil end
+        end
+        ESPSys.remove(model)
+end
+
+function LiveV.rescan()
+        local ok = pcall(function()
+                for _, model in ipairs(CollectionService:GetTagged("JunkVehicle")) do
+                        LiveV.register(model, false)
+                end
+                -- prune models that vanished without a removal event
+                for model, info in pairs(LiveV.tracked) do
+                        if model.Parent == nil or not Workspace:IsAncestorOf(model) then
+                                LiveV.unregister(model)
+                        else
+                                -- refresh cheap dynamic fields
+                                pcall(function()
+                                        info.root = LiveV.vehicleRoot(model)
+                                        info.occupied = LiveV.isOccupied(model)
+                                        local price = model:GetAttribute(PRICE_ATTR)
+                                        if type(price) == "number" then info.price = price end
+                                end)
+                        end
+                end
+        end)
+        LiveV.baselineDone = true
+        return ok
+end
+
+-- Availability: honest, freshly validated, never inferred from old notifications
+function LiveV.availability(info)
+        if info == nil then return "NOT SPAWNED", false end
+        local model = info.model
+        if model == nil or model.Parent == nil or not Workspace:IsAncestorOf(model) then
+                return "NOT SPAWNED", false
+        end
+        if info.occupied == nil then info.occupied = LiveV.isOccupied(model) end
+        if info.occupied then return "IN USE", false end
+        return "AVAILABLE", true
+end
+
+function LiveV.instancesOf(entry)
+        local list = LiveV.entryInstances[entry]
+        if not list then return nil, 0 end
+        return list, #list
+end
+
+function LiveV.nearestInstance(entry)
+        local list = LiveV.entryInstances[entry]
+        if not list or #list == 0 then return nil end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local best, bestDist = nil, math.huge
+        for i = 1, #list do
+                local model = list[i]
+                if model.Parent ~= nil then
+                        local root = LiveV.vehicleRoot(model)
+                        if root then
+                                local d = math.huge
+                                if hrp then d = (root.Position - hrp.Position).Magnitude end
+                                if d < bestDist then best, bestDist = model, d end
+                        end
+                end
+        end
+        return best, bestDist
+end
+
+function LiveV.countByTier()
+        local counts = {0, 0, 0, 0, 0}
+        for _, info in pairs(LiveV.tracked) do
+                if info.tier >= 1 and info.tier <= 5 then
+                        counts[info.tier] = counts[info.tier] + 1
+                end
+        end
+        return counts
+end
+
+-- Teleport: validated, re-validated, anti-rubberband re-assert (PivotTo)
+local function tpFail(msg)
+        Main.toast(msg, "error")
+        return false, msg
+end
+function LiveV.teleportTo(entry)
+        if entry == nil then return tpFail("No vehicle selected.") end
+        LiveV.rescan()
+        local model = LiveV.nearestInstance(entry)
+        if model == nil then
+                return tpFail(entry.name .. " is not currently in the world.")
+        end
+        local root = LiveV.vehicleRoot(model)
+        if root == nil then
+                return tpFail("Vehicle root no longer exists (stale reference).")
+        end
+        if not Workspace:IsAncestorOf(root) then
+                return tpFail("Destination is outside the workspace.")
+        end
+        local char = LocalPlayer.Character
+        if not char then return tpFail("Your character is not spawned.") end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not (hrp and hum and hum.Health > 0) then
+                return tpFail("Your character is not alive.")
+        end
+
+        local dest = root.CFrame + Vector3.new(0, 5, 0)
+        local function apply()
+                char:PivotTo(dest)
                 pcall(function()
-                        if padOpen and Root.Parent then
-                                refreshData()
-                                local typing = false
-                                pcall(function() typing = (UserInputService:GetFocusedTextBox() ~= nil) end)
-                                if not typing then
-                                        rebuildPage(currentPage)
+                        for _, part in ipairs(char:GetDescendants()) do
+                                if part:IsA("BasePart") then
+                                        part.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                                        part.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
                                 end
                         end
                 end)
         end
-end)
+        apply()
+        -- anti-rubberband: re-assert twice shortly after
+        task.delay(0.25, function()
+                if alive and model.Parent ~= nil and char.Parent ~= nil then apply() end
+        end)
+        task.delay(0.6, function()
+                if alive and model.Parent ~= nil and char.Parent ~= nil then apply() end
+        end)
 
--- ESP render loop (config update rate, 0.2s - 5s)
-task.spawn(function()
-        while Alive do
-                local w = 1
-                pcall(function() w = math.clamp(Config.updateRate, 0.2, 5) end)
-                task.wait(w)
-                pcall(renderESP)
+        local info = LiveV.tracked[model]
+        local where = info and info.location or "?"
+        Main.toast(("Teleported to %s — %s"):format(entry.name, where), "success")
+        LiveV.rescan()
+        if Pages.refreshTeleportStatuses then Pages.refreshTeleportStatuses() end
+        return true, nil
+end
+--]] THEME -----------------------------------------------------------------------
+Comp.T = {
+        BG        = Color3.fromRGB(10, 7, 18),    -- deep black-violet window
+        BG2       = Color3.fromRGB(8, 5, 15),      -- sidebar
+        CARD      = Color3.fromRGB(18, 13, 32),   -- deep navy card
+        CARD_H    = Color3.fromRGB(25, 17, 44),
+        STROKE    = Color3.fromRGB(44, 33, 70),
+        TEXT      = Color3.fromRGB(235, 231, 247),
+        MUTED     = Color3.fromRGB(141, 132, 165),
+        FAINT     = Color3.fromRGB(95, 88, 118),
+        GOOD      = Color3.fromRGB(52, 211, 153),
+        BAD       = Color3.fromRGB(248, 113, 113),
+        WARN      = Color3.fromRGB(250, 204, 21),
+        WHITE     = Color3.fromRGB(255, 255, 255),
+        ACCENTS = {
+                violet  = {Color3.fromRGB(139, 92, 246),  Color3.fromRGB(167, 139, 250)},
+                blue    = {Color3.fromRGB(59, 130, 246),  Color3.fromRGB(96, 165, 250)},
+                crimson = {Color3.fromRGB(225, 29, 72),   Color3.fromRGB(251, 113, 133)},
+                emerald = {Color3.fromRGB(16, 185, 129),  Color3.fromRGB(52, 211, 153)},
+        },
+}
+function Comp.accent()
+        local a = Comp.T.ACCENTS[CONFIG.accent] or Comp.T.ACCENTS.violet
+        return a[1], a[2]
+end
+
+-- Instance construction helpers -------------------------------------------------
+function Comp.mk(className, props, parent)
+        local inst = Instance.new(className)
+        if props then
+                for k, v in pairs(props) do
+                        if k ~= "Parent" then inst[k] = v end
+                end
         end
-end)
+        if parent then inst.Parent = parent end
+        return inst
+end
+function Comp.corner(r, parent)
+        return Comp.mk("UICorner", {CornerRadius = UDim.new(0, r or 10)}, parent)
+end
+function Comp.stroke(color, transparency, thickness, parent)
+        return Comp.mk("UIStroke", {
+                Color = color or Comp.T.STROKE,
+                Transparency = transparency or 0,
+                Thickness = thickness or 1,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        }, parent)
+end
+function Comp.padding(px, parent)
+        return Comp.mk("UIPadding", {
+                PaddingTop = UDim.new(0, px), PaddingBottom = UDim.new(0, px),
+                PaddingLeft = UDim.new(0, px), PaddingRight = UDim.new(0, px),
+        }, parent)
+end
+function Comp.gradient(c1, c2, rot, parent)
+        return Comp.mk("UIGradient", {
+                Color = ColorSequence.new(c1, c2), Rotation = rot or 90,
+        }, parent)
+end
+function Comp.hoverable(frame, normalColor, hoverColor)
+        frame.BackgroundColor3 = normalColor
+        frame.MouseEnter:Connect(function() frame.BackgroundColor3 = hoverColor end)
+        frame.MouseLeave:Connect(function() frame.BackgroundColor3 = normalColor end)
+end
 
--- live registration / unregistration of models
-bind(Workspace.DescendantAdded, function(inst)
-        task.defer(tryRegister, inst)
-end)
-bind(Workspace.DescendantRemoving, function(inst)
-        local e = Tracked[inst]
-        if e then
-                Tracked[inst] = nil
-                SeenModels[inst] = nil
-                destroyESP(e)
+-- Config-change plumbing ----------------------------------------------------------
+Comp.onChange = {}   -- key -> array of callbacks
+function Comp.onConfigChanged(key, fn)
+        if not Comp.onChange[key] then Comp.onChange[key] = {} end
+        table.insert(Comp.onChange[key], fn)
+end
+function Comp.fire(key, value)
+        local list = Comp.onChange[key]
+        if list then
+                for i = 1, #list do
+                        pcall(list[i], value)
+                end
         end
-end)
+end
+function Comp.set(key, value, doSave)
+        CONFIG[key] = value
+        if doSave ~= false then Conf.save() end
+        Comp.fire(key, value)
+end
 
---═════════════════════════════════════════════════════════════════════════
--- 17 · STARTUP
---═════════════════════════════════════════════════════════════════════════
-updateClock()
+--] COMPONENTS (the required component system) --------------------------------------
 
--- initial full scan (capped for large maps)
-pcall(function()
-        local all = Workspace:GetDescendants()
-        local n = #all
-        if n > 80000 then n = 80000 end
-        for i = 1, n do
-                local inst = all[i]
-                if inst:IsA("Model") and not Tracked[inst] and not isPlayerCharacter(inst) then
-                        if isVehicleModel(inst) then
-                                local root = getRoot(inst)
-                                if root then
-                                        local entry = makeEntry(inst, identifyVehicle(inst))
-                                        entry.root = root
-                                        Tracked[inst] = entry
+-- createCard(parent, height, order) -> Frame
+function Comp.createCard(parent, height, order)
+        local card = Comp.mk("Frame", {
+                Name = "Card",
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, height),
+                LayoutOrder = order or 0,
+        }, parent)
+        Comp.corner(12, card)
+        Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
+        Comp.padding(12, card)
+        return card
+end
+
+-- createSectionHeader(parent, title, subtitle, order) -> Frame
+function Comp.createSectionHeader(parent, title, subtitle, order)
+        local head = Comp.mk("Frame", {
+                Name = "SectionHeader",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, subtitle and 42 or 30),
+                LayoutOrder = order or 0,
+        }, parent)
+        local bar = Comp.mk("Frame", {
+                BackgroundColor3 = Comp.accent(),
+                Size = UDim2.new(0, 4, 0, subtitle and 26 or 18),
+                Position = UDim2.new(0, 0, 0, 3),
+                BorderSizePixel = 0,
+        }, head)
+        Comp.corner(2, bar)
+        Comp.mk("TextLabel", {
+                Name = "Title",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 14, 0, 0),
+                Size = UDim2.new(1, -14, 0, subtitle and 20 or 18),
+                Font = Enum.Font.GothamBold,
+                Text = title,
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 16,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, head)
+        if subtitle then
+                Comp.mk("TextLabel", {
+                        Name = "Subtitle",
+                        BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 14, 0, 20),
+                        Size = UDim2.new(1, -14, 0, 16),
+                        Font = Enum.Font.Gotham,
+                        Text = subtitle,
+                        TextColor3 = Comp.T.MUTED,
+                        TextSize = 12,
+                        TextXAlignment = Enum.TextXAlignment.Left,
+                }, head)
+        end
+        return head
+end
+
+-- createStatCard(parent, label, value, description, icon, order) -> handle
+function Comp.createStatCard(parent, label, value, description, icon, order)
+        local card = Comp.mk("Frame", {
+                Name = "StatCard",
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 92),
+                LayoutOrder = order or 0,
+                ClipsDescendants = true,
+        }, parent)
+        Comp.corner(12, card)
+        Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
+        Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
+
+        local iconBox = Comp.mk("Frame", {
+                Name = "Icon",
+                BackgroundColor3 = Comp.T.CARD_H,
+                Position = UDim2.new(0, 12, 0, 12),
+                Size = UDim2.new(0, 44, 0, 44),
+                BorderSizePixel = 0,
+        }, card)
+        Comp.corner(10, iconBox)
+        Comp.gradient(Comp.accent(), Comp.T.CARD_H, 135, iconBox)
+        Comp.mk("TextLabel", {
+                Name = "IconGlyph",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = icon or "*",
+                TextColor3 = Comp.T.WHITE,
+                TextSize = 18,
+        }, iconBox)
+
+        Comp.mk("TextLabel", {
+                Name = "Label",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 68, 0, 14),
+                Size = UDim2.new(1, -80, 0, 14),
+                Font = Enum.Font.Gotham,
+                Text = (label or "STAT"):upper(),
+                TextColor3 = Comp.T.MUTED,
+                TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, card)
+        local valueLabel = Comp.mk("TextLabel", {
+                Name = "Value",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 68, 0, 30),
+                Size = UDim2.new(1, -80, 0, 26),
+                Font = Enum.Font.GothamBold,
+                Text = value or "UNAVAILABLE",
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 20,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+        Comp.mk("TextLabel", {
+                Name = "Description",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 68, 0, 58),
+                Size = UDim2.new(1, -80, 0, 14),
+                Font = Enum.Font.Gotham,
+                Text = description or "",
+                TextColor3 = Comp.T.FAINT,
+                TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+
+        local handle = {
+                frame = card,
+                setValue = function(v, color)
+                        valueLabel.Text = v
+                        valueLabel.TextColor3 = color or Comp.T.TEXT
+                end,
+                setDescription = function(d)
+                        card.Description.Text = d
+                end,
+                setClick = function(fn)
+                        card.InputBegan:Connect(function(io)
+                                if io.UserInputType == Enum.UserInputType.MouseButton1
+                                        or io.UserInputType == Enum.UserInputType.Touch then
+                                        pcall(fn)
+                                end
+                        end)
+                end,
+        }
+        return handle
+end
+
+-- createToggle(parent, key, title, description) -> handle
+function Comp.createToggle(parent, key, title, description)
+        local row = Comp.mk("Frame", {
+                Name = "Toggle_" .. key,
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, description and 62 or 50),
+                LayoutOrder = 0,
+        }, parent)
+        Comp.corner(10, row)
+        Comp.stroke(Comp.T.STROKE, 0.25, 1, row)
+        Comp.padding(12, row)
+
+        Comp.mk("TextLabel", {
+                Name = "Title",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, -74, 0, 16),
+                Position = UDim2.new(0, 0, 0, description and 12 or 0),
+                Font = Enum.Font.GothamMedium,
+                Text = title,
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, row)
+        if description then
+                Comp.mk("TextLabel", {
+                        Name = "Description",
+                        BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 0, 0, 30),
+                        Size = UDim2.new(1, -74, 0, 26),
+                        Font = Enum.Font.Gotham,
+                        Text = description,
+                        TextColor3 = Comp.T.MUTED,
+                        TextSize = 11,
+                        TextXAlignment = Enum.TextXAlignment.Left,
+                        TextWrapped = true,
+                }, row)
+        end
+
+        local pill = Comp.mk("TextButton", {
+                Name = "Pill",
+                AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H,
+                BorderSizePixel = 0,
+                Position = UDim2.new(1, -48, 0, description and 19 or 13),
+                Size = UDim2.new(0, 44, 0, 24),
+                Text = "",
+        }, row)
+        Comp.corner(12, pill)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, pill)
+        local knob = Comp.mk("Frame", {
+                Name = "Knob",
+                BackgroundColor3 = Comp.T.FAINT,
+                BorderSizePixel = 0,
+                Size = UDim2.new(0, 18, 0, 18),
+                Position = UDim2.new(0, 3, 0, 3),
+        }, pill)
+        Comp.corner(9, knob)
+
+        local handle = {}
+        local function render()
+                local on = CONFIG[key] == true
+                pill.BackgroundColor3 = on and Comp.accent() or Comp.T.CARD_H
+                knob.BackgroundColor3 = on and Comp.T.WHITE or Comp.T.FAINT
+                knob.Position = UDim2.new(on and 1 or 0, on and -21 or 3, 0, 3)
+        end
+        render()
+        handle.render = render
+
+        pill.MouseButton1Click:Connect(function()
+                local on = not (CONFIG[key] == true)
+                Comp.set(key, on)
+                render()
+                if CONFIG.animations then
+                        local tw = TweenService:Create(knob, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+                                {Position = UDim2.new(on and 1 or 0, on and -21 or 3, 0, 3)})
+                        tw:Play()
+                end
+        end)
+        -- keep multiple instances of the same key in sync
+        Comp.onConfigChanged(key, render)
+        handle.row = row
+        handle.set = render
+        return handle
+end
+
+-- createSlider(parent, key, minimum, maximum, step, title, fmt, callback) -> handle
+function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, callback)
+        local row = Comp.mk("Frame", {
+                Name = "Slider_" .. key,
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 78),
+        }, parent)
+        Comp.corner(10, row)
+        Comp.stroke(Comp.T.STROKE, 0.25, 1, row)
+        Comp.padding(12, row)
+
+        local value = tonumber(CONFIG[key]) or minimum
+        if value < minimum then value = minimum end
+        if value > maximum then value = maximum end
+
+        local valueLabel = Comp.mk("TextLabel", {
+                Name = "Value",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(0, 90, 0, 16),
+                Position = UDim2.new(1, -90, 0, 0),
+                Font = Enum.Font.GothamBold,
+                Text = "",
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Right,
+        }, row)
+        Comp.mk("TextLabel", {
+                Name = "Title",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, -100, 0, 16),
+                Font = Enum.Font.GothamMedium,
+                Text = title or key,
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, row)
+
+        local track = Comp.mk("Frame", {
+                Name = "Track",
+                BackgroundColor3 = Comp.T.CARD_H,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 38),
+                Size = UDim2.new(1, 0, 0, 6),
+        }, row)
+        Comp.corner(3, track)
+        local fill = Comp.mk("Frame", {
+                Name = "Fill",
+                BackgroundColor3 = Comp.accent(),
+                BorderSizePixel = 0,
+                Size = UDim2.new(0.5, 0, 1, 0),
+        }, track)
+        Comp.corner(3, fill)
+        local nub = Comp.mk("Frame", {
+                Name = "Nub",
+                BackgroundColor3 = Comp.T.WHITE,
+                BorderSizePixel = 0,
+                Size = UDim2.new(0, 14, 0, 14),
+                Position = UDim2.new(0.5, -7, 0.5, -7),
+        }, track)
+        Comp.corner(7, nub)
+
+        local handle = {}
+        local function render()
+                local rel = (value - minimum) / math.max(1e-6, maximum - minimum)
+                rel = math.clamp(rel, 0, 1)
+                fill.Size = UDim2.new(rel, 0, 1, 0)
+                nub.Position = UDim2.new(rel, -7, 0.5, -7)
+                valueLabel.Text = fmt and fmt(value) or tostring(math.floor(value))
+        end
+        local function setValue(v, notify)
+                v = math.clamp(v, minimum, maximum)
+                v = math.floor((v + step * 0.5) / step) * step
+                if v ~= value then
+                        value = v
+                        render()
+                        if notify ~= false then Comp.set(key, v) end
+                        if callback then pcall(callback, v) end
+                end
+        end
+        render()
+        handle.render = render
+        handle.row = row
+
+        local dragging = false
+        local function setFromX(x)
+                local abs = track.AbsolutePosition.X
+                local size = math.max(1, track.AbsoluteSize.X)
+                local rel = math.clamp((x - abs) / size, 0, 1)
+                setValue(minimum + rel * (maximum - minimum), true)
+        end
+        track.InputBegan:Connect(function(io)
+                if io.UserInputType == Enum.UserInputType.MouseButton1
+                        or io.UserInputType == Enum.UserInputType.Touch then
+                        dragging = true
+                        setFromX(io.Position.X)
+                end
+        end)
+        bind(UserInputService.InputEnded:Connect(function(io)
+                if io.UserInputType == Enum.UserInputType.MouseButton1
+                        or io.UserInputType == Enum.UserInputType.Touch then
+                        dragging = false
+                end
+        end))
+        bind(UserInputService.InputChanged:Connect(function(io)
+                if dragging and (io.UserInputType == Enum.UserInputType.MouseMovement
+                        or io.UserInputType == Enum.UserInputType.Touch) then
+                        setFromX(io.Position.X)
+                end
+        end))
+        Comp.onConfigChanged(key, function(v)
+                v = tonumber(v) or value
+                if v ~= value then
+                        value = v
+                        render()
+                end
+        end)
+        return handle
+end
+
+-- createDropdown(parent, key, options, title, callback) -> handle
+-- options: array of {label=..., value=...}
+function Comp.createDropdown(parent, key, options, title, callback)
+        local holder = Comp.mk("Frame", {
+                Name = "Dropdown_" .. key,
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 46),
+                ClipsDescendants = false,
+        }, parent)
+        Comp.corner(10, holder)
+        Comp.stroke(Comp.T.STROKE, 0.25, 1, holder)
+        Comp.padding(10, holder)
+
+        local current = tostring(CONFIG[key] or "")
+        local currentLabel = options[1] and options[1].label or current
+        for i = 1, #options do
+                if tostring(options[i].value) == current then currentLabel = options[i].label end
+        end
+
+        local button = Comp.mk("TextButton", {
+                Name = "Button",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 24),
+                Font = Enum.Font.GothamMedium,
+                Text = (title and (title .. ": ") or "") .. currentLabel,
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                AutoButtonColor = false,
+        }, holder)
+
+        local panel = Comp.mk("Frame", {
+                Name = "Panel",
+                BackgroundColor3 = Comp.T.CARD_H,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 1, 6),
+                Size = UDim2.new(1, 0, 0, #options * 28),
+                Visible = false,
+                ZIndex = 5,
+        }, holder)
+        Comp.corner(10, panel)
+        Comp.stroke(Comp.T.STROKE, 0.15, 1, panel)
+        local list = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder,
+        }, panel)
+        list.Parent = panel
+        Comp.padding(4, panel)
+
+        local handle = {row = holder}
+        local open = false
+        local function setHeight(h)
+                -- preserve any custom width the page applied to this dropdown
+                local w = holder.Size.Width
+                holder.Size = UDim2.new(w.Scale, w.Offset, 0, h)
+        end
+        local function close()
+                open = false
+                panel.Visible = false
+                setHeight(46)
+        end
+        local function toggle()
+                open = not open
+                panel.Visible = open
+                setHeight(open and (52 + #options * 28) or 46)
+        end
+        button.MouseButton1Click:Connect(toggle)
+
+        local function select(opt)
+                currentLabel = opt.label
+                button.Text = (title and (title .. ": ") or "") .. opt.label
+                Comp.set(key, opt.value)
+                if callback then pcall(callback, opt.value) end
+                close()
+        end
+        for i = 1, #options do
+                local opt = options[i]
+                local btn = Comp.mk("TextButton", {
+                        BackgroundTransparency = 1,
+                        BackgroundColor3 = Comp.T.CARD,
+                        Size = UDim2.new(1, 0, 0, 26),
+                        Font = Enum.Font.Gotham,
+                        Text = opt.label,
+                        TextColor3 = Comp.T.MUTED,
+                        TextSize = 12,
+                        TextXAlignment = Enum.TextXAlignment.Left,
+                        LayoutOrder = i,
+                        AutoButtonColor = false,
+                        ZIndex = 5,
+                }, panel)
+                Comp.corner(8, btn)
+                btn.MouseEnter:Connect(function() btn.TextColor3 = Comp.T.TEXT end)
+                btn.MouseLeave:Connect(function() btn.TextColor3 = Comp.T.MUTED end)
+                btn.MouseButton1Click:Connect(function() select(opt) end)
+        end
+        handle.close = close
+        return handle
+end
+
+-- createNavigationButton(parent, page) -> handle
+function Comp.createNavigationButton(parent, page)
+        local btn = Comp.mk("TextButton", {
+                Name = "Nav_" .. page.id,
+                AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD,
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 44),
+                Text = "",
+        }, parent)
+        Comp.corner(10, btn)
+
+        local glow = Comp.mk("Frame", {
+                Name = "ActiveGlow",
+                BackgroundColor3 = Comp.accent(),
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 1, 0),
+        }, btn)
+        Comp.corner(10, glow)
+        Comp.gradient(Comp.accent(), Comp.T.BG2, 0, glow)
+        local indicator = Comp.mk("Frame", {
+                Name = "Indicator",
+                BackgroundColor3 = Comp.accent(),
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 10),
+                Size = UDim2.new(0, 3, 1, -20),
+                BackgroundTransparency = 1,
+        }, btn)
+        Comp.corner(2, indicator)
+
+        local iconBox = Comp.mk("Frame", {
+                Name = "Icon",
+                BackgroundColor3 = Comp.T.CARD,
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 12, 0.5, -14),
+                Size = UDim2.new(0, 28, 0, 28),
+        }, btn)
+        Comp.corner(8, iconBox)
+        local iconLabel = Comp.mk("TextLabel", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = page.icon,
+                TextColor3 = Comp.T.MUTED,
+                TextSize = 13,
+        }, iconBox)
+        local label = Comp.mk("TextLabel", {
+                Name = "Label",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 50, 0, 0),
+                Size = UDim2.new(1, -58, 1, 0),
+                Font = Enum.Font.GothamMedium,
+                Text = page.title,
+                TextColor3 = Comp.T.MUTED,
+                TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, btn)
+
+        local handle = {
+                button = btn,
+                setActive = function(active)
+                        glow.BackgroundTransparency = active and 0.82 or 1
+                        indicator.BackgroundTransparency = active and 0 or 1
+                        iconLabel.TextColor3 = active and Comp.T.WHITE or Comp.T.MUTED
+                        label.TextColor3 = active and Comp.T.TEXT or Comp.T.MUTED
+                        iconBox.BackgroundColor3 = Comp.T.CARD
+                        iconBox.BackgroundTransparency = active and 0.35 or 1
+                end,
+                setCollapsed = function(collapsed)
+                        label.Visible = not collapsed
+                        btn.Size = UDim2.new(1, 0, 0, collapsed and 40 or 44)
+                end,
+        }
+        btn.MouseEnter:Connect(function()
+                if Shell.activePage ~= page.id then label.TextColor3 = Comp.T.TEXT end
+        end)
+        btn.MouseLeave:Connect(function()
+                if Shell.activePage ~= page.id then label.TextColor3 = Comp.T.MUTED end
+        end)
+        btn.MouseButton1Click:Connect(function()
+                Shell.go(page.id)
+        end)
+        return handle
+end
+
+-- createToast(message, type) — top-center stack in the overlay gui
+function Comp.createToast(message, toastType)
+        if not (Shell.toastLayer and Shell.toastLayer.Parent) then return end
+        local color = Comp.T.MUTED
+        if toastType == "success" then color = Comp.T.GOOD end
+        if toastType == "error" then color = Comp.T.BAD end
+        if toastType == "info" then color = Comp.accent() end
+
+        local card = Comp.mk("Frame", {
+                Name = "Toast",
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(0, 260, 0, 38),
+                LayoutOrder = -os.clock(),
+        }, Shell.toastLayer)
+        Comp.corner(10, card)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, card)
+        local dot = Comp.mk("Frame", {
+                BackgroundColor3 = color,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 10, 0.5, -4),
+                Size = UDim2.new(0, 8, 0, 8),
+        }, card)
+        Comp.corner(4, dot)
+        Comp.mk("TextLabel", {
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 26, 0, 0),
+                Size = UDim2.new(1, -36, 1, 0),
+                Font = Enum.Font.GothamMedium,
+                Text = tostring(message),
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+
+        if CONFIG.animations then
+                local scale = Comp.mk("UIScale", {Scale = 0.85}, card)
+                TweenService:Create(scale, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+                task.delay(2.4, function()
+                        if card.Parent then
+                                TweenService:Create(card, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+                                        {BackgroundTransparency = 1}):Play()
+                                task.delay(0.25, function() card:Destroy() end)
+                        end
+                end)
+        else
+                task.delay(2.4, function() card:Destroy() end)
+        end
+end
+
+-- createModal(parent, config{title, rows, buttons}) — in-window modal
+function Comp.createModal(parent, config)
+        local overlay = Comp.mk("TextButton", {
+                Name = "ModalOverlay",
+                AutoButtonColor = false,
+                BackgroundColor3 = Color3.fromRGB(5, 3, 10),
+                BackgroundTransparency = 0.35,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 1, 0),
+                Text = "",
+                ZIndex = 50,
+        }, parent)
+
+        local panel = Comp.mk("Frame", {
+                Name = "Modal",
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0.5, 0),
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(0, 420, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y,
+                ZIndex = 51,
+        }, overlay)
+        Comp.corner(14, panel)
+        Comp.stroke(Comp.accent(), 0.55, 1, panel)
+        Comp.padding(16, panel)
+
+        Comp.mk("TextLabel", {
+                Name = "Title",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 24),
+                Font = Enum.Font.GothamBold,
+                Text = config.title or "",
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 17,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, panel)
+
+        local list = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 8),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+                HorizontalAlignment = Enum.HorizontalAlignment.Center,
+        }, panel)
+        list.Parent = panel
+
+        if config.rows then
+                for i = 1, #config.rows do
+                        local r = config.rows[i]
+                        local row = Comp.mk("Frame", {
+                                BackgroundColor3 = Comp.T.CARD_H,
+                                BorderSizePixel = 0,
+                                Size = UDim2.new(1, 0, 0, 40),
+                                LayoutOrder = i,
+                        }, panel)
+                        Comp.corner(8, row)
+                        Comp.padding(10, row)
+                        Comp.mk("TextLabel", {
+                                BackgroundTransparency = 1,
+                                Size = UDim2.new(0.55, 0, 1, 0),
+                                Font = Enum.Font.GothamMedium,
+                                Text = r.label or "",
+                                TextColor3 = Comp.T.TEXT,
+                                TextSize = 13,
+                                TextXAlignment = Enum.TextXAlignment.Left,
+                        }, row)
+                        Comp.mk("TextLabel", {
+                                BackgroundTransparency = 1,
+                                Position = UDim2.new(0.55, 0, 0, 0),
+                                Size = UDim2.new(0.45, 0, 1, 0),
+                                Font = Enum.Font.GothamBold,
+                                Text = r.value or "",
+                                TextColor3 = r.color or Comp.T.MUTED,
+                                TextSize = 13,
+                                TextXAlignment = Enum.TextXAlignment.Right,
+                                TextTruncate = Enum.TextTruncate.AtEnd,
+                        }, row)
+                end
+        end
+        if config.custom then pcall(config.custom, panel) end
+
+        local btnRow = Comp.mk("Frame", {
+                Name = "Buttons",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 34),
+                LayoutOrder = 100,
+        }, panel)
+        local btnList = Comp.mk("UIListLayout", {
+                FillDirection = Enum.FillDirection.Horizontal,
+                Padding = UDim.new(0, 10),
+                HorizontalAlignment = Enum.HorizontalAlignment.Center,
+        }, btnRow)
+        btnList.Parent = btnRow
+
+        local buttons = config.buttons or {{label = "CLOSE"}}
+        for i = 1, #buttons do
+                local b = buttons[i]
+                local btn = Comp.mk("TextButton", {
+                        AutoButtonColor = false,
+                        BackgroundColor3 = b.primary and Comp.accent() or Comp.T.CARD_H,
+                        BorderSizePixel = 0,
+                        Size = UDim2.new(0, 130, 1, 0),
+                        Font = Enum.Font.GothamBold,
+                        Text = b.label,
+                        TextColor3 = Comp.T.WHITE,
+                        TextSize = 13,
+                }, btnRow)
+                Comp.corner(8, btn)
+                Comp.hoverable(btn, b.primary and Comp.accent() or Comp.T.CARD_H, Comp.T.CARD_H)
+                btn.MouseButton1Click:Connect(function()
+                        overlay:Destroy()
+                        if b.callback then pcall(b.callback) end
+                end)
+        end
+        overlay.MouseButton1Click:Connect(function()
+                if config.dismiss ~= false then overlay:Destroy() end
+        end)
+        return overlay
+end
+--]] SHELL — main window, sidebar, header, pages --------------------------------
+Shell.gui = nil
+Shell.root = nil
+Shell.scale = nil
+Shell.sidebar = nil
+Shell.navButtons = {}
+Shell.pageScrolls = {}
+Shell.activePage = nil
+Shell.blur = nil
+Shell.open = false
+SplashShown = false
+
+function Shell.isOpen()
+        return Shell.open and Shell.root and Shell.root.Parent ~= nil
+end
+
+-- page registry (filled by Pages modules below)
+Shell.PAGE_DEFS = {}
+
+function Shell.pageScroll(parent)
+        local sf = Comp.mk("ScrollingFrame", {
+                Name = "Scroll",
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 14, 0, 14),
+                Size = UDim2.new(1, -28, 1, -28),
+                CanvasSize = UDim2.new(0, 0, 0, 0),
+                AutomaticCanvasSize = Enum.AutomaticSize.Y,
+                ScrollingDirection = Enum.ScrollingDirection.Y,
+                ScrollBarThickness = 4,
+                ScrollBarImageColor3 = Comp.accent(),
+                ScrollBarImageTransparency = 0.4,
+                ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+        }, parent)
+        local list = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 12),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, sf)
+        list.Parent = sf
+        return sf
+end
+
+function Shell.build()
+        -- rebuild-safe: wipe any previous copies of our overlay guis first
+        pcall(function()
+                for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs"}) do
+                        local old = PlayerGui:FindFirstChild(guiName)
+                        if old then old:Destroy() end
+                end
+        end)
+        Shell.activePage = nil
+        Shell.navButtons = {}
+        Shell.currentCollapsed = nil
+
+        -- overlay gui for toasts (works even when hub is closed)
+        local toastGui = Comp.mk("ScreenGui", {
+                Name = "ZCT_Toasts",
+                IgnoreGuiInset = true,
+                ResetOnSpawn = false,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+                DisplayOrder = 2000,
+        }, PlayerGui)
+        Shell.toastGui = toastGui
+        Shell.toastLayer = Comp.mk("Frame", {
+                Name = "Stack",
+                AnchorPoint = Vector2.new(0.5, 0),
+                Position = UDim2.new(0.5, 0, 0, 60),
+                Size = UDim2.new(0, 280, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y,
+                BackgroundTransparency = 1,
+        }, toastGui)
+        local tl = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 8),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+                VerticalAlignment = Enum.VerticalAlignment.Top,
+        }, Shell.toastLayer)
+        tl.Parent = Shell.toastLayer
+
+        -- notification stack gui (used by the Notifier module)
+        local notifGui = Comp.mk("ScreenGui", {
+                Name = "ZCT_Notifs",
+                IgnoreGuiInset = true,
+                ResetOnSpawn = false,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+                DisplayOrder = 1900,
+        }, PlayerGui)
+        Shell.notifGui = notifGui
+        Shell.notifStack = Comp.mk("Frame", {
+                Name = "Stack",
+                AnchorPoint = Vector2.new(1, 1),
+                Position = UDim2.new(1, -18, 1, -18),
+                Size = UDim2.new(0, 330, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y,
+                BackgroundTransparency = 1,
+        }, notifGui)
+        local nl = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 10),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+                VerticalAlignment = Enum.VerticalAlignment.Bottom,
+        }, Shell.notifStack)
+        nl.Parent = Shell.notifStack
+        Shell.applyNotifPosition()
+
+        -- main hub gui
+        local gui = Comp.mk("ScreenGui", {
+                Name = "ZCT_Hub",
+                IgnoreGuiInset = true,
+                ResetOnSpawn = false,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+                DisplayOrder = 1000,
+        }, PlayerGui)
+        Shell.gui = gui
+
+        local root = Comp.mk("Frame", {
+                Name = "Root",
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0.5, 0),
+                Size = UDim2.new(0.92, 0, 0.9, 0),   -- BIG and WIDE
+                BackgroundColor3 = Comp.T.BG,
+                BorderSizePixel = 0,
+                ClipsDescendants = true,
+        }, gui)
+        Shell.root = root
+        Comp.corner(16, root)
+        Comp.stroke(Comp.accent(), 0.65, 1, root)
+        Comp.mk("UIScale", {Name = "Scale", Scale = CONFIG.uiScale or 1}, root)
+        Shell.scale = root:FindFirstChild("Scale")
+
+        local topBar = Comp.mk("Frame", {
+                Name = "TopAccent",
+                BackgroundColor3 = Comp.accent(),
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 2),
+        }, root)
+        Comp.gradient(Comp.accent(), Comp.accent2(), 0, topBar)
+        Comp.mk("ImageLabel", {
+                Name = "Title",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 20, 0, -1),
+                Size = UDim2.new(1, -40, 0, 2),
+                ImageTransparency = 1,
+        }, topBar)
+
+        -- ============================== SIDEBAR ==============================
+        local sidebar = Comp.mk("Frame", {
+                Name = "Sidebar",
+                BackgroundColor3 = Comp.T.BG2,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 2),
+                Size = UDim2.new(0, 230, 1, -2),
+        }, root)
+        Shell.sidebar = sidebar
+        local sideStroke = Comp.stroke(Comp.T.STROKE, 0.5, 1, sidebar)
+        sideStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+
+        local logo = Comp.mk("Frame", {
+                Name = "Logo",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 76),
+        }, sidebar)
+        local logoMark = Comp.mk("Frame", {
+                Name = "Mark",
+                BackgroundColor3 = Comp.accent(),
+                Position = UDim2.new(0, 16, 0, 18),
+                Size = UDim2.new(0, 40, 0, 40),
+                BorderSizePixel = 0,
+        }, logo)
+        Comp.corner(10, logoMark)
+        Comp.gradient(Comp.accent(), Comp.accent2(), 135, logoMark)
+        Comp.mk("TextLabel", {
+                Name = "Monogram",
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = "CT",
+                TextColor3 = Comp.T.WHITE,
+                TextSize = 16,
+        }, logoMark)
+        Comp.mk("TextLabel", {
+                Name = "Brand",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 66, 0, 22),
+                Size = UDim2.new(1, -80, 0, 18),
+                Font = Enum.Font.GothamBold,
+                Text = "CAR TRACKER",
+                TextColor3 = Comp.T.WHITE,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, logo)
+        Comp.mk("TextLabel", {
+                Name = "BrandSub",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 66, 0, 40),
+                Size = UDim2.new(1, -80, 0, 13),
+                Font = Enum.Font.Gotham,
+                Text = "ZENX HUB · JUNK MECHANICS",
+                TextColor3 = Comp.T.MUTED,
+                TextSize = 9,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, logo)
+        Shell.logoLabels = {logo.Brand, logo.BrandSub}
+        Shell.logoMark = logoMark
+
+        local navHolder = Comp.mk("Frame", {
+                Name = "Nav",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 10, 0, 84),
+                Size = UDim2.new(1, -20, 1, -170),
+        }, sidebar)
+        local navList = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 6),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, navHolder)
+        navList.Parent = navHolder
+        Shell.navHolder = navHolder
+
+        local footer = Comp.mk("Frame", {
+                Name = "Footer",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 1, -84),
+                Size = UDim2.new(1, 0, 0, 84),
+        }, sidebar)
+        Comp.mk("TextLabel", {
+                Name = "Version",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 12),
+                Size = UDim2.new(1, -26, 0, 13),
+                Font = Enum.Font.GothamBold,
+                Text = "v" .. VERSION,
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, footer)
+        Comp.mk("TextLabel", {
+                Name = "Build",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 27),
+                Size = UDim2.new(1, -26, 0, 11),
+                Font = Enum.Font.Gotham,
+                Text = "Junk Mechanics · 70435795041539",
+                TextColor3 = Comp.T.FAINT,
+                TextSize = 9,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, footer)
+        Comp.mk("TextLabel", {
+                Name = "Persistence",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 42),
+                Size = UDim2.new(1, -26, 0, 11),
+                Font = Enum.Font.Gotham,
+                Text = (HAS_WRITEFILE and HAS_READFILE) and "config: saved to file" or "config: session only",
+                TextColor3 = (HAS_WRITEFILE and HAS_READFILE) and Comp.T.GOOD or Comp.T.WARN,
+                TextSize = 9,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, footer)
+        Comp.mk("TextLabel", {
+                Name = "Live",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 57),
+                Size = UDim2.new(1, -26, 0, 11),
+                Font = Enum.Font.Gotham,
+                Text = "data: " .. (Profile.isConnected() and "profile replica LIVE" or "profile connecting..."),
+                TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.MUTED,
+                TextSize = 9,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, footer)
+        Shell.footerLive = footer.Live
+        Shell.footerVersion = footer.Version
+
+        -- ============================== HEADER ==============================
+        local header = Comp.mk("Frame", {
+                Name = "Header",
+                BackgroundColor3 = Comp.T.BG,
+                BackgroundTransparency = 0.25,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 230, 0, 2),
+                Size = UDim2.new(1, -230, 0, 64),
+        }, root)
+
+        local avatarBox = Comp.mk("ImageLabel", {
+                Name = "Avatar",
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 14, 0, 12),
+                Size = UDim2.new(0, 40, 0, 40),
+                Image = "",
+                ImageTransparency = 0.2,
+        }, header)
+        Comp.corner(10, avatarBox)
+        Comp.stroke(Comp.accent(), 0.5, 1, avatarBox)
+        Shell.avatarBox = avatarBox
+        task.spawn(function()
+                pcall(function()
+                        local thumb = Players:GetUserThumbnailAsync(LocalPlayer.UserId,
+                                Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+                        avatarBox.Image = thumb
+                end)
+        end)
+
+        local nameLabel = Comp.mk("TextLabel", {
+                Name = "DisplayName",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 64, 0, 12),
+                Size = UDim2.new(0, 300, 0, 17),
+                Font = Enum.Font.GothamBold,
+                Text = LocalPlayer.DisplayName,
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, header)
+        Comp.mk("TextLabel", {
+                Name = "Username",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 64, 0, 31),
+                Size = UDim2.new(0, 300, 0, 14),
+                Font = Enum.Font.Gotham,
+                Text = "@" .. LocalPlayer.Name,
+                TextColor3 = Comp.T.MUTED,
+                TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, header)
+        local xpChip = Comp.mk("TextLabel", {
+                Name = "XPChip",
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 64, 0, 47),
+                Size = UDim2.new(0, 150, 0, 14),
+                Font = Enum.Font.GothamBold,
+                Text = "XP UNAVAILABLE",
+                TextColor3 = Comp.T.MUTED,
+                TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, header)
+        Shell.xpChip = xpChip
+
+        local clockLabel = Comp.mk("TextLabel", {
+                Name = "Clock",
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -136, 0.5, 0),
+                Size = UDim2.new(0, 100, 0, 16),
+                Font = Enum.Font.Code,
+                Text = "",
+                TextColor3 = Comp.T.MUTED,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Right,
+        }, header)
+        Shell.clockLabel = clockLabel
+
+        local refreshBtn = Comp.mk("TextButton", {
+                Name = "Refresh",
+                AutoButtonColor = false,
+                AnchorPoint = Vector2.new(1, 0.5),
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Position = UDim2.new(1, -66, 0.5, 0),
+                Size = UDim2.new(0, 44, 0, 32),
+                Font = Enum.Font.GothamBold,
+                Text = "SYNC",
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 10,
+        }, header)
+        Comp.corner(8, refreshBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, refreshBtn)
+        Comp.hoverable(refreshBtn, Comp.T.CARD, Comp.T.CARD_H)
+        refreshBtn.MouseButton1Click:Connect(function()
+                Main.refreshData(true)
+                Main.toast("Game data re-synced", "info")
+        end)
+
+        local closeBtn = Comp.mk("TextButton", {
+                Name = "Close",
+                AutoButtonColor = false,
+                AnchorPoint = Vector2.new(1, 0.5),
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Position = UDim2.new(1, -14, 0.5, 0),
+                Size = UDim2.new(0, 44, 0, 32),
+                Font = Enum.Font.GothamBold,
+                Text = "X",
+                TextColor3 = Comp.T.BAD,
+                TextSize = 12,
+        }, header)
+        Comp.corner(8, closeBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, closeBtn)
+        Comp.hoverable(closeBtn, Comp.T.CARD, Color3.fromRGB(60, 20, 30))
+        closeBtn.MouseButton1Click:Connect(function()
+                Shell.close()
+        end)
+
+        -- ============================== CONTENT ==============================
+        local content = Comp.mk("Frame", {
+                Name = "Content",
+                BackgroundColor3 = Comp.T.BG,
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 230, 0, 66),
+                Size = UDim2.new(1, -230, 1, -66),
+                ClipsDescendants = true,
+        }, root)
+        Shell.content = content
+
+        -- build page scrolls
+        for i = 1, #Shell.PAGE_DEFS do
+                local def = Shell.PAGE_DEFS[i]
+                local page = Comp.mk("Frame", {
+                        Name = "Page_" .. def.id,
+                        BackgroundTransparency = 1,
+                        Size = UDim2.new(1, 0, 1, 0),
+                        Visible = false,
+                }, content)
+                def.frame = page
+                def.scroll = Shell.pageScroll(page)
+                def.build()
+        end
+
+        -- nav buttons
+        for i = 1, #Shell.PAGE_DEFS do
+                local def = Shell.PAGE_DEFS[i]
+                local handle = Comp.createNavigationButton(navHolder, def)
+                handle.navDef = def
+                handle.button.LayoutOrder = i
+                Shell.navButtons[def.id] = handle
+        end
+
+        Shell.applyCollapsed(CONFIG.sidebarCollapsed == true)
+        Shell.applyScale(CONFIG.uiScale)
+        Shell.applyBlur(CONFIG.blurEnabled == true)
+        Shell.go("dashboard")
+        return root
+end
+
+function Comp.accent2()
+        local a = Comp.T.ACCENTS[CONFIG.accent] or Comp.T.ACCENTS.violet
+        return a[2]
+end
+
+function Shell.applyScale(v)
+        if Shell.scale then Shell.scale.Scale = v end
+end
+function Shell.applyCollapsed(collapsed)
+        if not Shell.sidebar then return end
+        local w = collapsed and 64 or 230
+        Shell.sidebar.Size = UDim2.new(0, w, 1, -2)
+        if Shell.content then
+                Shell.content.Position = UDim2.new(0, w, 0, 66)
+                Shell.content.Size = UDim2.new(1, -w, 1, -66)
+        end
+        local header = Shell.root and Shell.root:FindFirstChild("Header")
+        if header then
+                header.Position = UDim2.new(0, w, 0, 2)
+                header.Size = UDim2.new(1, -w, 0, 64)
+        end
+        if Shell.logoLabels then
+                Shell.logoLabels[1].Visible = not collapsed
+                Shell.logoLabels[2].Visible = not collapsed
+        end
+        if Shell.logoMark then
+                Shell.logoMark.Position = UDim2.new(0, collapsed and 14 or 16, 0, 18)
+        end
+        for _, handle in pairs(Shell.navButtons) do
+                handle.setCollapsed(collapsed)
+        end
+end
+function Shell.applyBlur(on)
+        if on then
+                if not Shell.blur then
+                        local ok = pcall(function()
+                                Shell.blur = Instance.new("BlurEffect")
+                                Shell.blur.Name = "ZCT_Blur"
+                                Shell.blur.Size = 10
+                                Shell.blur.Enabled = false
+                                Shell.blur.Parent = game:GetService("Lighting")
+                        end)
+                        if not ok then Shell.blur = nil end
+                end
+                if Shell.blur then Shell.blur.Enabled = Shell.isOpen() end
+        else
+                if Shell.blur then Shell.blur.Enabled = false end
+        end
+end
+function Shell.applyNotifPosition()
+        if not Shell.notifStack then return end
+        local side = CONFIG.notifPosition or "Right"
+        if side == "Left" then
+                Shell.notifStack.AnchorPoint = Vector2.new(0, 1)
+                Shell.notifStack.Position = UDim2.new(0, 18, 1, -18)
+        else
+                Shell.notifStack.AnchorPoint = Vector2.new(1, 1)
+                Shell.notifStack.Position = UDim2.new(1, -18, 1, -18)
+        end
+end
+
+function Shell.go(pageId)
+        if Shell.activePage == pageId then return end
+        Shell.activePage = pageId
+        for i = 1, #Shell.PAGE_DEFS do
+                local def = Shell.PAGE_DEFS[i]
+                local active = def.id == pageId
+                def.frame.Visible = active
+                if active and def.rebuild ~= false then
+                        def.build()
+                end
+                local handle = Shell.navButtons[def.id]
+                if handle then handle.setActive(active) end
+        end
+end
+
+function Shell.show()
+        if not Shell.root then return end
+        Shell.root.Visible = true
+        Shell.open = true
+        Shell.applyBlur(CONFIG.blurEnabled == true)
+        if Shell.activePage and Shell.navButtons[Shell.activePage] then
+                Shell.navButtons[Shell.activePage].setActive(true)
+        end
+        Main.refreshData(true)
+end
+function Shell.close()
+        if not Shell.root then return end
+        Shell.root.Visible = false
+        Shell.open = false
+        Shell.applyBlur(false)
+end
+function Shell.toggle()
+        if Shell.isOpen() then Shell.close() else Shell.show() end
+end
+
+-- responsive: auto-collapse on narrow screens
+function Shell.checkViewport()
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+        local w = cam.ViewportSize.X
+        local want = CONFIG.sidebarCollapsed == true or w < 760
+        if Shell.currentCollapsed ~= want then
+                Shell.currentCollapsed = want
+                Shell.applyCollapsed(want)
+        end
+end
+--]] FORMAT HELPERS --------------------------------------------------------------
+function Utils.fmtMoney(n)
+        if type(n) ~= "number" then return "UNAVAILABLE" end
+        local neg = n < 0
+        n = math.floor(math.abs(n) + 0.5)
+        local s = tostring(n)
+        local out = s:reverse():gsub("(%d%d%d)", "%1,")
+        out = out:reverse()
+        if out:sub(1, 1) == "," then out = out:sub(2) end
+        return (neg and "-$" or "$") .. out
+end
+function Utils.fmtNum(n)
+        if type(n) ~= "number" then return "UNAVAILABLE" end
+        local s = tostring(math.floor(n + 0.5))
+        local out = s:reverse():gsub("(%d%d%d)", "%1,")
+        out = out:reverse()
+        if out:sub(1, 1) == "," then out = out:sub(2) end
+        return out
+end
+function Utils.fmtPlaytime(seconds)
+        if type(seconds) ~= "number" then return "UNAVAILABLE" end
+        local h = math.floor(seconds / 3600)
+        local m = math.floor((seconds % 3600) / 60)
+        if h > 0 then return h .. "h " .. m .. "m" end
+        return m .. "m"
+end
+function Utils.fmtDist(d)
+        if type(d) ~= "number" then return "?" end
+        if d >= 1000 then return string.format("%.1fk", d / 1000) end
+        return tostring(math.floor(d))
+end
+function Utils.unavailable(note)
+        return "UNAVAILABLE", note or "Requires server-side data"
+end
+
+--]] PAGE 1 · DASHBOARD ----------------------------------------------------------
+function Pages.buildDashboard()
+        local scroll = Shell.PAGE_DEFS[1].scroll
+        for _, c in ipairs(scroll:GetChildren()) do
+                if not c:IsA("UIListLayout") then c:Destroy() end
+        end
+        local order = 0
+        local function nextOrder()
+                order = order + 1
+                return order
+        end
+
+        Comp.createSectionHeader(scroll, "Player Intelligence", "Server-authoritative profile replica", nextOrder())
+
+        -- ===== Net worth hero =====
+        local hero = Comp.createCard(scroll, 120, nextOrder())
+        hero.BackgroundTransparency = 0
+        Comp.gradient(Comp.T.CARD, Comp.T.CARD_H, 115, hero)
+        local heroIcon = Comp.mk("Frame", {
+                BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0, 54, 0, 54),
+        }, hero)
+        Comp.corner(12, heroIcon)
+        Comp.gradient(Comp.accent(), Comp.accent2(), 135, heroIcon)
+        Comp.mk("TextLabel", {
+                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
+                Font = Enum.Font.GothamBold, Text = "$", TextColor3 = Comp.T.WHITE, TextSize = 22,
+        }, heroIcon)
+        Comp.mk("TextLabel", {
+                Name = "NWLabel",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 68, 0, -4),
+                Size = UDim2.new(1, -80, 0, 13),
+                Font = Enum.Font.Gotham, Text = "TOTAL NET WORTH",
+                TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        }, hero)
+        local nwValue = Comp.mk("TextLabel", {
+                Name = "NWValue",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 68, 0, 10),
+                Size = UDim2.new(1, -80, 0, 34),
+                Font = Enum.Font.GothamBold, Text = "UNAVAILABLE",
+                TextColor3 = Comp.T.TEXT, TextSize = 28, TextXAlignment = Enum.TextXAlignment.Left,
+        }, hero)
+        local nwSub = Comp.mk("TextLabel", {
+                Name = "NWSub",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 68, 0, 48),
+                Size = UDim2.new(1, -170, 0, 14),
+                Font = Enum.Font.Gotham, Text = "",
+                TextColor3 = Comp.T.FAINT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, hero)
+        local delta = Comp.mk("TextLabel", {
+                Name = "NWDelta",
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -6, 0, 10),
+                Size = UDim2.new(0, 110, 0, 22),
+                Font = Enum.Font.GothamBold, Text = "", TextColor3 = Comp.T.GOOD,
+                TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right,
+        }, hero)
+        local breakdownBtn = Comp.mk("TextButton", {
+                AutoButtonColor = false, BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 40),
+                Size = UDim2.new(0, 110, 0, 26),
+                Font = Enum.Font.GothamBold, Text = "BREAKDOWN", TextColor3 = Comp.T.TEXT, TextSize = 10,
+        }, hero)
+        Comp.corner(8, breakdownBtn)
+        Comp.hoverable(breakdownBtn, Comp.T.CARD_H, Comp.T.CARD)
+        breakdownBtn.MouseButton1Click:Connect(function()
+                local nw = Profile.netWorth()
+                if not nw then
+                        Comp.createModal(Shell.content, {title = "Net Worth", rows = {
+                                {label = "Status", value = "UNAVAILABLE", color = Comp.T.WARN},
+                        }})
+                        return
+                end
+                local rows = {}
+                for i = 1, #nw.sources do
+                        local pct = nw.total > 0 and string.format("%.0f%%", nw.sources[i].value / nw.total * 100) or "-"
+                        table.insert(rows, {label = nw.sources[i].name,
+                                value = Utils.fmtMoney(nw.sources[i].value) .. "  (" .. pct .. " of net worth)",
+                                color = Comp.T.TEXT})
+                end
+                table.insert(rows, {label = "TOTAL", value = Utils.fmtMoney(nw.total), color = Comp.T.GOOD})
+                Comp.createModal(Shell.content, {title = "Asset Breakdown (game's own Networth module)", rows = rows})
+        end)
+
+        -- ===== 2x2 stat grid =====
+        local grid = Comp.mk("Frame", {
+                Name = "StatGrid", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 200), LayoutOrder = nextOrder(),
+        }, scroll)
+        local gl = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.5, -6, 0, 92),
+                CellPadding = UDim2.new(0, 12, 0, 12),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, grid)
+        gl.Parent = grid
+
+        local moneyCard = Comp.createStatCard(grid, "Current Money", "...", "auto-updates via profile replica", "$", 1)
+        local carsCard = Comp.createStatCard(grid, "Cars Owned", "...", "tap for the vehicle collection", "C", 2)
+        local garageCard = Comp.createStatCard(grid, "Garages Owned", "...", "tap for garage info", "G", 3)
+        local playCard = Comp.createStatCard(grid, "Playtime", "...", "server-reported total", "T", 4)
+
+        moneyCard.setClick(function()
+                local m = Profile.money()
+                local h = Profile.moneyHistory
+                Comp.createModal(Shell.content, {title = "Money Information", rows = {
+                        {label = "Current balance", value = m and Utils.fmtMoney(m) or "UNAVAILABLE"},
+                        {label = "Source", value = "profile replica (server-authoritative)", color = Comp.T.GOOD},
+                        {label = "Earned this session", value = Utils.fmtMoney(h.earned)},
+                        {label = "Spent this session", value = Utils.fmtMoney(h.spent)},
+                }})
+        end)
+        carsCard.setClick(function() Shell.go("teleport") end)
+        garageCard.setClick(function()
+                local owned = Profile.ownedGarages()
+                local rows = {}
+                if owned == nil then
+                        table.insert(rows, {label = "Garages owned", value = "UNAVAILABLE", color = Comp.T.WARN})
+                elseif #owned == 0 then
+                        table.insert(rows, {label = "Garages owned", value = "0 (starter garage only)"})
+                else
+                        table.insert(rows, {label = "Owned", value = tostring(#owned)})
+                        for i = 1, math.min(#owned, 8) do
+                                table.insert(rows, {label = "  · " .. owned[i], value = "owned"})
+                        end
+                end
+                local cur = Profile.currentGarage()
+                if cur then table.insert(rows, {label = "Currently inside", value = cur}) end
+                table.insert(rows, {label = "Extra slots bought", value = "see in-game garage PC"})
+                Comp.createModal(Shell.content, {title = "Garage Information", rows = rows})
+        end)
+
+        -- ===== Featured cars =====
+        Comp.createSectionHeader(scroll, "Featured Vehicles", "Your most valuable cars — live teleport", nextOrder())
+        local featGrid = Comp.mk("Frame", {
+                Name = "Featured", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 236), LayoutOrder = nextOrder(),
+        }, scroll)
+        local fgl = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.33, -8, 0, 236),
+                CellPadding = UDim2.new(0, 12, 0, 12),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, featGrid)
+        fgl.Parent = featGrid
+        Pages.renderFeatured(featGrid)
+
+        -- ===== Additional analytics =====
+        Comp.createSectionHeader(scroll, "Additional Analytics", "Honest data — UNAVAILABLE fields need server stats", nextOrder())
+        local aGrid = Comp.mk("Frame", {
+                Name = "Analytics", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                LayoutOrder = nextOrder(),
+        }, scroll)
+        local agl = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.5, -6, 0, 60),
+                CellPadding = UDim2.new(0, 12, 0, 12),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, aGrid)
+        agl.Parent = aGrid
+
+        local function mini(label)
+                local f = Comp.mk("Frame", {
+                        BackgroundColor3 = Comp.T.CARD, BorderSizePixel = 0,
+                }, aGrid)
+                Comp.corner(10, f)
+                Comp.stroke(Comp.T.STROKE, 0.25, 1, f)
+                Comp.padding(12, f)
+                Comp.mk("TextLabel", {
+                        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 12),
+                        Font = Enum.Font.Gotham, Text = label:upper(), TextColor3 = Comp.T.MUTED,
+                        TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+                }, f)
+                local v = Comp.mk("TextLabel", {
+                        BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 18), Size = UDim2.new(1, 0, 0, 18),
+                        Font = Enum.Font.GothamBold, Text = "-", TextColor3 = Comp.T.TEXT,
+                        TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                }, f)
+                return v
+        end
+        local vCollection = mini("Collection value (owned)")
+        local vMostExp = mini("Most expensive owned")
+        local vCheapest = mini("Cheapest owned")
+        local vEarned = mini("Money earned (session)")
+        local vSpent = mini("Money spent (session)")
+        local vSold = mini("Cars sold (lifetime)")
+        local vStuds = mini("Studs driven (lifetime)")
+        local vInWorld = mini("Vehicles in world now")
+
+        -- ===== refresh callback (reused by the 2s data loop) =====
+        Pages.refreshDashboard = function()
+                local money = Profile.money()
+                moneyCard.setValue(money and Utils.fmtMoney(money) or "UNAVAILABLE",
+                        money and Comp.T.GOOD or Comp.T.WARN)
+
+                local nw = Profile.netWorth()
+                if nw then
+                        nwValue.Text = Utils.fmtMoney(nw.total)
+                        local parts = {}
+                        for i = 1, #nw.sources do
+                                if nw.sources[i].value > 0 then
+                                        table.insert(parts, nw.sources[i].name .. " " .. Utils.fmtMoney(nw.sources[i].value))
+                                end
+                        end
+                        nwSub.Text = table.concat(parts, "  ·  ")
+                        -- session delta (only if we have a session baseline = honest history)
+                        if Main.nwBaseline == nil and nw.total > 0 then Main.nwBaseline = nw.total end
+                        if Main.nwBaseline and Main.nwBaseline > 0 then
+                                local d = (nw.total - Main.nwBaseline) / Main.nwBaseline * 100
+                                if math.abs(d) >= 0.01 then
+                                        delta.Text = string.format("%s%.2f%%", d > 0 and "+" or "", d)
+                                        delta.TextColor3 = d >= 0 and Comp.T.GOOD or Comp.T.BAD
+                                else
+                                        delta.Text = "SESSION 0.00%"
+                                        delta.TextColor3 = Comp.T.FAINT
+                                end
+                        else
+                                delta.Text = ""
+                        end
+                else
+                        nwValue.Text = "UNAVAILABLE"
+                        nwSub.Text = "profile replica not received yet"
+                        delta.Text = ""
+                end
+
+                local owned = Profile.ownedVehicles()
+                carsCard.setValue(owned and tostring(#owned) or "UNAVAILABLE",
+                        owned and Comp.T.TEXT or Comp.T.WARN)
+                local garages = Profile.ownedGarages()
+                if garages == nil then
+                        garageCard.setValue("UNAVAILABLE", Comp.T.WARN)
+                else
+                        local n = 0
+                        for _ in ipairs(garages) do n = n + 1 end
+                        garageCard.setValue(tostring(n + 1), Comp.T.TEXT)
+                        garageCard.setDescription(tostring(n) .. " extra + starter garage")
+                end
+                local pt = Profile.playTime()
+                playCard.setValue(pt and Utils.fmtPlaytime(pt) or "UNAVAILABLE",
+                        pt and Comp.T.TEXT or Comp.T.WARN)
+
+                if owned then
+                        local sum, most, cheap = 0, nil, nil
+                        for i = 1, #owned do
+                                local v = owned[i].value
+                                sum = sum + v
+                                if not most or v > most.value then most = owned[i] end
+                                if not cheap or v < cheap.value then cheap = owned[i] end
+                        end
+                        vCollection.Text = Utils.fmtMoney(sum)
+                        vMostExp.Text = most and (most.entry.name .. " · " .. Utils.fmtMoney(most.value)) or "-"
+                        vCheapest.Text = cheap and (cheap.entry.name .. " · " .. Utils.fmtMoney(cheap.value)) or "-"
+                else
+                        vCollection.Text = "UNAVAILABLE"
+                        vMostExp.Text = "UNAVAILABLE"
+                        vCheapest.Text = "UNAVAILABLE"
+                end
+                local h = Profile.moneyHistory
+                vEarned.Text = Utils.fmtMoney(h.earned)
+                vSpent.Text = Utils.fmtMoney(h.spent)
+                local sold = Profile.carsSold()
+                vSold.Text = sold and Utils.fmtNum(sold) or "UNAVAILABLE"
+                local studs = Profile.studsDriven()
+                vStuds.Text = studs and Utils.fmtNum(studs) .. " studs" or "UNAVAILABLE"
+                local n = 0
+                for _ in pairs(LiveV.tracked) do n = n + 1 end
+                vInWorld.Text = tostring(n) .. " junk vehicles"
+
+                if Shell.xpChip then
+                        local xp = Profile.xp()
+                        local rank = Profile.rank()
+                        if rank then
+                                Shell.xpChip.Text = "RANK " .. tostring(rank) .. "  ·  " .. (xp and (Utils.fmtNum(xp) .. " XP") or "XP UNAVAILABLE")
+                        elseif xp then
+                                Shell.xpChip.Text = Utils.fmtNum(xp) .. " XP"
+                        else
+                                Shell.xpChip.Text = "XP UNAVAILABLE (no replicated source)"
+                        end
+                end
+                if Shell.footerLive then
+                        Shell.footerLive.Text = "data: " .. (Profile.isConnected() and "profile replica LIVE" or "profile connecting...")
+                        Shell.footerLive.TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.MUTED
+                end
+        end
+        Pages.refreshDashboard()
+end
+
+function Pages.renderFeatured(grid)
+        for _, c in ipairs(grid:GetChildren()) do
+                if not c:IsA("UIGridLayout") then c:Destroy() end
+        end
+        local owned = Profile.ownedVehicles()
+        local picks = {}
+        if owned then
+                table.sort(owned, function(a, b) return a.value > b.value end)
+                for i = 1, math.min(3, #owned) do
+                        table.insert(picks, {entry = owned[i].entry, tag = "YOURS · " .. Utils.fmtMoney(owned[i].value)})
+                end
+        end
+        if #picks == 0 then
+                -- no owned data: show the 3 highest catalog cars as collection highlights
+                local top = {}
+                for i = 1, #Cat.LIST do table.insert(top, Cat.LIST[i]) end
+                table.sort(top, function(a, b) return Cat.price(b) > Cat.price(a) end)
+                for i = 1, 3 do
+                        table.insert(picks, {entry = top[i], tag = "CATALOG TOP VALUE"})
+                end
+        end
+        for i = 1, #picks do
+                local pick = picks[i]
+                Comp.createVehicleCard(grid, pick.entry, i, pick.tag)
+        end
+end
+
+--]] VEHICLE CARD (grid cell used by Dashboard featured + Teleport grid) ----------
+function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
+        local entry = vehicle
+        local tag = type(callbackOrTag) == "string" and callbackOrTag or nil
+        local card = Comp.mk("Frame", {
+                Name = "Vehicle_" .. tostring(order),
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(0, 258, 0, 236),
+                LayoutOrder = order or 0,
+                ClipsDescendants = true,
+        }, parent)
+        Comp.corner(12, card)
+        Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
+
+        local tierColor = Cat.TIER_COLOR[entry.tier] or Comp.T.MUTED
+        local img = Comp.mk("ImageLabel", {
+                Name = "Image",
+                BackgroundColor3 = Comp.T.CARD_H,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 8, 0, 8),
+                Size = UDim2.new(1, -16, 0, 118),
+                Image = entry.image and ("rbxassetid://" .. tostring(entry.image)) or "",
+                ImageTransparency = 0.05,
+                ScaleType = Enum.ScaleType.Fit,
+        }, card)
+        Comp.corner(10, img)
+        Comp.gradient(Comp.T.CARD_H, Comp.T.BG2, 180, img)
+        local tierChip = Comp.mk("TextLabel", {
+                Name = "TierChip",
+                BackgroundColor3 = tierColor,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 8, 0, 8),
+                Size = UDim2.new(0, 42, 0, 20),
+                Font = Enum.Font.GothamBold, Text = "T" .. tostring(entry.tier or "?"),
+                TextColor3 = Comp.T.BG, TextSize = 11,
+        }, card)
+        Comp.corner(6, tierChip)
+
+        Comp.mk("TextLabel", {
+                Name = "Name",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 8, 0, 132),
+                Size = UDim2.new(1, -16, 0, 16),
+                Font = Enum.Font.GothamBold,
+                Text = entry.name,
+                TextColor3 = Comp.T.TEXT, TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+        Comp.mk("TextLabel", {
+                Name = "Price",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 8, 0, 149),
+                Size = UDim2.new(0.5, 0, 0, 13),
+                Font = Enum.Font.GothamBold,
+                Text = Utils.fmtMoney(Cat.price(entry)),
+                TextColor3 = Comp.T.GOOD, TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, card)
+        Comp.mk("TextLabel", {
+                Name = "Engine",
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -8, 0, 149),
+                Size = UDim2.new(0.4, 0, 0, 13),
+                Font = Enum.Font.Gotham,
+                Text = entry.engine or "",
+                TextColor3 = Comp.T.MUTED, TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Right,
+        }, card)
+        local statusLabel = Comp.mk("TextLabel", {
+                Name = "Status",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 8, 0, 166),
+                Size = UDim2.new(1, -16, 0, 13),
+                Font = Enum.Font.GothamMedium,
+                Text = "checking...",
+                TextColor3 = Comp.T.MUTED, TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+        Comp.mk("TextLabel", {
+                Name = "ImageId",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 8, 0, 177),
+                Size = UDim2.new(1, -16, 0, 11),
+                Font = Enum.Font.Code,
+                Text = "IMAGE_ID " .. (entry.image and tostring(entry.image) or "—"),
+                TextColor3 = Comp.T.FAINT, TextSize = 9,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, card)
+        local tagLabel = Comp.mk("TextLabel", {
+                Name = "Tag",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 8, 0, 190),
+                Size = UDim2.new(1, -16, 0, 11),
+                Font = Enum.Font.Gotham,
+                Text = tag or "",
+                TextColor3 = Comp.T.MUTED, TextSize = 9,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+
+        local tpBtn = Comp.mk("TextButton", {
+                Name = "TeleportBtn",
+                AutoButtonColor = false,
+                BackgroundColor3 = Comp.accent(),
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 8, 1, -32),
+                Size = UDim2.new(1, -16, 0, 26),
+                Font = Enum.Font.GothamBold,
+                Text = "TELEPORT",
+                TextColor3 = Comp.T.WHITE, TextSize = 12,
+        }, card)
+        Comp.corner(8, tpBtn)
+        Comp.hoverable(tpBtn, Comp.accent(), Comp.accent2())
+        tpBtn.MouseButton1Click:Connect(function()
+                if type(callbackOrTag) == "function" then
+                        pcall(callbackOrTag, entry)
+                else
+                        LiveV.teleportTo(entry)
+                end
+        end)
+
+        local handle = {
+                card = card, entry = entry, status = statusLabel, button = tpBtn, tag = tagLabel,
+        }
+        table.insert(Pages.vehicleCards, handle)
+        return handle
+end
+
+--]] PAGE 2 · TELEPORT ------------------------------------------------------------
+Pages.vehicleCards = {}
+Pages.teleportFilter = {query = "", tier = "all", location = "all", sort = "tier", liveOnly = false}
+
+function Pages.buildTeleport()
+        local scroll = Shell.PAGE_DEFS[2].scroll
+        for _, c in ipairs(scroll:GetChildren()) do
+                if not c:IsA("UIListLayout") then c:Destroy() end
+        end
+        Pages.vehicleCards = {}
+
+        Comp.createSectionHeader(scroll, "Vehicle Discovery & Teleport",
+                "Live junkyard stock — re-validated before every teleport", 1)
+
+        -- filter card
+        local filterCard = Comp.createCard(scroll, 120, 2)
+        local searchBox = Comp.mk("TextBox", {
+                Name = "Search",
+                BackgroundTransparency = 0, BackgroundColor3 = Comp.T.CARD_H,
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0.55, -6, 0, 32),
+                PlaceholderText = "Search vehicle name, id, engine...",
+                Text = Pages.teleportFilter.query,
+                Font = Enum.Font.Gotham, TextColor3 = Comp.T.TEXT, PlaceholderColor3 = Comp.T.FAINT,
+                TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
+        }, filterCard)
+        Comp.corner(8, searchBox)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, searchBox)
+        searchBox.FocusLost:Connect(function()
+                Pages.teleportFilter.query = searchBox.Text
+                Pages.applyTeleportFilters()
+        end)
+
+        local tierDD = Comp.createDropdown(filterCard, "teleTier",
+                {{label = "All tiers", value = "all"}, {label = "Tier 1", value = "1"}, {label = "Tier 2", value = "2"},
+                 {label = "Tier 3", value = "3"}, {label = "Tier 4", value = "4"}, {label = "Tier 5", value = "5"}},
+                "Tier")
+        local tierDDHolder = tierDD.row
+        tierDDHolder.Position = UDim2.new(0.55, 6, 0, 0)
+        tierDDHolder.Size = UDim2.new(0.22, -6, 0, 32)
+        tierDDHolder.BackgroundTransparency = 1
+
+        local locDD = Comp.createDropdown(filterCard, "teleLocation", Pages.locationOptions(), "Location")
+        locDD.row.Position = UDim2.new(0.78, 6, 0, 0)
+        locDD.row.Size = UDim2.new(0.22, -12, 0, 32)
+        locDD.row.BackgroundTransparency = 1
+
+        local sortDD = Comp.createDropdown(filterCard, "teleSort",
+                {{label = "Tier (T5 first)", value = "tier"}, {label = "Name A-Z", value = "name"},
+                 {label = "Price (high first)", value = "price"}, {label = "Price (low first)", value = "pricelow"}},
+                "Sort")
+        sortDD.row.Position = UDim2.new(0, 0, 0, 40)
+        sortDD.row.Size = UDim2.new(0.3, 0, 0, 32)
+        sortDD.row.BackgroundTransparency = 1
+
+        local liveBtn = Comp.mk("TextButton", {
+                Name = "LiveOnly",
+                AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H,
+                Position = UDim2.new(0.3, 6, 0, 40), Size = UDim2.new(0.2, -8, 0, 32),
+                Font = Enum.Font.GothamBold, Text = Pages.teleportFilter.liveOnly and "IN WORLD: ON" or "IN WORLD: OFF",
+                TextColor3 = Pages.teleportFilter.liveOnly and Comp.T.GOOD or Comp.T.MUTED, TextSize = 11,
+        }, filterCard)
+        Comp.corner(8, liveBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, liveBtn)
+        liveBtn.MouseButton1Click:Connect(function()
+                Pages.teleportFilter.liveOnly = not Pages.teleportFilter.liveOnly
+                liveBtn.Text = Pages.teleportFilter.liveOnly and "IN WORLD: ON" or "IN WORLD: OFF"
+                liveBtn.TextColor3 = Pages.teleportFilter.liveOnly and Comp.T.GOOD or Comp.T.MUTED
+                Pages.applyTeleportFilters()
+        end)
+
+        local refreshBtn = Comp.mk("TextButton", {
+                Name = "Refresh",
+                AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H,
+                Position = UDim2.new(0.5, 6, 0, 40), Size = UDim2.new(0.5, -12, 0, 32),
+                Font = Enum.Font.GothamBold, Text = "REFRESH VEHICLE LIST",
+                TextColor3 = Comp.T.TEXT, TextSize = 11,
+        }, filterCard)
+        Comp.corner(8, refreshBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, refreshBtn)
+        Comp.hoverable(refreshBtn, Comp.T.CARD_H, Comp.T.CARD)
+        refreshBtn.MouseButton1Click:Connect(function()
+                LiveV.rescan()
+                Pages.refreshTeleportStatuses()
+                Main.toast("Vehicle list refreshed", "info")
+        end)
+
+        Pages.teleportStats = Comp.mk("TextLabel", {
+                Name = "Stats",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 80), Size = UDim2.new(1, 0, 0, 14),
+                Font = Enum.Font.Gotham, Text = "",
+                TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        }, filterCard)
+
+        -- vehicle grid
+        local grid = Comp.mk("Frame", {
+                Name = "Grid", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                LayoutOrder = 3,
+        }, scroll)
+        local gl = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0, 258, 0, 236),
+                CellPadding = UDim2.new(0, 12, 0, 12),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+                HorizontalAlignment = Enum.HorizontalAlignment.Center,
+        }, grid)
+        gl.Parent = grid
+        Pages.teleGrid = grid
+
+        for i = 1, #Cat.LIST do
+                Comp.createVehicleCard(grid, Cat.LIST[i], i)
+        end
+
+        Comp.onConfigChanged("teleTier", function(v) Pages.teleportFilter.tier = tostring(v); Pages.applyTeleportFilters() end)
+        Comp.onConfigChanged("teleLocation", function(v) Pages.teleportFilter.location = tostring(v); Pages.applyTeleportFilters() end)
+        Comp.onConfigChanged("teleSort", function(v) Pages.teleportFilter.sort = tostring(v); Pages.applyTeleportFilters() end)
+
+        Pages.applyTeleportFilters()
+        Pages.refreshTeleportStatuses()
+end
+
+function Pages.locationOptions()
+        local opts = {{label = "All locations", value = "all"}}
+        local seen = {}
+        for _, info in pairs(LiveV.tracked) do
+                if info.location and not seen[info.location] then
+                        seen[info.location] = true
+                        table.insert(opts, {label = info.location, value = info.location})
+                end
+        end
+        return opts
+end
+
+function Pages.applyTeleportFilters()
+        local f = Pages.teleportFilter
+        local q = Utils.norm(f.query)
+        local shown = 0
+        for _, h in ipairs(Pages.vehicleCards) do
+                local entry = h.entry
+                local ok = true
+                if #q > 0 then
+                        local hay = entry.norm .. Utils.norm(entry.slug) .. Utils.norm(entry.engine or "")
+                        if not hay:find(q, 1, true) then ok = false end
+                end
+                if ok and f.tier ~= "all" and tostring(entry.tier) ~= f.tier then ok = false end
+                local liveLoc = nil
+                if ok and f.location ~= "all" then
+                        local list, _ = LiveV.instancesOf(entry)
+                        local found = false
+                        if list then
+                                for i = 1, #list do
+                                        local info = LiveV.tracked[list[i]]
+                                        if info and info.location == f.location then found = true end
+                                end
+                        end
+                        if not found then ok = false end
+                end
+                if ok and f.liveOnly then
+                        local _, n = LiveV.instancesOf(entry)
+                        if not n or n == 0 then ok = false end
+                end
+                h.card.Visible = ok
+                if ok then shown = shown + 1 end
+                -- sort order
+                local key
+                if f.sort == "name" then key = string.format("%04d", entry.idx)
+                elseif f.sort == "price" then key = string.format("%012d", 999999999999 - Cat.price(entry))
+                elseif f.sort == "pricelow" then key = string.format("%012d", Cat.price(entry))
+                else key = string.format("%04d", (6 - entry.tier) * 100 + entry.idx) end
+                h.card.LayoutOrder = tonumber(key) or entry.idx
+        end
+        if Pages.teleportStats then
+                local n = 0
+                for _ in pairs(LiveV.tracked) do n = n + 1 end
+                Pages.teleportStats.Text = ("74 catalog vehicles · %d live in world · %d shown"):format(n, shown)
+        end
+end
+
+function Pages.refreshTeleportStatuses()
+        for _, h in ipairs(Pages.vehicleCards) do
+                local list, n = LiveV.instancesOf(h.entry)
+                if not n or n == 0 then
+                        h.status.Text = "NOT SPAWNED — not in any junkyard right now"
+                        h.status.TextColor3 = Comp.T.FAINT
+                        h.button.BackgroundColor3 = Comp.T.CARD_H
+                        h.button.TextColor3 = Comp.T.FAINT
+                        h.tag.Text = "tap SYNC after spawns to re-check"
+                else
+                        local info = LiveV.tracked[list[1]]
+                        local statusText, ok = LiveV.availability(info)
+                        h.status.Text = ("%s · %s · %s"):format(info.location, statusText, Utils.fmtMoney(info.price))
+                        h.status.TextColor3 = ok and Comp.T.GOOD or Comp.T.WARN
+                        h.button.BackgroundColor3 = Comp.accent()
+                        h.button.TextColor3 = Comp.T.WHITE
+                        if n > 1 then
+                                h.tag.Text = tostring(n) .. " in world · nearest is targeted"
+                        else
+                                h.tag.Text = "freshly validated on teleport"
+                        end
+                end
+        end
+end
+--]] PAGE 3 · TRACKER (TIER ESP) --------------------------------------------------
+function Pages.buildTracker()
+        local scroll = Shell.PAGE_DEFS[3].scroll
+        for _, c in ipairs(scroll:GetChildren()) do
+                if not c:IsA("UIListLayout") then c:Destroy() end
+        end
+
+        Comp.createSectionHeader(scroll, "Tier Tracking", "Independent T1-T5 world tracking — live from the game's own JunkVehicle tag", 1)
+
+        Pages.trackerCount = Comp.mk("TextLabel", {
+                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16),
+                Font = Enum.Font.GothamBold, Text = "TRACKING: 0 VEHICLES",
+                TextColor3 = Comp.accent(), TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+                LayoutOrder = 2,
+        }, scroll)
+
+        local tierGrid = Comp.mk("Frame", {
+                Name = "TierGrid", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                LayoutOrder = 3,
+        }, scroll)
+        local tgl = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.5, -6, 0, 50), CellPadding = UDim2.new(0, 12, 0, 12),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, tierGrid)
+        tgl.Parent = tierGrid
+
+        local tierDefs = {
+                {key = "espT1", title = "Tier 1 Tracking", tier = 1},
+                {key = "espT2", title = "Tier 2 Tracking", tier = 2},
+                {key = "espT3", title = "Tier 3 Tracking", tier = 3},
+                {key = "espT4", title = "Tier 4 Tracking", tier = 4},
+                {key = "espT5", title = "Tier 5 Tracking", tier = 5},
+        }
+        for i = 1, #tierDefs do
+                local d = tierDefs[i]
+                local t = Comp.createToggle(tierGrid, d.key, d.title, nil)
+                t.row.LayoutOrder = i
+                local chip = Comp.mk("TextLabel", {
+                        BackgroundColor3 = Cat.TIER_COLOR[d.tier], BorderSizePixel = 0,
+                        Position = UDim2.new(1, -70, 0, 18), Size = UDim2.new(0, 34, 0, 16),
+                        Font = Enum.Font.GothamBold, Text = "T" .. d.tier, TextColor3 = Comp.T.BG, TextSize = 10,
+                }, t.row)
+                Comp.corner(5, chip)
+        end
+
+        Comp.createSectionHeader(scroll, "ESP Options", "Billboard tracking tuned to your machine", 4)
+        Comp.createToggle(scroll, "espGlobal", "Global ESP", "Master switch for all tier billboards", 5)
+        Comp.createToggle(scroll, "espShowName", "Vehicle name", "Show the name on each billboard", 6)
+        Comp.createToggle(scroll, "espShowTier", "Tier label", "Show [T#] chip on each billboard", 7)
+        Comp.createToggle(scroll, "espShowDist", "Distance", "Show studs from you", 8)
+        Comp.createToggle(scroll, "espShowPrice", "Junk price", "Show the live junkyard price", 9)
+        Comp.createSlider(scroll, "espMaxDist", 200, 5000, 100, "Maximum tracking distance", function(v) return tostring(math.floor(v)) .. " studs" end)
+                .row.LayoutOrder = 10
+        Comp.createSlider(scroll, "espMaxLabels", 5, 100, 1, "Maximum visible labels", function(v) return tostring(v) end)
+                .row.LayoutOrder = 11
+        Comp.createDropdown(scroll, "espColorMode",
+                {{label = "Tier colors (game's own)", value = "tier"}, {label = "Custom color", value = "custom"}},
+                "Name color").row.LayoutOrder = 12
+        Comp.createDropdown(scroll, "espCustomColor",
+                {{label = "Violet", value = "violet"}, {label = "Blue", value = "blue"},
+                 {label = "Green", value = "green"}, {label = "Red", value = "red"},
+                 {label = "Gold", value = "gold"}, {label = "White", value = "white"}},
+                "Custom").row.LayoutOrder = 13
+        Comp.createToggle(scroll, "espSortDist", "Distance sorting", "Nearest vehicles get the label slots first", 14)
+
+        local note = Comp.mk("TextLabel", {
+                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26),
+                Font = Enum.Font.Gotham, TextWrapped = true,
+                Text = "Tracks only vehicles the game itself tags as junkyard stock (tag: JunkVehicle). Cars being driven, sold or removed lose their indicator immediately.",
+                TextColor3 = Comp.T.FAINT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                LayoutOrder = 15,
+        }, scroll)
+end
+
+--]] ESP ENGINE -------------------------------------------------------------------
+ESPSys.track = {}          -- [model] = {bb, label}
+ESPSys.CUSTOM = {
+        violet = Color3.fromRGB(167, 139, 250), blue = Color3.fromRGB(96, 165, 250),
+        green = Color3.fromRGB(52, 211, 153), red = Color3.fromRGB(248, 113, 113),
+        gold = Color3.fromRGB(255, 196, 80), white = Color3.fromRGB(235, 231, 247),
+}
+ESPSys.SPACES = {}        -- [tier] = count, for the tracker page counter
+
+function ESPSys.nameColor(tier)
+        if CONFIG.espColorMode == "custom" then
+                return ESPSys.CUSTOM[CONFIG.espCustomColor] or ESPSys.CUSTOM.violet
+        end
+        return Cat.TIER_COLOR[tier] or Comp.T.TEXT
+end
+
+function ESPSys.remove(model)
+        local t = ESPSys.track[model]
+        if t then
+                pcall(function() t.bb:Destroy() end)
+                ESPSys.track[model] = nil
+        end
+end
+
+function ESPSys.clearAll()
+        for model in pairs(ESPSys.track) do
+                ESPSys.remove(model)
+        end
+end
+
+function ESPSys.ensure(model, info)
+        if ESPSys.track[model] then return end
+        local bb = Instance.new("BillboardGui")
+        bb.Name = "ZCT_ESP"
+        bb.Adornee = info.root
+        bb.Size = UDim2.fromOffset(260, 22)
+        bb.StudsOffset = Vector3.new(0, 4, 0)
+        bb.AlwaysOnTop = true
+        bb.LightInfluence = 0
+        bb.MaxDistance = CONFIG.espMaxDist or 2000
+        bb.ResetOnSpawn = false
+        bb.Parent = PlayerGui
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.fromScale(1, 1)
+        lbl.BackgroundTransparency = 0.25
+        lbl.BackgroundColor3 = Color3.fromRGB(8, 5, 15)
+        lbl.RichText = true
+        lbl.Font = Enum.Font.GothamMedium
+        lbl.TextSize = 13
+        lbl.TextColor3 = Comp.T.TEXT
+        lbl.TextStrokeTransparency = 0.4
+        lbl.TextTruncate = Enum.TextTruncate.AtEnd
+        lbl.Parent = bb
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 6)
+        corner.Parent = lbl
+
+        bb.Parent = info.root
+        ESPSys.track[model] = {bb = bb, label = lbl}
+end
+
+local function hex(c)
+        return string.format("#%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+end
+
+function ESPSys.updateBillboard(model, info, dist)
+        local t = ESPSys.track[model]
+        if not t then return end
+        t.bb.MaxDistance = CONFIG.espMaxDist or 2000
+        local parts = {}
+        if CONFIG.espShowName ~= false then
+                table.insert(parts, "<b>" .. info.entry.name .. "</b>")
+        end
+        if CONFIG.espShowTier ~= false then
+                local tc = Cat.TIER_COLOR[info.tier] or Comp.T.MUTED
+                table.insert(parts, "<font color=\"" .. hex(tc) .. "\">[T" .. tostring(info.tier) .. "]</font>")
+        end
+        if CONFIG.espShowDist ~= false then
+                table.insert(parts, "<font color=\"#8E84A8\">" .. Utils.fmtDist(dist) .. "m</font>")
+        end
+        if CONFIG.espShowPrice ~= false and info.price and info.price > 0 then
+                table.insert(parts, "<font color=\"" .. hex(Comp.T.GOOD) .. "\">" .. Utils.fmtMoney(info.price) .. "</font>")
+        end
+        local nc = ESPSys.nameColor(info.tier)
+        t.label.Text = table.concat(parts, "  ")
+        t.label.TextColor3 = nc
+end
+
+function ESPSys.update()
+        if CONFIG.espGlobal ~= true then
+                ESPSys.clearAll()
+                return
+        end
+        -- drop indicators for vehicles that disappeared
+        for model in pairs(ESPSys.track) do
+                if not LiveV.tracked[model] then
+                        ESPSys.remove(model)
+                end
+        end
+
+        local hrp = nil
+        do
+                local char = LocalPlayer.Character
+                if char then hrp = char:FindFirstChild("HumanoidRootPart") end
+        end
+
+        local candidates = {}
+        for model, info in pairs(LiveV.tracked) do
+                local tierKey = "espT" .. tostring(info.tier)
+                if CONFIG[tierKey] ~= true then
+                        ESPSys.remove(model)
+                else
+                        local root = info.root or LiveV.vehicleRoot(model)
+                        info.root = root
+                        if not root then
+                                ESPSys.remove(model)
+                        else
+                                local dist = 0
+                                if hrp then
+                                        dist = (root.Position - hrp.Position).Magnitude
+                                        info.dist = dist
+                                end
+                                if CONFIG.espMaxDist and dist > CONFIG.espMaxDist then
+                                        ESPSys.remove(model)
+                                else
+                                        table.insert(candidates, {model = model, info = info, dist = dist})
                                 end
                         end
                 end
         end
-end)
 
-pcall(refreshData)
-pushNotification("ZENX Hub started", "Live workspace monitoring active", "System")
-showPage("dashboard")
-setPhone(true)
-createHubTool()
+        if CONFIG.espSortDist ~= false then
+                table.sort(candidates, function(a, b) return a.dist < b.dist end)
+        end
 
-task.delay(1.0, function()
-        toast("ZENX Hub ready", "Press P or activate the tool to toggle")
-end)
+        local shown = 0
+        local maxLabels = CONFIG.espMaxLabels or 30
+        for i = 1, #candidates do
+                local c = candidates[i]
+                if shown < maxLabels then
+                        shown = shown + 1
+                        ESPSys.ensure(c.model, c.info)
+                        ESPSys.updateBillboard(c.model, c.info, c.dist)
+                else
+                        ESPSys.remove(c.model)
+                end
+        end
 
-print(("[ZENX Hub] loaded · script-hub window %dx%d · %d vehicles tracked · %d junkyard grades · %d garage grades · artwork %s · press P to toggle")
-        :format(padW, padH, Stats.tracked, #YARD_GRADES, #GARAGE_GRADES, tostring(Config.vehicleImages ~= false)))
+        ESPSys.SPACES = {shown = shown, total = #candidates}
+        if Pages.trackerCount and Pages.trackerCount.Parent then
+                Pages.trackerCount.Text = ("TRACKING: %d of %d ELIGIBLE VEHICLES"):format(shown, #candidates)
+        end
+end
 
+--]] PAGE 4 · NOTIFIER --------------------------------------------------------------
+Notif.HISTORY = {}
+Notif.count = 0
+Notif.SPawnsoundId = "rbxassetid://118199862616504"  -- the game's own T4/T5 spawn sound
 
+function Notif.playSound()
+        pcall(function()
+                local s = Instance.new("Sound")
+                s.Name = "ZCT_Sound"
+                s.SoundId = Notif.SPawnsoundId
+                s.Volume = 0.6
+                s.Parent = PlayerGui
+                s:Play()
+                s.Ended:Connect(function() s:Destroy() end)
+                task.delay(4, function()
+                        if s.Parent then s:Destroy() end
+                end)
+        end)
+end
 
+-- createNotification(parent, notification) — history row / live card
+function Comp.createNotification(parent, notification)
+        local tierColor = Cat.TIER_COLOR[notification.tier] or Comp.T.MUTED
+        local card = Comp.mk("Frame", {
+                Name = "NotifCard",
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 92),
+                LayoutOrder = notification.order or 0,
+                ClipsDescendants = true,
+        }, parent)
+        Comp.corner(12, card)
+        Comp.stroke(tierColor, 0.45, 1, card)
 
+        if notification.image then
+                local img = Comp.mk("ImageLabel", {
+                        BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 72, 0, 72),
+                        Image = "rbxassetid://" .. tostring(notification.image),
+                        ScaleType = Enum.ScaleType.Fit,
+                }, card)
+                Comp.corner(10, img)
+                Comp.gradient(Comp.T.CARD_H, Comp.T.BG2, 180, img)
+        else
+                local img = Comp.mk("Frame", {
+                        BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 72, 0, 72),
+                }, card)
+                Comp.corner(10, img)
+                Comp.mk("TextLabel", {
+                        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
+                        Font = Enum.Font.GothamBold, Text = "T" .. tostring(notification.tier),
+                        TextColor3 = tierColor, TextSize = 18,
+                }, img)
+        end
 
+        Comp.mk("TextLabel", {
+                Name = "Title",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 94, 0, 10), Size = UDim2.new(1, -104, 0, 18),
+                Font = Enum.Font.GothamBold,
+                Text = ("T%d CAR SPAWNED"):format(notification.tier),
+                TextColor3 = tierColor, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+        }, card)
+        Comp.mk("TextLabel", {
+                Name = "Vehicle",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 94, 0, 30), Size = UDim2.new(1, -104, 0, 15),
+                Font = Enum.Font.GothamBold, Text = notification.name,
+                TextColor3 = Comp.T.TEXT, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+        Comp.mk("TextLabel", {
+                Name = "Location",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 94, 0, 47), Size = UDim2.new(1, -104, 0, 14),
+                Font = Enum.Font.Gotham, Text = notification.location or "?",
+                TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+        Comp.mk("TextLabel", {
+                Name = "Time",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 94, 0, 63), Size = UDim2.new(1, -104, 0, 14),
+                Font = Enum.Font.Code, Text = notification.time or "",
+                TextColor3 = Comp.T.FAINT, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+        }, card)
+        return card
+end
+
+-- live spawn alert card (in the corner stack)
+function Notif.push(info)
+        table.insert(Notif.HISTORY, 1, {
+                name = info.entry.name,
+                tier = info.tier,
+                location = info.location,
+                time = os.date("%H:%M:%S"),
+                image = info.entry.image,
+                order = Notif.count + 1,
+        })
+        if #Notif.HISTORY > 50 then table.remove(Notif.HISTORY, #Notif.HISTORY) end
+
+        if CONFIG.notifSound ~= false then Notif.playSound() end
+        if not Shell.notifStack then return end
+
+        Notif.count = Notif.count + 1
+        local card = Comp.createNotification(Shell.notifStack, {
+                name = info.entry.name,
+                tier = info.tier,
+                location = info.location,
+                time = os.date("%H:%M:%S"),
+                image = info.entry.image,
+                order = Notif.count,
+        })
+        card.Size = UDim2.new(0, 330, 0, 92)
+
+        if CONFIG.animations then
+                local sc = Comp.mk("UIScale", {Scale = 0.88}, card)
+                TweenService:Create(sc, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+        end
+
+        -- cap on-screen notifications: drop the oldest
+        local kids = {}
+        for _, c in ipairs(Shell.notifStack:GetChildren()) do
+                if c.Name == "NotifCard" then table.insert(kids, c) end
+        end
+        while #kids > (CONFIG.notifMax or 4) do
+                local oldest = table.remove(kids, 1)
+                pcall(function() oldest:Destroy() end)
+        end
+
+        -- auto dismiss
+        local dur = CONFIG.notifDuration or 6
+        task.delay(dur, function()
+                if alive and card.Parent then
+                        if CONFIG.animations then
+                                local sc = card:FindFirstChildOfClass("UIScale")
+                                if sc then
+                                        TweenService:Create(sc, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0.9}):Play()
+                                end
+                                TweenService:Create(card, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+                                        {BackgroundTransparency = 1}):Play()
+                                task.delay(0.2, function() card:Destroy() end)
+                        else
+                                card:Destroy()
+                        end
+                end
+        end)
+end
+
+function Pages.buildNotifier()
+        local scroll = Shell.PAGE_DEFS[4].scroll
+        for _, c in ipairs(scroll:GetChildren()) do
+                if not c:IsA("UIListLayout") then c:Destroy() end
+        end
+
+        Comp.createSectionHeader(scroll, "Live Spawn Alerts",
+                "Tiers 3-5 only — event-driven from the game's own spawn events", 1)
+        Comp.createToggle(scroll, "notifEnabled", "Notifications enabled", "Master switch for spawn alerts", 2)
+        Comp.createToggle(scroll, "notifSound", "Sound", "Uses the game's own T4/T5 spawn sound", 3)
+        Comp.createSlider(scroll, "notifDuration", 2, 20, 1, "Notification duration", function(v) return tostring(v) .. "s" end)
+                .row.LayoutOrder = 4
+        Comp.createSlider(scroll, "notifMax", 1, 10, 1, "Max on screen", function(v) return tostring(v) end)
+                .row.LayoutOrder = 5
+        Comp.createDropdown(scroll, "notifPosition",
+                {{label = "Right side", value = "Right"}, {label = "Left side", value = "Left"}},
+                "Position").row.LayoutOrder = 6
+
+        local tierGrid = Comp.mk("Frame", {
+                Name = "TierGrid", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                LayoutOrder = 7,
+        }, scroll)
+        local tgl = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.5, -6, 0, 50), CellPadding = UDim2.new(0, 12, 0, 12),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, tierGrid)
+        tgl.Parent = tierGrid
+        local t3 = Comp.createToggle(tierGrid, "notifT3", "Tier 3 alerts", nil); t3.row.LayoutOrder = 1
+        local t4 = Comp.createToggle(tierGrid, "notifT4", "Tier 4 alerts", nil); t4.row.LayoutOrder = 2
+        local t5 = Comp.createToggle(tierGrid, "notifT5", "Tier 5 alerts", nil); t5.row.LayoutOrder = 3
+        Comp.onConfigChanged("notifPosition", function() Shell.applyNotifPosition() end)
+
+        Comp.createSectionHeader(scroll, "Notification History", "Last 50 alerts this session", 8)
+        local clearBtn = Comp.mk("TextButton", {
+                AutoButtonColor = false, BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 32), Text = "CLEAR HISTORY",
+                Font = Enum.Font.GothamBold, TextColor3 = Comp.T.TEXT, TextSize = 11,
+                LayoutOrder = 9,
+        }, scroll)
+        Comp.corner(8, clearBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, clearBtn)
+        Comp.hoverable(clearBtn, Comp.T.CARD_H, Comp.T.CARD)
+        clearBtn.MouseButton1Click:Connect(function()
+                Notif.HISTORY = {}
+                Pages.buildNotifier()
+                Main.toast("Notification history cleared", "info")
+        end)
+
+        if #Notif.HISTORY == 0 then
+                local empty = Comp.mk("TextLabel", {
+                        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 40),
+                        Text = "No alerts yet — T3/T4/T5 spawns will appear here.",
+                        Font = Enum.Font.Gotham, TextColor3 = Comp.T.FAINT, TextSize = 12,
+                        LayoutOrder = 10,
+                }, scroll)
+        else
+                for i = 1, #Notif.HISTORY do
+                        Comp.createNotification(scroll, Notif.HISTORY[i]).LayoutOrder = 10 + i
+                end
+        end
+end
+
+--]] PAGE 5 · SETTINGS ---------------------------------------------------------------
+function Pages.buildSettings()
+        local scroll = Shell.PAGE_DEFS[5].scroll
+        for _, c in ipairs(scroll:GetChildren()) do
+                if not c:IsA("UIListLayout") then c:Destroy() end
+        end
+
+        Comp.createSectionHeader(scroll, "Interface", "Premium dark theme · neon accents", 1)
+        local accentDD = Comp.createDropdown(scroll, "accent",
+                {{label = "Neon Violet", value = "violet"}, {label = "Deep Blue", value = "blue"},
+                 {label = "Crimson", value = "crimson"}, {label = "Emerald", value = "emerald"}},
+                "Accent")
+        accentDD.row.LayoutOrder = 2
+        if not Comp._accentHooked then
+                Comp._accentHooked = true
+                Comp.onConfigChanged("accent", function()
+                        Comp.createToast("Rebuilding interface with new accent...", "info")
+                        task.delay(0.3, function() Main.rebuildUI() end)
+                end)
+        end
+        local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.75, 1.25, 0.05, "UI scale",
+                function(v) return string.format("%.2fx", v) end)
+        scaleSlider.row.LayoutOrder = 3
+        Comp.onConfigChanged("uiScale", function(v) Shell.applyScale(tonumber(v) or 1) end)
+        Comp.createToggle(scroll, "blurEnabled", "Background blur", "Soft backdrop while the hub is open", 4)
+                .row.LayoutOrder = 4
+        Comp.createToggle(scroll, "animations", "Animations", "Tweens on cards, toasts and notifications", 5)
+                .row.LayoutOrder = 5
+        Comp.createToggle(scroll, "sidebarCollapsed", "Collapse sidebar", "Icons-only rail (auto on small screens)", 6)
+                .row.LayoutOrder = 6
+        Comp.onConfigChanged("blurEnabled", function(v) Shell.applyBlur(v == true) end)
+        Comp.onConfigChanged("sidebarCollapsed", function(v) Shell.applyCollapsed(v == true) end)
+
+        Comp.createSectionHeader(scroll, "Notifications & Tracker (quick)", "Mirrors of the Notifier / Tracker pages", 7)
+        Comp.createToggle(scroll, "notifEnabled", "Notifications", nil).row.LayoutOrder = 8
+        Comp.createToggle(scroll, "notifSound", "Notification sound", nil).row.LayoutOrder = 9
+        Comp.createToggle(scroll, "espGlobal", "Global ESP", nil).row.LayoutOrder = 10
+        Comp.createToggle(scroll, "espShowName", "ESP vehicle name", nil).row.LayoutOrder = 11
+        Comp.createToggle(scroll, "espShowDist", "ESP distance", nil).row.LayoutOrder = 12
+
+        Comp.createSectionHeader(scroll, "General", "Data, config and window", 13)
+        local actions = Comp.mk("Frame", {
+                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 14,
+        }, scroll)
+        local agl = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.5, -6, 0, 38), CellPadding = UDim2.new(0, 12, 0, 12),
+        }, actions)
+        agl.Parent = actions
+        local mkBtn = function(text, primary, cb)
+                local b = Comp.mk("TextButton", {
+                        AutoButtonColor = false,
+                        BackgroundColor3 = primary and Comp.accent() or Comp.T.CARD_H,
+                        BorderSizePixel = 0, Text = text,
+                        Font = Enum.Font.GothamBold, TextColor3 = Comp.T.WHITE, TextSize = 11,
+                }, actions)
+                Comp.corner(8, b)
+                Comp.stroke(primary and Comp.accent() or Comp.T.STROKE, 0.2, 1, b)
+                Comp.hoverable(b, primary and Comp.accent() or Comp.T.CARD_H, Comp.T.CARD)
+                b.MouseButton1Click:Connect(cb)
+                return b
+        end
+        mkBtn("REFRESH GAME DATA", true, function()
+                Main.refreshData(true)
+                Main.toast("Game data re-synced", "success")
+        end)
+        mkBtn("RESET SETTINGS", false, function()
+                Comp.createModal(Shell.content, {
+                        title = "Reset all settings?",
+                        rows = {{label = "Action", value = "Restore defaults + rebuild UI", color = Comp.T.WARN}},
+                        buttons = {
+                                {label = "RESET", primary = true, callback = function()
+                                        Conf.reset()
+                                        Main.rebuildUI()
+                                        Main.toast("Settings reset to defaults", "success")
+                                end},
+                                {label = "CANCEL"},
+                        },
+                })
+        end)
+        mkBtn("CLOSE INTERFACE", false, function() Shell.close() end)
+        mkBtn("REOPEN WITH P KEY", false, function() Shell.close() end)
+
+        -- data source status card (honest transparency)
+        Comp.createSectionHeader(scroll, "Data Sources & Limitations", "What is real, and what needs the server", 15)
+        local srcCard = Comp.createCard(scroll, 190, 16)
+        local sources = {}
+        table.insert(sources, {label = "Profile replica (money, net worth, owned cars, playtime)",
+                value = Profile.isConnected() and "LIVE" or "CONNECTING",
+                color = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN})
+        table.insert(sources, {label = "Vehicles.Data (game's own catalog)",
+                value = Cat.GameVehicles and "LIVE" or "FALLBACK", color = Cat.GameVehicles and Comp.T.GOOD or Comp.T.WARN})
+        table.insert(sources, {label = "Analytics.Networth (game's own formula)",
+                value = Cat.GameNetworth and "LIVE" or "FALLBACK", color = Cat.GameNetworth and Comp.T.GOOD or Comp.T.WARN})
+        table.insert(sources, {label = "Junkyards / JunkVehicle tag (live spawns)",
+                value = "LIVE (CollectionService)", color = Comp.T.GOOD})
+        table.insert(sources, {label = "Config persistence (writefile)",
+                value = HAS_WRITEFILE and "SAVED" or "SESSION ONLY", color = HAS_WRITEFILE and Comp.T.GOOD or Comp.T.WARN})
+        table.insert(sources, {label = "Lifetime money earned/spent, cars bought",
+                value = "UNAVAILABLE — server analytics only", color = Comp.T.WARN})
+        for i = 1, #sources do
+                local r = sources[i]
+                Comp.mk("TextLabel", {
+                        BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 0, 0, (i - 1) * 26), Size = UDim2.new(0.62, 0, 0, 24),
+                        Font = Enum.Font.Gotham, Text = r.label, TextWrapped = true,
+                        TextColor3 = Comp.T.TEXT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                }, srcCard)
+                Comp.mk("TextLabel", {
+                        BackgroundTransparency = 1,
+                        Position = UDim2.new(0.62, 0, 0, (i - 1) * 26), Size = UDim2.new(0.38, 0, 0, 24),
+                        Font = Enum.Font.GothamBold, Text = r.value, TextWrapped = true,
+                        TextColor3 = r.color, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right,
+                }, srcCard)
+        end
+end
+--]] BACKPACK TOOL INTEGRATION ------------------------------------------------------
+Main.tool = nil
+
+function Main.ensureTool()
+        pcall(function()
+                local backpack = LocalPlayer:FindFirstChild("Backpack")
+                if not backpack then return end
+                -- re-use our own tool if it already exists
+                local existing = backpack:FindFirstChild("Car Tracker")
+                if existing and existing:IsA("Tool") and existing:GetAttribute("ZCT_Marker") == true then
+                        Main.tool = existing
+                        return
+                end
+                local charTool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Car Tracker")
+                if charTool and charTool:IsA("Tool") and charTool:GetAttribute("ZCT_Marker") == true then
+                        Main.tool = charTool
+                        return
+                end
+                local tool = Instance.new("Tool")
+                tool.Name = "Car Tracker"
+                tool.RequiresHandle = false
+                tool.CanBeDropped = false
+                tool.ToolTip = "ZENX Car Tracker — click to open the hub (or press P)"
+                tool:SetAttribute("ZCT_Marker", true)
+                tool.TextureId = ""
+                tool.Activated:Connect(function()
+                        Shell.toggle()
+                end)
+                tool.Parent = backpack
+                Main.tool = tool
+        end)
+end
+
+--]] EVENT WIRING (all tracked, event-driven) ----------------------------------------
+function Main.bindEvents()
+        -- live junkyard vehicles: the game's own tag lifecycle
+        bind(CollectionService:GetInstanceAddedSignal("JunkVehicle"):Connect(function(model)
+                task.delay(0.4, function()
+                        if alive then LiveV.register(model, true) end
+                end)
+        end))
+        bind(CollectionService:GetInstanceRemovedSignal("JunkVehicle"):Connect(function(model)
+                LiveV.unregister(model)
+        end))
+
+        -- respawn: keep GUI (ResetOnSpawn=false) and re-seat the tool
+        bind(Players.LocalPlayer.CharacterAdded:Connect(function()
+                task.wait(0.5)
+                if alive then Main.ensureTool() end
+        end))
+
+        -- keybinds
+        bind(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+                if gameProcessed then return end
+                if input.KeyCode == Enum.KeyCode.P or input.KeyCode == Enum.KeyCode.RightShift then
+                        Shell.toggle()
+                elseif input.KeyCode == Enum.KeyCode.Escape then
+                        if Shell.isOpen() then Shell.close() end
+                end
+        end))
+
+        -- responsiveness
+        bind(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+                Shell.checkViewport()
+        end))
+end
+
+--]] CONTROLLED REFRESH LOOP (single heartbeat driver) ---------------------------------
+Main.timers = {clock = 0, data = 0, scan = 0, esp = 0, tpStatus = 0}
+Main.dataDirty = false
+
+function Main.markDataDirty()
+        Main.dataDirty = true
+end
+
+function Main.refreshData(force)
+        Profile.trackMoney()
+        LiveV.rescan()
+        if force then Main.dataDirty = true end
+        if Main.dataDirty then
+                Main.dataDirty = false
+                if Shell.isOpen() then
+                        if Shell.activePage == "dashboard" and Pages.refreshDashboard then
+                                pcall(Pages.refreshDashboard)
+                        end
+                        if Shell.activePage == "teleport" and Pages.refreshTeleportStatuses then
+                                pcall(Pages.refreshTeleportStatuses)
+                        end
+                end
+        end
+end
+
+function Main.toast(message, kind)
+        Comp.createToast(message, kind)
+end
+
+function Main.heartbeat(dt)
+        if LOOPS_STOP then return end
+        local T = Main.timers
+        T.clock = T.clock + dt
+        T.data = T.data + dt
+        T.scan = T.scan + dt
+        T.esp = T.esp + dt
+        T.tpStatus = T.tpStatus + dt
+
+        if T.clock >= 1 then
+                T.clock = 0
+                if Shell.isOpen() and Shell.clockLabel then
+                        Shell.clockLabel.Text = os.date("%H:%M:%S")
+                end
+        end
+        if T.data >= 2 then
+                T.data = 0
+                if Shell.isOpen() then
+                        Main.refreshData(true)
+                end
+        end
+        if T.scan >= 1 then
+                T.scan = 0
+                local needScan = CONFIG.notifEnabled == true
+                        or CONFIG.espGlobal == true
+                        or Shell.isOpen()
+                if needScan then
+                        LiveV.rescan()
+                        Main.refreshData(false)
+                end
+        end
+        if T.esp >= 0.25 then
+                T.esp = 0
+                if CONFIG.espGlobal == true or next(ESPSys.track) ~= nil then
+                        ESPSys.update()
+                end
+        end
+        if T.tpStatus >= 3 then
+                T.tpStatus = 0
+                if Shell.isOpen() and Shell.activePage == "teleport" and Pages.refreshTeleportStatuses then
+                        pcall(Pages.refreshTeleportStatuses)
+                end
+        end
+end
+
+--]] UI REBUILD (accent change / reset) -----------------------------------------------
+function Main.rebuildUI()
+        pcall(function()
+                if Shell.gui then Shell.gui:Destroy() end
+        end)
+        Shell.gui = nil
+        Shell.root = nil
+        Shell.scale = nil
+        Shell.sidebar = nil
+        Shell.navButtons = {}
+        Shell.pageScrolls = {}
+        Shell.activePage = nil
+        Pages.vehicleCards = {}
+        Shell.build()
+        Shell.show()
+end
+
+--]] CLEANUP ----------------------------------------------------------------------------
+local function cleanup()
+        if not alive then return end
+        alive = false
+        LOOPS_STOP = true
+        for i = #CONNS, 1, -1 do
+                pcall(function() CONNS[i]:Disconnect() end)
+                table.remove(CONNS, i)
+        end
+        ESPSys.clearAll()
+        pcall(function()
+                for _, name in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs"}) do
+                        local g = PlayerGui:FindFirstChild(name)
+                        if g then g:Destroy() end
+                end
+        end)
+        pcall(function()
+                for _, s in ipairs(PlayerGui:GetChildren()) do
+                        if s.Name == "ZCT_ESP" or s.Name == "ZCT_Sound" then s:Destroy() end
+                end
+        end)
+        pcall(function()
+                if Shell.blur then Shell.blur:Destroy() end
+        end)
+        pcall(function()
+                if Main.tool then Main.tool:Destroy() end
+        end)
+        if genv.__ZENX_CAR_TRACKER_CLEANUP == cleanup then
+                genv.__ZENX_CAR_TRACKER_CLEANUP = nil
+        end
+end
+genv.__ZENX_CAR_TRACKER_CLEANUP = cleanup
+
+--]] BOOT -------------------------------------------------------------------------------
+local function boot()
+        Conf.load()
+        -- restore UI filter preferences persisted by the dropdowns
+        Pages.teleportFilter.tier = tostring(CONFIG.teleTier or "all")
+        Pages.teleportFilter.sort = tostring(CONFIG.teleSort or "tier")
+        local savedLoc = CONFIG.teleLocation
+        if type(savedLoc) == "string" then Pages.teleportFilter.location = savedLoc end
+
+        -- register pages
+        table.insert(Shell.PAGE_DEFS, {id = "dashboard", title = "Dashboard", icon = "DB", build = Pages.buildDashboard})
+        table.insert(Shell.PAGE_DEFS, {id = "teleport", title = "Teleport", icon = "TP", build = Pages.buildTeleport, rebuild = false})
+        table.insert(Shell.PAGE_DEFS, {id = "tracker", title = "Tracker", icon = "TR", build = Pages.buildTracker})
+        table.insert(Shell.PAGE_DEFS, {id = "notifier", title = "Notifier", icon = "NT", build = Pages.buildNotifier})
+        table.insert(Shell.PAGE_DEFS, {id = "settings", title = "Settings", icon = "ST", build = Pages.buildSettings})
+
+        -- data layer first: profile replica binds fire immediately when already loaded
+        Profile.connect()
+
+        Shell.build()
+        Shell.checkViewport()
+        Main.bindEvents()
+        Main.ensureTool()
+
+        -- baseline scan: register everything WITHOUT notifying (honest start state)
+        LiveV.rescan()
+
+        bind(RunService.Heartbeat:Connect(function(dt)
+                Main.heartbeat(dt)
+        end))
+
+        Shell.show()
+        task.delay(0.6, function()
+                if alive then
+                        local n = 0
+                        for _ in pairs(LiveV.tracked) do n = n + 1 end
+                        Comp.createToast(("Car Tracker ready · %d junk vehicles live · press P"):format(n), "success")
+                end
+        end)
+end
+
+boot()
+
+-- Re-execute safety: if the executor reloads this file, the old copy cleans itself.
+-- (guard registered above as genv.__ZENX_CAR_TRACKER_CLEANUP)
