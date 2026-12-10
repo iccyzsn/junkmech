@@ -4118,6 +4118,7 @@ function Main.bindEvents()
 end
 
 --]] CONTROLLED REFRESH LOOP (single heartbeat driver) ---------------------------------
+local refreshVehicleDropdown
 Main.timers = {clock = 0, data = 0, scan = 0, esp = 0, tpStatus = 0}
 Main.dataDirty = false
 
@@ -4156,40 +4157,49 @@ function Main.heartbeat(dt)
         T.tpStatus = T.tpStatus + dt
 
         if T.clock >= 1 then
-                T.clock = 0
+                T.clock = T.clock % 1
                 if Shell.isOpen() and Shell.clockLabel then
                         Shell.clockLabel.Text = os.date("%H:%M:%S")
                 end
         end
+
+        -- One profile/world refresh every 2 seconds while the UI is visible.
         if T.data >= 2 then
-                T.data = 0
+                T.data = T.data % 2
                 if Shell.isOpen() then
                         Main.refreshData(true)
                 end
         end
-        if T.scan >= 1 then
-                T.scan = 0
-                local needScan = CONFIG.notifEnabled == true
+
+        -- Keep background tracking alive while hidden, without duplicate scans.
+        if T.scan >= 3 then
+                T.scan = T.scan % 3
+                local needBackgroundScan = CONFIG.notifEnabled == true
                         or CONFIG.espGlobal == true
-                        or Shell.isOpen()
-                if needScan then
+                if needBackgroundScan and not Shell.isOpen() then
                         LiveV.rescan()
-                        Main.refreshData(false)
-                end
-                if Shell.isOpen() and Shell.activePage == "tracker" then
-                        pcall(Pages.refreshTrackerCounts)
                 end
         end
-        if T.esp >= 0.25 then
-                T.esp = 0
+
+        if T.esp >= 0.33 then
+                T.esp = T.esp % 0.33
                 if CONFIG.espGlobal == true or next(ESPSys.track) ~= nil then
                         ESPSys.update()
                 end
         end
+
         if T.tpStatus >= 3 then
-                T.tpStatus = 0
-                if Shell.isOpen() and Shell.activePage == "teleport" and Pages.refreshTeleportStatuses then
-                        pcall(Pages.refreshTeleportStatuses)
+                T.tpStatus = T.tpStatus % 3
+                if Shell.isOpen() then
+                        if Shell.activePage == "teleport" then
+                                if refreshVehicleDropdown then
+                                        pcall(refreshVehicleDropdown)
+                                elseif Pages.refreshTeleportStatuses then
+                                        pcall(Pages.refreshTeleportStatuses)
+                                end
+                        elseif Shell.activePage == "tracker" then
+                                pcall(Pages.refreshTrackerCounts)
+                        end
                 end
         end
 end
@@ -4306,9 +4316,9 @@ local vehicleStatusParagraph = nil
 local trackerStatusParagraph = nil
 local notifierStatusParagraph = nil
 
-local PURPLE = Color3.fromRGB(167, 139, 250)
-local PURPLE_DARK = Color3.fromRGB(91, 33, 182)
-local SURFACE = Color3.fromRGB(18, 13, 32)
+local PURPLE = Color3.fromRGB(205, 205, 214)
+local PURPLE_DARK = Color3.fromRGB(76, 78, 86)
+local SURFACE = Color3.fromRGB(16, 17, 20)
 
 local function safeNotify(title, content, icon, duration)
         if not WindUI then
@@ -4444,7 +4454,7 @@ local function vehicleOptions()
         return names
 end
 
-local function refreshVehicleDropdown()
+refreshVehicleDropdown = function()
         local values = vehicleOptions()
         local found = false
         for _, name in ipairs(values) do
@@ -4507,7 +4517,7 @@ end
 
 updateVehicleStatus = function()
         if not vehicleStatusParagraph then return end
-        LiveV.rescan()
+        -- Rendering cached status must not trigger a world scan.
         local liveCount, availableCount = LiveV.liveTotals()
         local counts = LiveV.countByTier()
         local text = string.format(
@@ -4542,16 +4552,16 @@ local function buildWindUI()
         pcall(function() WindUI.TransparencyValue = 0.08 end)
         pcall(function()
                 WindUI:AddTheme({
-                        Name = "ZenX Midnight",
-                        Accent = Color3.fromRGB(139, 92, 246),
-                        Background = Color3.fromRGB(10, 7, 18),
-                        Outline = Color3.fromRGB(74, 52, 112),
+                        Name = "ZenX Obsidian",
+                        Accent = Color3.fromRGB(190, 192, 202),
+                        Background = Color3.fromRGB(9, 10, 12),
+                        Outline = Color3.fromRGB(62, 64, 72),
                         Text = Color3.fromRGB(245, 240, 255),
-                        Placeholder = Color3.fromRGB(148, 137, 170),
-                        Button = Color3.fromRGB(91, 33, 182),
-                        Icon = Color3.fromRGB(196, 181, 253),
+                        Placeholder = Color3.fromRGB(142, 145, 154),
+                        Button = Color3.fromRGB(48, 50, 58),
+                        Icon = Color3.fromRGB(205, 207, 216),
                 })
-                WindUI:SetTheme("ZenX Midnight")
+                WindUI:SetTheme("ZenX Obsidian")
         end)
 
         local windowOk, window = pcall(function()
@@ -4586,7 +4596,7 @@ local function buildWindUI()
         end)
         pcall(function()
                 window:Tag({Title = "V3.0.0", Color = PURPLE})
-                window:Tag({Title = "MIDNIGHT PURPLE", Color = PURPLE_DARK})
+                window:Tag({Title = "OBSIDIAN GLASS", Color = PURPLE_DARK})
                 window:SetIconSize(30)
         end)
         pcall(function() window:OnOpen(function() Shell.open = true end) end)
@@ -4739,7 +4749,7 @@ local function buildWindUI()
 
         -- SETTINGS ------------------------------------------------------------
         local appearance = makeSection(WindTabs.settings, "APPEARANCE")
-        addParagraph(appearance, "Midnight Purple", "Dark surfaces, violet highlights, restrained transparency and a compact developer layout.", "palette")
+        addParagraph(appearance, "Obsidian Glass", "Black glass surfaces, graphite panels, soft silver accents and a compact mobile-friendly layout.", "palette")
         addDropdown(appearance, "ESP accent preference", {"violet", "blue", "crimson", "emerald"}, CONFIG.accent or "violet", function(value)
                 Comp.set("accent", value)
         end, false)
@@ -4774,7 +4784,7 @@ local function buildWindUI()
 
         -- ABOUT / DATA TRANSPARENCY ------------------------------------------
         local about = makeSection(WindTabs.about, "ZENX CAR TRACKER")
-        addParagraph(about, "Version 3.0.0", "WindUI presentation · Midnight Purple theme · original ZenX data modules retained.", "badge-check")
+        addParagraph(about, "Version 3.0.0", "WindUI presentation · Obsidian Glass theme · original ZenX modules retained.", "badge-check")
         addParagraph(about, "Verified data sources", "Player money, XP, playtime, cars and garages: replicated player profile. Net worth: game's Analytics.Networth module when available. Live stock: CollectionService JunkVehicle tag and its attributes. Vehicle catalog: game's Vehicles.Data module with built-in fallback.", "database")
         addParagraph(about, "Unavailable fields", "Lifetime money earned/spent, total cars purchased and historical net-worth change are not exposed by the client profile source. These are intentionally not fabricated.", "shield-alert")
         addParagraph(about, "Controls", "RightShift toggles the window. P toggles the window. Escape closes it. The Car Tracker backpack tool also opens the interface.", "keyboard")
@@ -4899,7 +4909,19 @@ local function boot()
         Profile.connect()
         LiveV.rescan()
 
-        local uiLoaded = buildWindUI()
+        local uiCallOk, uiLoaded = pcall(buildWindUI)
+        if not uiCallOk then
+                warn("[ZENX] WindUI initialization crashed; switching to fallback UI: " .. tostring(uiLoaded))
+                uiLoaded = false
+                pcall(function()
+                        if WindWindow and WindWindow.Destroy then
+                                WindWindow:Destroy()
+                        end
+                end)
+                WindWindow = nil
+                WindUI = nil
+                Shell.window = nil
+        end
         if not uiLoaded then
                 -- Fall back to the original interface if WindUI cannot be fetched.
                 Shell.build = LegacyUI.shellBuild
@@ -4941,22 +4963,12 @@ local function boot()
         bind(RunService.Heartbeat:Connect(function(dt)
                 Main.heartbeat(dt)
         end))
-        task.spawn(function()
-                while alive do
-                        task.wait(3)
-                        if alive and Shell.isOpen() then
-                                refreshVehicleDropdown()
-                                updateDashboardText()
-                                updateTrackerStatus()
-                        end
-                end
-        end)
         Shell.show()
         task.delay(0.8, function()
                 if alive then
                         local n = 0
                         for _ in pairs(LiveV.tracked) do n = n + 1 end
-                        safeNotify("ZENX V2 READY", string.format("%d junk vehicles currently tracked · Midnight Purple", n), "check-circle", 4)
+                        safeNotify("ZENX V2 READY", string.format("%d junk vehicles currently tracked · Obsidian Glass", n), "check-circle", 4)
                 end
         end)
 end
