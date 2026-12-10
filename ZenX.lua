@@ -41,7 +41,11 @@
  Escape closes. Tool "Car Tracker" appears in your Backpack.
 
  v2.1: header MINIMIZE button collapses the hub into a floating pill
- (tap it or press P to expand); the window is draggable by its header;
+       (tap it or press P to expand); the window is draggable by its header;
+ v2.2: the minimized pill is DRAGGABLE (position saved across sessions);
+       vehicle card images get a bright showcase panel (bigger + brightened);
+       header/stat-card proportions fixed; search debounce no longer drops
+       keystrokes; UI rebuild no longer leaves a dead pill/toast stack.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -107,7 +111,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.1.0"
+local VERSION   = "2.2.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 
@@ -1007,6 +1011,7 @@ Comp.T = {
         CARD      = Color3.fromRGB(18, 13, 32),   -- deep navy card
         CARD_H    = Color3.fromRGB(25, 17, 44),
         STROKE    = Color3.fromRGB(44, 33, 70),
+        SHOWCASE  = Color3.fromRGB(38, 26, 64),   -- bright panel behind vehicle renders
         TEXT      = Color3.fromRGB(235, 231, 247),
         MUTED     = Color3.fromRGB(141, 132, 165),
         FAINT     = Color3.fromRGB(95, 88, 118),
@@ -1096,8 +1101,8 @@ function Comp.createCard(parent, height, order)
                 Size = UDim2.new(1, 0, 0, height),
                 LayoutOrder = order or 0,
         }, parent)
-        Comp.corner(12, card)
-        Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
+        Comp.corner(14, card)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, card)
         Comp.padding(12, card)
         return card
 end
@@ -1117,6 +1122,7 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
                 BorderSizePixel = 0,
         }, head)
         Comp.corner(2, bar)
+        Comp.gradient(Comp.accent(), Comp.accent2(), 90, bar)
         Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
@@ -1150,22 +1156,22 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
                 Name = "StatCard",
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 92),
+                Size = UDim2.new(1, 0, 0, 104),
                 LayoutOrder = order or 0,
                 ClipsDescendants = true,
         }, parent)
-        Comp.corner(12, card)
-        Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
+        Comp.corner(14, card)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, card)
         Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
 
         local iconBox = Comp.mk("Frame", {
                 Name = "Icon",
                 BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0, 12, 0, 12),
-                Size = UDim2.new(0, 44, 0, 44),
+                Position = UDim2.new(0, 14, 0, 27),
+                Size = UDim2.new(0, 50, 0, 50),
                 BorderSizePixel = 0,
         }, card)
-        Comp.corner(10, iconBox)
+        Comp.corner(12, iconBox)
         Comp.gradient(Comp.accent(), Comp.T.CARD_H, 135, iconBox)
         Comp.mk("TextLabel", {
                 Name = "IconGlyph",
@@ -1174,14 +1180,14 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
                 Font = Enum.Font.GothamBold,
                 Text = icon or "*",
                 TextColor3 = Comp.T.WHITE,
-                TextSize = 18,
+                TextSize = 20,
         }, iconBox)
 
         Comp.mk("TextLabel", {
                 Name = "Label",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 68, 0, 14),
-                Size = UDim2.new(1, -80, 0, 14),
+                Position = UDim2.new(0, 76, 0, 16),
+                Size = UDim2.new(1, -88, 0, 14),
                 Font = Enum.Font.Gotham,
                 Text = (label or "STAT"):upper(),
                 TextColor3 = Comp.T.MUTED,
@@ -1191,20 +1197,20 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
         local valueLabel = Comp.mk("TextLabel", {
                 Name = "Value",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 68, 0, 30),
-                Size = UDim2.new(1, -80, 0, 26),
+                Position = UDim2.new(0, 76, 0, 33),
+                Size = UDim2.new(1, -88, 0, 26),
                 Font = Enum.Font.GothamBold,
                 Text = value or "UNAVAILABLE",
                 TextColor3 = Comp.T.TEXT,
-                TextSize = 20,
+                TextSize = 22,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, card)
         Comp.mk("TextLabel", {
                 Name = "Description",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 68, 0, 58),
-                Size = UDim2.new(1, -80, 0, 14),
+                Position = UDim2.new(0, 76, 0, 66),
+                Size = UDim2.new(1, -88, 0, 14),
                 Font = Enum.Font.Gotham,
                 Text = description or "",
                 TextColor3 = Comp.T.FAINT,
@@ -1914,23 +1920,27 @@ function Shell.build()
                 AutoButtonColor = false,
                 AnchorPoint = Vector2.new(0, 1),
                 Position = UDim2.new(0, 18, 1, -18),
-                Size = UDim2.new(0, 136, 0, 46),
+                Size = UDim2.new(0, 168, 0, 48),
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
                 Text = "",
                 Visible = false,
         }, miniGui)
+        local PILL_W, PILL_H = 168, 48
         Comp.corner(14, pill)
-        Comp.stroke(Comp.accent(), 0.4, 1, pill)
+        -- NOTE: UIGradient multiplies BackgroundColor3, so gradients here are
+        -- white-based (lift) instead of dark-on-dark (which renders black)
+        Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(185, 185, 200), 115, pill)
+        Comp.stroke(Comp.accent(), 0.45, 1, pill)
         Comp.hoverable(pill, Comp.T.CARD, Comp.T.CARD_H)
         local pillMark = Comp.mk("Frame", {
                 Name = "Mark",
                 BackgroundColor3 = Comp.accent(),
-                Position = UDim2.new(0, 7, 0.5, -16),
-                Size = UDim2.new(0, 32, 0, 32),
+                Position = UDim2.new(0, 8, 0.5, -17),
+                Size = UDim2.new(0, 34, 0, 34),
                 BorderSizePixel = 0,
         }, pill)
-        Comp.corner(9, pillMark)
+        Comp.corner(10, pillMark)
         Comp.gradient(Comp.accent(), Comp.accent2(), 135, pillMark)
         Comp.mk("TextLabel", {
                 Name = "Monogram",
@@ -1940,18 +1950,102 @@ function Shell.build()
         Comp.mk("TextLabel", {
                 Name = "PillLabel",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 48, 0, 8), Size = UDim2.new(1, -54, 0, 15),
+                Position = UDim2.new(0, 52, 0, 9), Size = UDim2.new(1, -70, 0, 15),
                 Font = Enum.Font.GothamBold, Text = "CAR TRACKER",
                 TextColor3 = Comp.T.TEXT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
         }, pill)
         Comp.mk("TextLabel", {
                 Name = "PillSub",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 48, 0, 24), Size = UDim2.new(1, -54, 0, 12),
-                Font = Enum.Font.Gotham, Text = "tap to expand · P toggles",
+                Position = UDim2.new(0, 52, 0, 26), Size = UDim2.new(1, -70, 0, 12),
+                Font = Enum.Font.Gotham, Text = "drag to move · tap to open",
                 TextColor3 = Comp.T.MUTED, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
         }, pill)
+        -- drag grip dots (right edge)
+        local grip = Comp.mk("Frame", {
+                Name = "Grip",
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -9, 0.5, 0),
+                Size = UDim2.new(0, 11, 0, 24),
+        }, pill)
+        for gy = 1, 3 do
+                for gx = 1, 2 do
+                        Comp.mk("Frame", {
+                                BackgroundColor3 = Comp.T.FAINT,
+                                BorderSizePixel = 0,
+                                Position = UDim2.new(0, (gx - 1) * 6 + 1, 0, (gy - 1) * 8 + 4),
+                                Size = UDim2.new(0, 3, 0, 3),
+                        }, grip)
+                end
+        end
+
+        -- ======================= DRAGGABLE MINIMIZED PILL =======================
+        -- mouse + touch drag; click vs drag disambiguated by a movement threshold;
+        -- position is clamped to the viewport and persisted across sessions.
+        local pillDrag = {active = false, moved = 0, start = nil, origin = nil, suppressClick = false}
+        local function pillViewport()
+                local cam = Workspace.CurrentCamera
+                return cam and cam.ViewportSize or Vector2.new(1280, 720)
+        end
+        local function clampPillPos(v2)
+                local vp = pillViewport()
+                return Vector2.new(
+                        math.clamp(v2.X, 8, math.max(8, vp.X - PILL_W - 8)),
+                        math.clamp(v2.Y, 8, math.max(8, vp.Y - PILL_H - 8)))
+        end
+        local function savePillPos()
+                local vp = pillViewport()
+                local ap = pill.AbsolutePosition
+                if ap.X == 0 and ap.Y == 0 then return end -- not laid out yet
+                CONFIG.pillX = math.clamp(ap.X / vp.X, 0, 1)
+                CONFIG.pillY = math.clamp(ap.Y / vp.Y, 0, 1)
+                Conf.save()
+        end
+        pill.InputBegan:Connect(function(io)
+                if io.UserInputType == Enum.UserInputType.MouseButton1
+                                or io.UserInputType == Enum.UserInputType.Touch then
+                        pillDrag.active = true
+                        pillDrag.moved = 0
+                        pillDrag.start = io.Position
+                        pillDrag.origin = Vector2.new(pill.AbsolutePosition.X, pill.AbsolutePosition.Y)
+                end
+        end)
+        pill.InputEnded:Connect(function(io)
+                if io.UserInputType == Enum.UserInputType.MouseButton1
+                                or io.UserInputType == Enum.UserInputType.Touch then
+                        if pillDrag.active and pillDrag.moved > 8 then
+                                pillDrag.suppressClick = true
+                                savePillPos()
+                        end
+                        pillDrag.active = false
+                end
+        end)
+        bind(UserInputService.InputChanged:Connect(function(io)
+                if pillDrag.active and (io.UserInputType == Enum.UserInputType.MouseMovement
+                                or io.UserInputType == Enum.UserInputType.Touch) then
+                        local d = io.Position - pillDrag.start
+                        pillDrag.moved = math.max(pillDrag.moved, d.Magnitude)
+                        local target = clampPillPos(pillDrag.origin + Vector2.new(d.X, d.Y))
+                        pill.AnchorPoint = Vector2.new(0, 0)
+                        pill.Position = UDim2.new(0, target.X, 0, target.Y)
+                end
+        end))
+        -- restore the saved pill position (clamped to the current viewport)
+        if type(CONFIG.pillX) == "number" and type(CONFIG.pillY) == "number" then
+                local vp = pillViewport()
+                local x = math.clamp(CONFIG.pillX * vp.X, 8, math.max(8, vp.X - PILL_W - 8))
+                local y = math.clamp(CONFIG.pillY * vp.Y, 8, math.max(8, vp.Y - PILL_H - 8))
+                pill.AnchorPoint = Vector2.new(0, 0)
+                pill.Position = UDim2.new(0, x, 0, y)
+        end
         pill.MouseButton1Click:Connect(function()
+                if pillDrag.suppressClick then
+                        pillDrag.suppressClick = false
+                        return -- that was a drag release, not a tap
+                end
                 Shell.show()
         end)
         Shell.pill = pill
@@ -1976,8 +2070,10 @@ function Shell.build()
                 ClipsDescendants = true,
         }, gui)
         Shell.root = root
-        Comp.corner(16, root)
-        Comp.stroke(Comp.accent(), 0.65, 1, root)
+        Comp.corner(18, root)
+        Comp.stroke(Comp.accent(), 0.6, 1, root)
+        -- white-based gradient = subtle diagonal lift (top bright, bottom dimmed)
+        Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(205, 205, 220), 115, root)
         Comp.mk("UIScale", {Name = "Scale", Scale = CONFIG.uiScale or 1}, root)
         Shell.scale = root:FindFirstChild("Scale")
 
@@ -1985,7 +2081,7 @@ function Shell.build()
                 Name = "TopAccent",
                 BackgroundColor3 = Comp.accent(),
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 2),
+                Size = UDim2.new(1, 0, 0, 3),
         }, root)
         Comp.gradient(Comp.accent(), Comp.accent2(), 0, topBar)
         Comp.mk("ImageLabel", {
@@ -2001,10 +2097,11 @@ function Shell.build()
                 Name = "Sidebar",
                 BackgroundColor3 = Comp.T.BG2,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 2),
-                Size = UDim2.new(0, 230, 1, -2),
+                Position = UDim2.new(0, 0, 0, 3),
+                Size = UDim2.new(0, 230, 1, -3),
         }, root)
         Shell.sidebar = sidebar
+        Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(218, 218, 232), 90, sidebar)
         local sideStroke = Comp.stroke(Comp.T.STROKE, 0.5, 1, sidebar)
         sideStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
 
@@ -2128,20 +2225,20 @@ function Shell.build()
                 BackgroundColor3 = Comp.T.BG,
                 BackgroundTransparency = 0.25,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 230, 0, 2),
-                Size = UDim2.new(1, -230, 0, 64),
+                Position = UDim2.new(0, 230, 0, 3),
+                Size = UDim2.new(1, -230, 0, 68),
         }, root)
 
         local avatarBox = Comp.mk("ImageLabel", {
                 Name = "Avatar",
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 14, 0, 12),
-                Size = UDim2.new(0, 40, 0, 40),
+                Position = UDim2.new(0, 14, 0, 13),
+                Size = UDim2.new(0, 42, 0, 42),
                 Image = "",
                 ImageTransparency = 0.2,
         }, header)
-        Comp.corner(10, avatarBox)
+        Comp.corner(11, avatarBox)
         Comp.stroke(Comp.accent(), 0.5, 1, avatarBox)
         Shell.avatarBox = avatarBox
         task.spawn(function()
@@ -2155,19 +2252,19 @@ function Shell.build()
         local nameLabel = Comp.mk("TextLabel", {
                 Name = "DisplayName",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 64, 0, 12),
-                Size = UDim2.new(0, 300, 0, 17),
+                Position = UDim2.new(0, 66, 0, 14),
+                Size = UDim2.new(0, 300, 0, 18),
                 Font = Enum.Font.GothamBold,
                 Text = LocalPlayer.DisplayName,
                 TextColor3 = Comp.T.TEXT,
-                TextSize = 15,
+                TextSize = 16,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, header)
         Comp.mk("TextLabel", {
                 Name = "Username",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 64, 0, 31),
+                Position = UDim2.new(0, 66, 0, 33),
                 Size = UDim2.new(0, 300, 0, 14),
                 Font = Enum.Font.Gotham,
                 Text = "@" .. LocalPlayer.Name,
@@ -2179,7 +2276,7 @@ function Shell.build()
                 Name = "XPChip",
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 64, 0, 47),
+                Position = UDim2.new(0, 66, 0, 49),
                 Size = UDim2.new(0, 150, 0, 14),
                 Font = Enum.Font.GothamBold,
                 Text = "XP UNAVAILABLE",
@@ -2192,13 +2289,15 @@ function Shell.build()
         local pageChip = Comp.mk("TextLabel", {
                 Name = "PageChip",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 380, 0.5, 0),
-                Size = UDim2.new(0, 220, 0, 18),
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -200, 0.5, 0),
+                Size = UDim2.new(0, 150, 0, 18),
                 Font = Enum.Font.GothamBold,
                 Text = "",
                 TextColor3 = Comp.T.MUTED,
                 TextSize = 12,
-                TextXAlignment = Enum.TextXAlignment.Left,
+                TextXAlignment = Enum.TextXAlignment.Right,
+                TextTruncate = Enum.TextTruncate.AtEnd,
         }, header)
         Shell.pageChip = pageChip
 
@@ -2320,8 +2419,8 @@ function Shell.build()
                 BackgroundColor3 = Comp.T.BG,
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 230, 0, 66),
-                Size = UDim2.new(1, -230, 1, -66),
+                Position = UDim2.new(0, 230, 0, 71),
+                Size = UDim2.new(1, -230, 1, -71),
                 ClipsDescendants = true,
         }, root)
         Shell.content = content
@@ -2367,15 +2466,15 @@ end
 function Shell.applyCollapsed(collapsed)
         if not Shell.sidebar then return end
         local w = collapsed and 64 or 230
-        Shell.sidebar.Size = UDim2.new(0, w, 1, -2)
+        Shell.sidebar.Size = UDim2.new(0, w, 1, -3)
         if Shell.content then
-                Shell.content.Position = UDim2.new(0, w, 0, 66)
-                Shell.content.Size = UDim2.new(1, -w, 1, -66)
+                Shell.content.Position = UDim2.new(0, w, 0, 71)
+                Shell.content.Size = UDim2.new(1, -w, 1, -71)
         end
         local header = Shell.root and Shell.root:FindFirstChild("Header")
         if header then
-                header.Position = UDim2.new(0, w, 0, 2)
-                header.Size = UDim2.new(1, -w, 0, 64)
+                header.Position = UDim2.new(0, w, 0, 3)
+                header.Size = UDim2.new(1, -w, 0, 68)
         end
         if Shell.logoLabels then
                 Shell.logoLabels[1].Visible = not collapsed
@@ -2464,7 +2563,7 @@ function Shell.minimize()
         Shell.open = false
         Shell.applyBlur(false)
         if Shell.pill then Shell.pill.Visible = true end
-        Main.toast("Hub minimized — tap the pill or press P", "info")
+        Main.toast("Hub minimized — drag the pill anywhere, tap it to reopen", "info")
 end
 function Shell.toggle()
         if Shell.isOpen() then Shell.close() else Shell.show() end
@@ -2608,10 +2707,10 @@ function Pages.buildDashboard()
         -- ===== 2x2 stat grid =====
         local grid = Comp.mk("Frame", {
                 Name = "StatGrid", BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 200), LayoutOrder = nextOrder(),
+                Size = UDim2.new(1, 0, 0, 220), LayoutOrder = nextOrder(),
         }, scroll)
         local gl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(0.5, -6, 0, 92),
+                CellSize = UDim2.new(0.5, -6, 0, 104),
                 CellPadding = UDim2.new(0, 12, 0, 12),
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, grid)
@@ -2656,10 +2755,10 @@ function Pages.buildDashboard()
         Comp.createSectionHeader(scroll, "Featured Vehicles", "Your most valuable cars — live teleport", nextOrder())
         local featGrid = Comp.mk("Frame", {
                 Name = "Featured", BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 236), LayoutOrder = nextOrder(),
+                Size = UDim2.new(1, 0, 0, 262), LayoutOrder = nextOrder(),
         }, scroll)
         local fgl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(0.33, -8, 0, 236),
+                CellSize = UDim2.new(0.33, -8, 0, 262),
                 CellPadding = UDim2.new(0, 12, 0, 12),
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, featGrid)
@@ -2841,65 +2940,90 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 Name = "Vehicle_" .. tostring(order),
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Size = UDim2.new(0, 258, 0, 236),
+                Size = UDim2.new(0, 258, 0, 262),
                 LayoutOrder = order or 0,
                 ClipsDescendants = true,
         }, parent)
-        Comp.corner(12, card)
-        Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
+        Comp.corner(14, card)
+        local cardStroke = Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
         Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
+        -- accent border on hover so cards feel interactive
+        card.MouseEnter:Connect(function()
+                cardStroke.Color = Comp.accent(); cardStroke.Transparency = 0.3
+        end)
+        card.MouseLeave:Connect(function()
+                cardStroke.Color = Comp.T.STROKE; cardStroke.Transparency = 0.25
+        end)
 
         local tierColor = Cat.TIER_COLOR[entry.tier] or Comp.T.MUTED
+        -- showcase panel: brighter backdrop + brightened render so the car
+        -- image pops instead of sinking into the dark card background
         local img = Comp.mk("ImageLabel", {
                 Name = "Image",
-                BackgroundColor3 = Comp.T.CARD_H,
+                BackgroundColor3 = Comp.T.SHOWCASE,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 8, 0, 8),
-                Size = UDim2.new(1, -16, 0, 118),
+                Size = UDim2.new(1, -16, 0, 148),
                 Image = entry.image and ("rbxassetid://" .. tostring(entry.image)) or "",
-                ImageTransparency = 0.05,
+                ImageColor3 = Color3.new(1.3, 1.26, 1.2),  -- brighten the dark catalog renders
                 ScaleType = Enum.ScaleType.Fit,
         }, card)
         Comp.corner(10, img)
-        Comp.gradient(Comp.T.CARD_H, Comp.T.BG2, 180, img)
+        Comp.stroke(Comp.T.STROKE, 0.35, 1, img)
+        -- studio vignette: bright at the top, dimmed floor at the bottom
+        Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(108, 108, 128), 90, img)
+        Comp.mk("TextLabel", {
+                Name = "ImageId",
+                BackgroundTransparency = 0.35,
+                BackgroundColor3 = Comp.T.BG2,
+                AnchorPoint = Vector2.new(1, 1),
+                Position = UDim2.new(1, -8, 1, -6),
+                Size = UDim2.new(1, -16, 0, 12),
+                Font = Enum.Font.Code,
+                Text = "IMAGE_ID " .. (entry.image and tostring(entry.image) or "—"),
+                TextColor3 = Comp.T.MUTED, TextSize = 8,
+                TextXAlignment = Enum.TextXAlignment.Right,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, img)
         local tierChip = Comp.mk("TextLabel", {
                 Name = "TierChip",
                 BackgroundColor3 = tierColor,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 8, 0, 8),
-                Size = UDim2.new(0, 42, 0, 20),
+                Position = UDim2.new(0, 16, 0, 16),
+                Size = UDim2.new(0, 46, 0, 22),
                 Font = Enum.Font.GothamBold, Text = "T" .. tostring(entry.tier or "?"),
-                TextColor3 = Comp.T.BG, TextSize = 11,
+                TextColor3 = Comp.T.BG, TextSize = 12,
         }, card)
         Comp.corner(6, tierChip)
+        Comp.stroke(Comp.T.BG, 0.35, 1, tierChip)
 
         Comp.mk("TextLabel", {
                 Name = "Name",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 132),
-                Size = UDim2.new(1, -16, 0, 16),
+                Position = UDim2.new(0, 8, 0, 162),
+                Size = UDim2.new(1, -16, 0, 17),
                 Font = Enum.Font.GothamBold,
                 Text = entry.name,
-                TextColor3 = Comp.T.TEXT, TextSize = 13,
+                TextColor3 = Comp.T.TEXT, TextSize = 14,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, card)
         Comp.mk("TextLabel", {
                 Name = "Price",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 149),
-                Size = UDim2.new(0.5, 0, 0, 13),
+                Position = UDim2.new(0, 8, 0, 181),
+                Size = UDim2.new(0.5, 0, 0, 14),
                 Font = Enum.Font.GothamBold,
                 Text = Utils.fmtMoney(Cat.price(entry)),
-                TextColor3 = Comp.T.GOOD, TextSize = 12,
+                TextColor3 = Comp.T.GOOD, TextSize = 13,
                 TextXAlignment = Enum.TextXAlignment.Left,
         }, card)
         Comp.mk("TextLabel", {
                 Name = "Engine",
                 BackgroundTransparency = 1,
                 AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, -8, 0, 149),
-                Size = UDim2.new(0.4, 0, 0, 13),
+                Position = UDim2.new(1, -8, 0, 181),
+                Size = UDim2.new(0.4, 0, 0, 14),
                 Font = Enum.Font.Gotham,
                 Text = entry.engine or "",
                 TextColor3 = Comp.T.MUTED, TextSize = 11,
@@ -2908,7 +3032,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         local statusLabel = Comp.mk("TextLabel", {
                 Name = "Status",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 166),
+                Position = UDim2.new(0, 8, 0, 197),
                 Size = UDim2.new(1, -16, 0, 13),
                 Font = Enum.Font.GothamMedium,
                 Text = "checking...",
@@ -2916,20 +3040,10 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, card)
-        Comp.mk("TextLabel", {
-                Name = "ImageId",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 177),
-                Size = UDim2.new(1, -16, 0, 11),
-                Font = Enum.Font.Code,
-                Text = "IMAGE_ID " .. (entry.image and tostring(entry.image) or "—"),
-                TextColor3 = Comp.T.FAINT, TextSize = 9,
-                TextXAlignment = Enum.TextXAlignment.Left,
-        }, card)
         local tagLabel = Comp.mk("TextLabel", {
                 Name = "Tag",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 190),
+                Position = UDim2.new(0, 8, 0, 213),
                 Size = UDim2.new(1, -16, 0, 11),
                 Font = Enum.Font.Gotham,
                 Text = tag or "",
@@ -2943,13 +3057,13 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 AutoButtonColor = false,
                 BackgroundColor3 = Comp.accent(),
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 8, 1, -32),
-                Size = UDim2.new(1, -16, 0, 26),
+                Position = UDim2.new(0, 8, 1, -36),
+                Size = UDim2.new(1, -16, 0, 28),
                 Font = Enum.Font.GothamBold,
                 Text = "TELEPORT",
                 TextColor3 = Comp.T.WHITE, TextSize = 12,
         }, card)
-        Comp.corner(8, tpBtn)
+        Comp.corner(9, tpBtn)
         Comp.hoverable(tpBtn, Comp.accent(), Comp.accent2())
         tpBtn.MouseButton1Click:Connect(function()
                 if type(callbackOrTag) == "function" then
@@ -2993,13 +3107,17 @@ function Pages.buildTeleport()
         }, filterCard)
         Comp.corner(8, searchBox)
         Comp.stroke(Comp.T.STROKE, 0.2, 1, searchBox)
-        -- live-as-you-type filtering (debounced) + on focus lost
-        local lastTyped = os.clock()
+        -- live-as-you-type filtering (trailing-edge debounce, never drops keystrokes)
+        local searchToken = 0
         searchBox:GetPropertyChangedSignal("Text"):Connect(function()
-                if os.clock() - lastTyped < 0.2 then return end
-                lastTyped = os.clock()
-                Pages.teleportFilter.query = searchBox.Text
-                Pages.applyTeleportFilters()
+                searchToken = searchToken + 1
+                local token, text = searchToken, searchBox.Text
+                task.delay(0.25, function()
+                        if searchToken == token and Pages.teleportFilter.query ~= text then
+                                Pages.teleportFilter.query = text
+                                Pages.applyTeleportFilters()
+                        end
+                end)
         end)
         searchBox.FocusLost:Connect(function()
                 Pages.teleportFilter.query = searchBox.Text
@@ -3125,7 +3243,7 @@ function Pages.buildTeleport()
                 LayoutOrder = 3,
         }, scroll)
         local gl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(0, 258, 0, 236),
+                CellSize = UDim2.new(0, 258, 0, 262),
                 CellPadding = UDim2.new(0, 12, 0, 12),
                 SortOrder = Enum.SortOrder.LayoutOrder,
                 HorizontalAlignment = Enum.HorizontalAlignment.Center,
@@ -3629,13 +3747,14 @@ function Comp.createNotification(parent, notification)
 
         if notification.image then
                 local img = Comp.mk("ImageLabel", {
-                        BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                        BackgroundColor3 = Comp.T.SHOWCASE, BorderSizePixel = 0,
                         Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 72, 0, 72),
                         Image = "rbxassetid://" .. tostring(notification.image),
+                        ImageColor3 = Color3.new(1.3, 1.26, 1.2),  -- brighten dark renders
                         ScaleType = Enum.ScaleType.Fit,
                 }, card)
                 Comp.corner(10, img)
-                Comp.gradient(Comp.T.CARD_H, Comp.T.BG2, 180, img)
+                Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(108, 108, 128), 90, img)
         else
                 local img = Comp.mk("Frame", {
                         BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
@@ -4080,7 +4199,14 @@ function Main.rebuildUI()
         pcall(function()
                 if Shell.gui then Shell.gui:Destroy() end
                 if Shell.miniGui then Shell.miniGui:Destroy() end
+                if Shell.toastGui then Shell.toastGui:Destroy() end
+                if Shell.notifGui then Shell.notifGui:Destroy() end
         end)
+        -- drop stale references so Shell.build() re-creates them cleanly
+        -- (a destroyed pill/toast stack would otherwise stay invisible)
+        Shell.pill = nil
+        Shell.toastGui, Shell.toastLayer = nil, nil
+        Shell.notifGui, Shell.notifStack = nil, nil
         -- config-change callbacks registered by page builders point at the OLD
         -- (now destroyed) UI: drop them so pages re-register fresh ones on build
         Comp.onChange = {}
