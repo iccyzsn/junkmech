@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX CAR TRACKER — PREMIUM SCRIPT HUB  ·  v2.0.0
+ ZENX CAR TRACKER — PREMIUM SCRIPT HUB  ·  v2.1.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -39,6 +39,14 @@
  Settings). All loops are event-driven or throttled; every connection is
  tracked and disconnected on cleanup. Press P / RightShift to toggle,
  Escape closes. Tool "Car Tracker" appears in your Backpack.
+
+ v2.1: header MINIMIZE button collapses the hub into a floating pill
+ (tap it or press P to expand); the window is draggable by its header;
+ TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
+ right now, available ones first, with live distance / price / location
+ per card (FULL CATALOG view still one click away); ESP adds a neon
+ Highlight outline, junkyard location on billboards and per-tier live
+ counts; notification history auto-refreshes while the page is open.
 ================================================================================
 ]=]
 
@@ -78,7 +86,7 @@ if type(genv.__ZENX_CAR_TRACKER_CLEANUP) == "function" then
         genv.__ZENX_CAR_TRACKER_CLEANUP = nil
         task.wait(0.1)
 end
-for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs"}) do
+for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs", "ZCT_Mini"}) do
         pcall(function()
                 local old = PlayerGui:FindFirstChild(guiName)
                 if old then old:Destroy() end
@@ -99,7 +107,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.0.0"
+local VERSION   = "2.1.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 
@@ -130,6 +138,8 @@ local CONFIG_DEFAULT = {
         espShowTier     = true,
         espShowDist     = true,
         espShowPrice    = true,
+        espShowLoc      = true,
+        espHighlight    = true,
         espMaxDist      = 2000,
         espMaxLabels    = 30,
         espColorMode    = "tier",     -- tier | custom
@@ -142,6 +152,12 @@ local CONFIG_DEFAULT = {
         notifMax        = 4,
         notifPosition    = "Right",   -- Right | Left
         notifT3 = true, notifT4 = true, notifT5 = true,
+        -- teleport page
+        teleMode       = "live",    -- live | catalog
+        teleAvailable  = true,
+        teleTier       = "all",
+        teleLocation   = "all",
+        teleSort       = "tier",
 }
 local CONFIG = {}
 
@@ -849,6 +865,83 @@ function LiveV.countByTier()
         return counts
 end
 
+-- Live totals: (vehicles in world, currently available) — honest occupancy counts
+function LiveV.liveTotals()
+        local n, avail = 0, 0
+        for _, info in pairs(LiveV.tracked) do
+                if info.model and info.model.Parent ~= nil and Workspace:IsAncestorOf(info.model) then
+                        n = n + 1
+                        if info.occupied ~= true then avail = avail + 1 end
+                end
+        end
+        return n, avail
+end
+
+-- Per-entry live summary: {count, avail, nearestDist, price, locs}
+function LiveV.entryLiveSummary(entry)
+        local list = LiveV.entryInstances[entry]
+        if not list or #list == 0 then return nil end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local sum = {count = 0, avail = 0, nearestDist = math.huge, price = nil, locs = {}}
+        for i = 1, #list do
+                local model = list[i]
+                if model.Parent ~= nil and Workspace:IsAncestorOf(model) then
+                        sum.count = sum.count + 1
+                        local info = LiveV.tracked[model]
+                        if info then
+                                if info.occupied == nil then info.occupied = LiveV.isOccupied(model) end
+                                if info.occupied ~= true then sum.avail = sum.avail + 1 end
+                                if info.location and not sum.locs[info.location] then
+                                        sum.locs[info.location] = true
+                                end
+                                if type(info.price) == "number" then
+                                        if sum.price == nil or info.price < sum.price then sum.price = info.price end
+                                end
+                        end
+                        local root = LiveV.vehicleRoot(model)
+                        if root and hrp then
+                                local d = (root.Position - hrp.Position).Magnitude
+                                if d < sum.nearestDist then sum.nearestDist = d end
+                        end
+                end
+        end
+        if sum.count == 0 then return nil end
+        return sum
+end
+
+-- Best teleport target: nearest AVAILABLE instance; falls back to the nearest
+-- instance overall (flagged IN USE) so the player can still go and wait.
+function LiveV.bestInstance(entry)
+        local list = LiveV.entryInstances[entry]
+        if not list or #list == 0 then return nil, math.huge, nil, false end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local bestAvail, bestAvailDist, bestInfo = nil, math.huge, nil
+        local bestAny, bestAnyDist = nil, math.huge
+        for i = 1, #list do
+                local model = list[i]
+                if model.Parent ~= nil and Workspace:IsAncestorOf(model) then
+                        local root = LiveV.vehicleRoot(model)
+                        if root then
+                                local d = hrp and (root.Position - hrp.Position).Magnitude or math.huge
+                                local info = LiveV.tracked[model]
+                                local occupied = info and info.occupied
+                                if info and info.occupied == nil then
+                                        info.occupied = LiveV.isOccupied(model)
+                                        occupied = info.occupied
+                                end
+                                if occupied ~= true and d < bestAvailDist then
+                                        bestAvail, bestAvailDist, bestInfo = model, d, info
+                                end
+                                if d < bestAnyDist then bestAny, bestAnyDist = model, d end
+                        end
+                end
+        end
+        if bestAvail then return bestAvail, bestAvailDist, bestInfo, true end
+        return bestAny, bestAnyDist, nil, false
+end
+
 -- Teleport: validated, re-validated, anti-rubberband re-assert (PivotTo)
 local function tpFail(msg)
         Main.toast(msg, "error")
@@ -857,7 +950,7 @@ end
 function LiveV.teleportTo(entry)
         if entry == nil then return tpFail("No vehicle selected.") end
         LiveV.rescan()
-        local model = LiveV.nearestInstance(entry)
+        local model, dist, info, hasAvail = LiveV.bestInstance(entry)
         if model == nil then
                 return tpFail(entry.name .. " is not currently in the world.")
         end
@@ -897,9 +990,12 @@ function LiveV.teleportTo(entry)
                 if alive and model.Parent ~= nil and char.Parent ~= nil then apply() end
         end)
 
-        local info = LiveV.tracked[model]
         local where = info and info.location or "?"
-        Main.toast(("Teleported to %s — %s"):format(entry.name, where), "success")
+        if hasAvail then
+                Main.toast(("Teleported to %s — %s"):format(entry.name, where), "success")
+        else
+                Main.toast(("Teleported beside %s — every instance is IN USE"):format(entry.name), "info")
+        end
         LiveV.rescan()
         if Pages.refreshTeleportStatuses then Pages.refreshTeleportStatuses() end
         return true, nil
@@ -1746,7 +1842,7 @@ end
 function Shell.build()
         -- rebuild-safe: wipe any previous copies of our overlay guis first
         pcall(function()
-                for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs"}) do
+                for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs", "ZCT_Mini"}) do
                         local old = PlayerGui:FindFirstChild(guiName)
                         if old then old:Destroy() end
                 end
@@ -1803,6 +1899,62 @@ function Shell.build()
         }, Shell.notifStack)
         nl.Parent = Shell.notifStack
         Shell.applyNotifPosition()
+
+        -- minimized launcher pill (shown while the hub is minimized)
+        local miniGui = Comp.mk("ScreenGui", {
+                Name = "ZCT_Mini",
+                IgnoreGuiInset = true,
+                ResetOnSpawn = false,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+                DisplayOrder = 1500,
+        }, PlayerGui)
+        Shell.miniGui = miniGui
+        local pill = Comp.mk("TextButton", {
+                Name = "Pill",
+                AutoButtonColor = false,
+                AnchorPoint = Vector2.new(0, 1),
+                Position = UDim2.new(0, 18, 1, -18),
+                Size = UDim2.new(0, 136, 0, 46),
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Text = "",
+                Visible = false,
+        }, miniGui)
+        Comp.corner(14, pill)
+        Comp.stroke(Comp.accent(), 0.4, 1, pill)
+        Comp.hoverable(pill, Comp.T.CARD, Comp.T.CARD_H)
+        local pillMark = Comp.mk("Frame", {
+                Name = "Mark",
+                BackgroundColor3 = Comp.accent(),
+                Position = UDim2.new(0, 7, 0.5, -16),
+                Size = UDim2.new(0, 32, 0, 32),
+                BorderSizePixel = 0,
+        }, pill)
+        Comp.corner(9, pillMark)
+        Comp.gradient(Comp.accent(), Comp.accent2(), 135, pillMark)
+        Comp.mk("TextLabel", {
+                Name = "Monogram",
+                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
+                Font = Enum.Font.GothamBold, Text = "CT", TextColor3 = Comp.T.WHITE, TextSize = 13,
+        }, pillMark)
+        Comp.mk("TextLabel", {
+                Name = "PillLabel",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 48, 0, 8), Size = UDim2.new(1, -54, 0, 15),
+                Font = Enum.Font.GothamBold, Text = "CAR TRACKER",
+                TextColor3 = Comp.T.TEXT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        }, pill)
+        Comp.mk("TextLabel", {
+                Name = "PillSub",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 48, 0, 24), Size = UDim2.new(1, -54, 0, 12),
+                Font = Enum.Font.Gotham, Text = "tap to expand · P toggles",
+                TextColor3 = Comp.T.MUTED, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+        }, pill)
+        pill.MouseButton1Click:Connect(function()
+                Shell.show()
+        end)
+        Shell.pill = pill
 
         -- main hub gui
         local gui = Comp.mk("ScreenGui", {
@@ -2037,12 +2189,25 @@ function Shell.build()
         }, header)
         Shell.xpChip = xpChip
 
+        local pageChip = Comp.mk("TextLabel", {
+                Name = "PageChip",
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 380, 0.5, 0),
+                Size = UDim2.new(0, 220, 0, 18),
+                Font = Enum.Font.GothamBold,
+                Text = "",
+                TextColor3 = Comp.T.MUTED,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, header)
+        Shell.pageChip = pageChip
+
         local clockLabel = Comp.mk("TextLabel", {
                 Name = "Clock",
                 BackgroundTransparency = 1,
                 AnchorPoint = Vector2.new(1, 0.5),
-                Position = UDim2.new(1, -136, 0.5, 0),
-                Size = UDim2.new(0, 100, 0, 16),
+                Position = UDim2.new(1, -190, 0.5, 0),
+                Size = UDim2.new(0, 76, 0, 16),
                 Font = Enum.Font.Code,
                 Text = "",
                 TextColor3 = Comp.T.MUTED,
@@ -2057,7 +2222,7 @@ function Shell.build()
                 AnchorPoint = Vector2.new(1, 0.5),
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Position = UDim2.new(1, -66, 0.5, 0),
+                Position = UDim2.new(1, -110, 0.5, 0),
                 Size = UDim2.new(0, 44, 0, 32),
                 Font = Enum.Font.GothamBold,
                 Text = "SYNC",
@@ -2070,6 +2235,26 @@ function Shell.build()
         refreshBtn.MouseButton1Click:Connect(function()
                 Main.refreshData(true)
                 Main.toast("Game data re-synced", "info")
+        end)
+
+        local miniBtn = Comp.mk("TextButton", {
+                Name = "Minimize",
+                AutoButtonColor = false,
+                AnchorPoint = Vector2.new(1, 0.5),
+                BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0,
+                Position = UDim2.new(1, -62, 0.5, 0),
+                Size = UDim2.new(0, 44, 0, 32),
+                Font = Enum.Font.GothamBold,
+                Text = "—",
+                TextColor3 = Comp.T.TEXT,
+                TextSize = 16,
+        }, header)
+        Comp.corner(8, miniBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, miniBtn)
+        Comp.hoverable(miniBtn, Comp.T.CARD, Comp.T.CARD_H)
+        miniBtn.MouseButton1Click:Connect(function()
+                Shell.minimize()
         end)
 
         local closeBtn = Comp.mk("TextButton", {
@@ -2091,6 +2276,43 @@ function Shell.build()
         closeBtn.MouseButton1Click:Connect(function()
                 Shell.close()
         end)
+
+        -- window dragging (mouse + touch), ignoring header control buttons
+        local function overHeaderControl(pos)
+                for _, c in ipairs(header:GetChildren()) do
+                        if c:IsA("GuiButton") or c:IsA("TextBox") then
+                                local ap, asz = c.AbsolutePosition, c.AbsoluteSize
+                                if pos.X >= ap.X and pos.X <= ap.X + asz.X
+                                        and pos.Y >= ap.Y and pos.Y <= ap.Y + asz.Y then
+                                        return true
+                                end
+                        end
+                end
+                return false
+        end
+        local dragging, dragStart, dragOrigin = false, nil, nil
+        header.InputBegan:Connect(function(io)
+                if (io.UserInputType == Enum.UserInputType.MouseButton1
+                                or io.UserInputType == Enum.UserInputType.Touch)
+                                and not overHeaderControl(io.Position) then
+                        dragging = true
+                        dragStart = io.Position
+                        dragOrigin = root.Position
+                end
+        end)
+        header.InputEnded:Connect(function(io)
+                if io.UserInputType == Enum.UserInputType.MouseButton1
+                                or io.UserInputType == Enum.UserInputType.Touch then
+                        dragging = false
+                end
+        end)
+        bind(UserInputService.InputChanged:Connect(function(io)
+                if dragging and (io.UserInputType == Enum.UserInputType.MouseMovement
+                                or io.UserInputType == Enum.UserInputType.Touch) then
+                        local d = io.Position - dragStart
+                        root.Position = dragOrigin + UDim2.new(0, d.X, 0, d.Y)
+                end
+        end))
 
         -- ============================== CONTENT ==============================
         local content = Comp.mk("Frame", {
@@ -2198,6 +2420,15 @@ end
 function Shell.go(pageId)
         if Shell.activePage == pageId then return end
         Shell.activePage = pageId
+        if Shell.pageChip then
+                for i = 1, #Shell.PAGE_DEFS do
+                        local def = Shell.PAGE_DEFS[i]
+                        if def.id == pageId then
+                                Shell.pageChip.Text = string.upper(def.title or pageId)
+                                Shell.pageChip.TextColor3 = Comp.accent()
+                        end
+                end
+        end
         for i = 1, #Shell.PAGE_DEFS do
                 local def = Shell.PAGE_DEFS[i]
                 local active = def.id == pageId
@@ -2214,6 +2445,7 @@ function Shell.show()
         if not Shell.root then return end
         Shell.root.Visible = true
         Shell.open = true
+        if Shell.pill then Shell.pill.Visible = false end
         Shell.applyBlur(CONFIG.blurEnabled == true)
         if Shell.activePage and Shell.navButtons[Shell.activePage] then
                 Shell.navButtons[Shell.activePage].setActive(true)
@@ -2225,6 +2457,14 @@ function Shell.close()
         Shell.root.Visible = false
         Shell.open = false
         Shell.applyBlur(false)
+end
+function Shell.minimize()
+        if not Shell.root then return end
+        Shell.root.Visible = false
+        Shell.open = false
+        Shell.applyBlur(false)
+        if Shell.pill then Shell.pill.Visible = true end
+        Main.toast("Hub minimized — tap the pill or press P", "info")
 end
 function Shell.toggle()
         if Shell.isOpen() then Shell.close() else Shell.show() end
@@ -2607,6 +2847,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         }, parent)
         Comp.corner(12, card)
         Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
+        Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
 
         local tierColor = Cat.TIER_COLOR[entry.tier] or Comp.T.MUTED
         local img = Comp.mk("ImageLabel", {
@@ -2721,13 +2962,12 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         local handle = {
                 card = card, entry = entry, status = statusLabel, button = tpBtn, tag = tagLabel,
         }
-        table.insert(Pages.vehicleCards, handle)
         return handle
 end
 
 --]] PAGE 2 · TELEPORT ------------------------------------------------------------
 Pages.vehicleCards = {}
-Pages.teleportFilter = {query = "", tier = "all", location = "all", sort = "tier", liveOnly = false}
+Pages.teleportFilter = {query = "", tier = "all", location = "all", sort = "tier"}
 
 function Pages.buildTeleport()
         local scroll = Shell.PAGE_DEFS[2].scroll
@@ -2735,12 +2975,13 @@ function Pages.buildTeleport()
                 if not c:IsA("UIListLayout") then c:Destroy() end
         end
         Pages.vehicleCards = {}
+        Pages.lastLiveSig = nil
 
         Comp.createSectionHeader(scroll, "Vehicle Discovery & Teleport",
                 "Live junkyard stock — re-validated before every teleport", 1)
 
         -- filter card
-        local filterCard = Comp.createCard(scroll, 120, 2)
+        local filterCard = Comp.createCard(scroll, 160, 2)
         local searchBox = Comp.mk("TextBox", {
                 Name = "Search",
                 BackgroundTransparency = 0, BackgroundColor3 = Comp.T.CARD_H,
@@ -2752,6 +2993,14 @@ function Pages.buildTeleport()
         }, filterCard)
         Comp.corner(8, searchBox)
         Comp.stroke(Comp.T.STROKE, 0.2, 1, searchBox)
+        -- live-as-you-type filtering (debounced) + on focus lost
+        local lastTyped = os.clock()
+        searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+                if os.clock() - lastTyped < 0.2 then return end
+                lastTyped = os.clock()
+                Pages.teleportFilter.query = searchBox.Text
+                Pages.applyTeleportFilters()
+        end)
         searchBox.FocusLost:Connect(function()
                 Pages.teleportFilter.query = searchBox.Text
                 Pages.applyTeleportFilters()
@@ -2761,10 +3010,9 @@ function Pages.buildTeleport()
                 {{label = "All tiers", value = "all"}, {label = "Tier 1", value = "1"}, {label = "Tier 2", value = "2"},
                  {label = "Tier 3", value = "3"}, {label = "Tier 4", value = "4"}, {label = "Tier 5", value = "5"}},
                 "Tier")
-        local tierDDHolder = tierDD.row
-        tierDDHolder.Position = UDim2.new(0.55, 6, 0, 0)
-        tierDDHolder.Size = UDim2.new(0.22, -6, 0, 32)
-        tierDDHolder.BackgroundTransparency = 1
+        tierDD.row.Position = UDim2.new(0.55, 6, 0, 0)
+        tierDD.row.Size = UDim2.new(0.22, -6, 0, 32)
+        tierDD.row.BackgroundTransparency = 1
 
         local locDD = Comp.createDropdown(filterCard, "teleLocation", Pages.locationOptions(), "Location")
         locDD.row.Position = UDim2.new(0.78, 6, 0, 0)
@@ -2773,34 +3021,83 @@ function Pages.buildTeleport()
 
         local sortDD = Comp.createDropdown(filterCard, "teleSort",
                 {{label = "Tier (T5 first)", value = "tier"}, {label = "Name A-Z", value = "name"},
-                 {label = "Price (high first)", value = "price"}, {label = "Price (low first)", value = "pricelow"}},
+                 {label = "Price (high first)", value = "price"}, {label = "Price (low first)", value = "pricelow"},
+                 {label = "Distance (nearest)", value = "dist"}},
                 "Sort")
         sortDD.row.Position = UDim2.new(0, 0, 0, 40)
-        sortDD.row.Size = UDim2.new(0.3, 0, 0, 32)
+        sortDD.row.Size = UDim2.new(0.24, 0, 0, 32)
         sortDD.row.BackgroundTransparency = 1
 
-        local liveBtn = Comp.mk("TextButton", {
-                Name = "LiveOnly",
+        local availBtn = Comp.mk("TextButton", {
+                Name = "AvailableOnly",
                 AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0.3, 6, 0, 40), Size = UDim2.new(0.2, -8, 0, 32),
-                Font = Enum.Font.GothamBold, Text = Pages.teleportFilter.liveOnly and "IN WORLD: ON" or "IN WORLD: OFF",
-                TextColor3 = Pages.teleportFilter.liveOnly and Comp.T.GOOD or Comp.T.MUTED, TextSize = 11,
+                Position = UDim2.new(0.25, 6, 0, 40), Size = UDim2.new(0.24, -8, 0, 32),
+                Font = Enum.Font.GothamBold,
+                Text = CONFIG.teleAvailable == true and "AVAILABLE ONLY: ON" or "AVAILABLE ONLY: OFF",
+                TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED, TextSize = 10,
         }, filterCard)
-        Comp.corner(8, liveBtn)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, liveBtn)
-        liveBtn.MouseButton1Click:Connect(function()
-                Pages.teleportFilter.liveOnly = not Pages.teleportFilter.liveOnly
-                liveBtn.Text = Pages.teleportFilter.liveOnly and "IN WORLD: ON" or "IN WORLD: OFF"
-                liveBtn.TextColor3 = Pages.teleportFilter.liveOnly and Comp.T.GOOD or Comp.T.MUTED
+        Comp.corner(8, availBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, availBtn)
+        availBtn.MouseButton1Click:Connect(function()
+                Comp.set("teleAvailable", CONFIG.teleAvailable ~= true)
+                availBtn.Text = CONFIG.teleAvailable == true and "AVAILABLE ONLY: ON" or "AVAILABLE ONLY: OFF"
+                availBtn.TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED
                 Pages.applyTeleportFilters()
         end)
+
+        local modeLiveBtn = Comp.mk("TextButton", {
+                Name = "ModeLive",
+                AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H,
+                Position = UDim2.new(0.5, 6, 0, 40), Size = UDim2.new(0.24, -8, 0, 32),
+                Font = Enum.Font.GothamBold, Text = "LIVE STOCK",
+                TextColor3 = Comp.T.TEXT, TextSize = 10,
+        }, filterCard)
+        Comp.corner(8, modeLiveBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, modeLiveBtn)
+        Comp.hoverable(modeLiveBtn, Comp.T.CARD_H, Comp.T.CARD)
+
+        local modeCatBtn = Comp.mk("TextButton", {
+                Name = "ModeCatalog",
+                AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H,
+                Position = UDim2.new(0.75, 6, 0, 40), Size = UDim2.new(0.25, -12, 0, 32),
+                Font = Enum.Font.GothamBold, Text = "FULL CATALOG (74)",
+                TextColor3 = Comp.T.TEXT, TextSize = 10,
+        }, filterCard)
+        Comp.corner(8, modeCatBtn)
+        Comp.stroke(Comp.T.STROKE, 0.2, 1, modeCatBtn)
+        Comp.hoverable(modeCatBtn, Comp.T.CARD_H, Comp.T.CARD)
+
+        local function paintModeButtons()
+                local live = Pages.teleportMode() == "live"
+                modeLiveBtn.BackgroundColor3 = live and Comp.accent() or Comp.T.CARD_H
+                modeLiveBtn.TextColor3 = live and Comp.T.WHITE or Comp.T.MUTED
+                modeCatBtn.BackgroundColor3 = not live and Comp.accent() or Comp.T.CARD_H
+                modeCatBtn.TextColor3 = not live and Comp.T.WHITE or Comp.T.MUTED
+        end
+        modeLiveBtn.MouseButton1Click:Connect(function()
+                if CONFIG.teleMode ~= "live" then
+                        Comp.set("teleMode", "live")
+                        paintModeButtons()
+                        Pages.rebuildTeleportGrid()
+                end
+        end)
+        modeCatBtn.MouseButton1Click:Connect(function()
+                if CONFIG.teleMode ~= "catalog" then
+                        Comp.set("teleMode", "catalog")
+                        paintModeButtons()
+                        Pages.rebuildTeleportGrid()
+                end
+        end)
+        paintModeButtons()
 
         local refreshBtn = Comp.mk("TextButton", {
                 Name = "Refresh",
                 AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0.5, 6, 0, 40), Size = UDim2.new(0.5, -12, 0, 32),
+                Position = UDim2.new(0, 0, 0, 80), Size = UDim2.new(1, 0, 0, 30),
                 Font = Enum.Font.GothamBold, Text = "REFRESH VEHICLE LIST",
                 TextColor3 = Comp.T.TEXT, TextSize = 11,
         }, filterCard)
@@ -2809,14 +3106,14 @@ function Pages.buildTeleport()
         Comp.hoverable(refreshBtn, Comp.T.CARD_H, Comp.T.CARD)
         refreshBtn.MouseButton1Click:Connect(function()
                 LiveV.rescan()
-                Pages.refreshTeleportStatuses()
+                Pages.rebuildTeleportGrid()
                 Main.toast("Vehicle list refreshed", "info")
         end)
 
         Pages.teleportStats = Comp.mk("TextLabel", {
                 Name = "Stats",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 0, 0, 80), Size = UDim2.new(1, 0, 0, 14),
+                Position = UDim2.new(0, 0, 0, 118), Size = UDim2.new(1, 0, 0, 14),
                 Font = Enum.Font.Gotham, Text = "",
                 TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         }, filterCard)
@@ -2836,16 +3133,11 @@ function Pages.buildTeleport()
         gl.Parent = grid
         Pages.teleGrid = grid
 
-        for i = 1, #Cat.LIST do
-                Comp.createVehicleCard(grid, Cat.LIST[i], i)
-        end
-
         Comp.onConfigChanged("teleTier", function(v) Pages.teleportFilter.tier = tostring(v); Pages.applyTeleportFilters() end)
         Comp.onConfigChanged("teleLocation", function(v) Pages.teleportFilter.location = tostring(v); Pages.applyTeleportFilters() end)
         Comp.onConfigChanged("teleSort", function(v) Pages.teleportFilter.sort = tostring(v); Pages.applyTeleportFilters() end)
 
-        Pages.applyTeleportFilters()
-        Pages.refreshTeleportStatuses()
+        Pages.rebuildTeleportGrid()
 end
 
 function Pages.locationOptions()
@@ -2860,6 +3152,17 @@ function Pages.locationOptions()
         return opts
 end
 
+function Pages.teleportMode()
+        return CONFIG.teleMode == "catalog" and "catalog" or "live"
+end
+
+function Pages.locsText(sum)
+        local names = {}
+        for loc in pairs(sum.locs or {}) do table.insert(names, loc) end
+        table.sort(names)
+        return table.concat(names, " / ")
+end
+
 function Pages.applyTeleportFilters()
         local f = Pages.teleportFilter
         local q = Utils.norm(f.query)
@@ -2872,7 +3175,6 @@ function Pages.applyTeleportFilters()
                         if not hay:find(q, 1, true) then ok = false end
                 end
                 if ok and f.tier ~= "all" and tostring(entry.tier) ~= f.tier then ok = false end
-                local liveLoc = nil
                 if ok and f.location ~= "all" then
                         local list, _ = LiveV.instancesOf(entry)
                         local found = false
@@ -2884,9 +3186,9 @@ function Pages.applyTeleportFilters()
                         end
                         if not found then ok = false end
                 end
-                if ok and f.liveOnly then
-                        local _, n = LiveV.instancesOf(entry)
-                        if not n or n == 0 then ok = false end
+                if ok and CONFIG.teleAvailable == true then
+                        local sum = LiveV.entryLiveSummary(entry)
+                        if not sum or sum.avail == 0 then ok = false end
                 end
                 h.card.Visible = ok
                 if ok then shown = shown + 1 end
@@ -2895,39 +3197,122 @@ function Pages.applyTeleportFilters()
                 if f.sort == "name" then key = string.format("%04d", entry.idx)
                 elseif f.sort == "price" then key = string.format("%012d", 999999999999 - Cat.price(entry))
                 elseif f.sort == "pricelow" then key = string.format("%012d", Cat.price(entry))
+                elseif f.sort == "dist" then
+                        local sum = LiveV.entryLiveSummary(entry)
+                        local d = sum and math.floor(math.min(sum.nearestDist, 999999999)) or 999999999
+                        key = string.format("%012d", d)
                 else key = string.format("%04d", (6 - entry.tier) * 100 + entry.idx) end
                 h.card.LayoutOrder = tonumber(key) or entry.idx
         end
         if Pages.teleportStats then
-                local n = 0
-                for _ in pairs(LiveV.tracked) do n = n + 1 end
-                Pages.teleportStats.Text = ("74 catalog vehicles · %d live in world · %d shown"):format(n, shown)
+                local live, avail = LiveV.liveTotals()
+                if Pages.teleportMode() == "live" then
+                        Pages.teleportStats.Text = ("LIVE STOCK · %d vehicles in world · %d available · %d shown"):format(live, avail, shown)
+                else
+                        Pages.teleportStats.Text = ("%d shown of 74 catalog vehicles · %d live in world · %d available"):format(shown, live, avail)
+                end
         end
 end
 
-function Pages.refreshTeleportStatuses()
-        for _, h in ipairs(Pages.vehicleCards) do
-                local list, n = LiveV.instancesOf(h.entry)
-                if not n or n == 0 then
-                        h.status.Text = "NOT SPAWNED — not in any junkyard right now"
-                        h.status.TextColor3 = Comp.T.FAINT
-                        h.button.BackgroundColor3 = Comp.T.CARD_H
-                        h.button.TextColor3 = Comp.T.FAINT
-                        h.tag.Text = "tap SYNC after spawns to re-check"
-                else
-                        local info = LiveV.tracked[list[1]]
-                        local statusText, ok = LiveV.availability(info)
-                        h.status.Text = ("%s · %s · %s"):format(info.location, statusText, Utils.fmtMoney(info.price))
-                        h.status.TextColor3 = ok and Comp.T.GOOD or Comp.T.WARN
-                        h.button.BackgroundColor3 = Comp.accent()
-                        h.button.TextColor3 = Comp.T.WHITE
-                        if n > 1 then
-                                h.tag.Text = tostring(n) .. " in world · nearest is targeted"
-                        else
-                                h.tag.Text = "freshly validated on teleport"
-                        end
+function Pages.paintLiveCard(h, sum)
+        local ok = sum.avail > 0
+        local availText = ok and "AVAILABLE" or "IN USE"
+        local loc = Pages.locsText(sum)
+        local priceStr = (sum.price and Utils.fmtMoney(sum.price)) or Utils.fmtMoney(Cat.price(h.entry))
+        local dist = sum.nearestDist ~= math.huge and (" · nearest " .. Utils.fmtDist(sum.nearestDist) .. "m") or ""
+        h.status.Text = ("%s · %s · %s%s"):format(loc ~= "" and loc or "?", availText, priceStr, dist)
+        h.status.TextColor3 = ok and Comp.T.GOOD or Comp.T.WARN
+        h.button.BackgroundColor3 = ok and Comp.accent() or Comp.T.CARD_H
+        h.button.TextColor3 = ok and Comp.T.WHITE or Comp.T.FAINT
+        if sum.count > 1 then
+                h.tag.Text = sum.count .. " in world · TELEPORT goes to the nearest available"
+        else
+                h.tag.Text = "freshly validated on teleport"
+        end
+end
+
+function Pages.liveSignature()
+        local parts = {}
+        for model, info in pairs(LiveV.tracked) do
+                if model.Parent ~= nil and Workspace:IsAncestorOf(model) then
+                        table.insert(parts, info.entry.name .. ":" .. tostring(info.tier)
+                                .. ":" .. tostring(info.grade) .. ":" .. tostring(info.occupied == true))
                 end
         end
+        table.sort(parts)
+        return table.concat(parts, "|")
+end
+
+-- Rebuild the teleport grid from the CURRENT world state.
+-- Live mode: only vehicles actually in the world right now.
+function Pages.rebuildTeleportGrid()
+        if not (Pages.teleGrid and Pages.teleGrid.Parent) then return end
+        Pages.lastLiveSig = Pages.liveSignature()
+        for _, c in ipairs(Pages.teleGrid:GetChildren()) do
+                if not c:IsA("UIGridLayout") then c:Destroy() end
+        end
+        Pages.vehicleCards = {}
+        if Pages.teleportMode() == "catalog" then
+                for i = 1, #Cat.LIST do
+                        local h = Comp.createVehicleCard(Pages.teleGrid, Cat.LIST[i], i)
+                        table.insert(Pages.vehicleCards, h)
+                end
+        else
+                local seen, list = {}, {}
+                for _, info in pairs(LiveV.tracked) do
+                        if info.model and info.model.Parent ~= nil and not seen[info.entry] then
+                                seen[info.entry] = true
+                                table.insert(list, info.entry)
+                        end
+                end
+                table.sort(list, function(a, b) return a.idx < b.idx end)
+                for i = 1, #list do
+                        local h = Comp.createVehicleCard(Pages.teleGrid, list[i], i)
+                        table.insert(Pages.vehicleCards, h)
+                end
+                if #list == 0 then
+                        Comp.mk("TextLabel", {
+                                Name = "Empty",
+                                BackgroundTransparency = 1,
+                                Size = UDim2.new(1, 0, 0, 40),
+                                Font = Enum.Font.Gotham, TextWrapped = true,
+                                Text = "No junkyard vehicles in the world right now — new spawns appear here instantly.",
+                                TextColor3 = Comp.T.FAINT, TextSize = 12,
+                        }, Pages.teleGrid)
+                end
+        end
+        Pages.applyTeleportFilters()
+        Pages.refreshTeleportStatuses(true)
+end
+
+function Pages.refreshTeleportStatuses(skipRebuild)
+        if Pages.teleportMode() == "catalog" then
+                for _, h in ipairs(Pages.vehicleCards) do
+                        local sum = LiveV.entryLiveSummary(h.entry)
+                        if not sum then
+                                h.status.Text = "NOT SPAWNED — not in any junkyard right now"
+                                h.status.TextColor3 = Comp.T.FAINT
+                                h.button.BackgroundColor3 = Comp.T.CARD_H
+                                h.button.TextColor3 = Comp.T.FAINT
+                                h.tag.Text = "switch to LIVE STOCK to see what is in the world"
+                        else
+                                Pages.paintLiveCard(h, sum)
+                        end
+                end
+                Pages.applyTeleportFilters()
+                return
+        end
+        -- live mode: rebuild whenever the world set actually changed
+        local sig = Pages.liveSignature()
+        if not skipRebuild and sig ~= Pages.lastLiveSig then
+                Pages.rebuildTeleportGrid()
+                return
+        end
+        for _, h in ipairs(Pages.vehicleCards) do
+                local sum = LiveV.entryLiveSummary(h.entry)
+                if sum then Pages.paintLiveCard(h, sum) end
+        end
+        Pages.applyTeleportFilters()
 end
 --]] PAGE 3 · TRACKER (TIER ESP) --------------------------------------------------
 function Pages.buildTracker()
@@ -2955,6 +3340,7 @@ function Pages.buildTracker()
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, tierGrid)
         tgl.Parent = tierGrid
+        Pages.tierChips = {}
 
         local tierDefs = {
                 {key = "espT1", title = "Tier 1 Tracking", tier = 1},
@@ -2969,11 +3355,13 @@ function Pages.buildTracker()
                 t.row.LayoutOrder = i
                 local chip = Comp.mk("TextLabel", {
                         BackgroundColor3 = Cat.TIER_COLOR[d.tier], BorderSizePixel = 0,
-                        Position = UDim2.new(1, -70, 0, 18), Size = UDim2.new(0, 34, 0, 16),
-                        Font = Enum.Font.GothamBold, Text = "T" .. d.tier, TextColor3 = Comp.T.BG, TextSize = 10,
+                        Position = UDim2.new(1, -76, 0, 17), Size = UDim2.new(0, 48, 0, 16),
+                        Font = Enum.Font.GothamBold, Text = "T" .. d.tier, TextColor3 = Comp.T.BG, TextSize = 9,
                 }, t.row)
                 Comp.corner(5, chip)
+                Pages.tierChips[d.tier] = chip
         end
+        Pages.refreshTrackerCounts()
 
         Comp.createSectionHeader(scroll, "ESP Options", "Billboard tracking tuned to your machine", 4)
         Comp.createToggle(scroll, "espGlobal", "Global ESP", "Master switch for all tier billboards", 5)
@@ -2981,27 +3369,41 @@ function Pages.buildTracker()
         Comp.createToggle(scroll, "espShowTier", "Tier label", "Show [T#] chip on each billboard", 7)
         Comp.createToggle(scroll, "espShowDist", "Distance", "Show studs from you", 8)
         Comp.createToggle(scroll, "espShowPrice", "Junk price", "Show the live junkyard price", 9)
-        Comp.createSlider(scroll, "espMaxDist", 200, 5000, 100, "Maximum tracking distance", function(v) return tostring(math.floor(v)) .. " studs" end)
+        Comp.createToggle(scroll, "espHighlight", "Vehicle highlight", "Neon outline around every tracked vehicle", 10)
                 .row.LayoutOrder = 10
-        Comp.createSlider(scroll, "espMaxLabels", 5, 100, 1, "Maximum visible labels", function(v) return tostring(v) end)
+        Comp.createToggle(scroll, "espShowLoc", "Junkyard location", "Show the junkyard name on each billboard", 11)
                 .row.LayoutOrder = 11
+        Comp.createSlider(scroll, "espMaxDist", 200, 5000, 100, "Maximum tracking distance", function(v) return tostring(math.floor(v)) .. " studs" end)
+                .row.LayoutOrder = 12
+        Comp.createSlider(scroll, "espMaxLabels", 5, 100, 1, "Maximum visible labels", function(v) return tostring(v) end)
+                .row.LayoutOrder = 13
         Comp.createDropdown(scroll, "espColorMode",
                 {{label = "Tier colors (game's own)", value = "tier"}, {label = "Custom color", value = "custom"}},
-                "Name color").row.LayoutOrder = 12
+                "Name color").row.LayoutOrder = 14
         Comp.createDropdown(scroll, "espCustomColor",
                 {{label = "Violet", value = "violet"}, {label = "Blue", value = "blue"},
                  {label = "Green", value = "green"}, {label = "Red", value = "red"},
                  {label = "Gold", value = "gold"}, {label = "White", value = "white"}},
-                "Custom").row.LayoutOrder = 13
-        Comp.createToggle(scroll, "espSortDist", "Distance sorting", "Nearest vehicles get the label slots first", 14)
+                "Custom").row.LayoutOrder = 15
+        Comp.createToggle(scroll, "espSortDist", "Distance sorting", "Nearest vehicles get the label slots first", 16)
 
         local note = Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26),
                 Font = Enum.Font.Gotham, TextWrapped = true,
                 Text = "Tracks only vehicles the game itself tags as junkyard stock (tag: JunkVehicle). Cars being driven, sold or removed lose their indicator immediately.",
                 TextColor3 = Comp.T.FAINT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-                LayoutOrder = 15,
+                LayoutOrder = 17,
         }, scroll)
+end
+
+function Pages.refreshTrackerCounts()
+        local counts = LiveV.countByTier()
+        for tier = 1, 5 do
+                local chip = Pages.tierChips and Pages.tierChips[tier]
+                if chip and chip.Parent then
+                        chip.Text = "T" .. tostring(tier) .. "·" .. tostring(counts[tier] or 0)
+                end
+        end
 end
 
 --]] ESP ENGINE -------------------------------------------------------------------
@@ -3023,7 +3425,8 @@ end
 function ESPSys.remove(model)
         local t = ESPSys.track[model]
         if t then
-                pcall(function() t.bb:Destroy() end)
+                pcall(function() if t.bb then t.bb:Destroy() end end)
+                pcall(function() if t.hl then t.hl:Destroy() end end)
                 ESPSys.track[model] = nil
         end
 end
@@ -3034,8 +3437,31 @@ function ESPSys.clearAll()
         end
 end
 
+-- neon outline around the whole vehicle (game's own Highlight instance)
+function ESPSys.makeHighlight(model, tier)
+        local hl = Instance.new("Highlight")
+        hl.Name = "ZCT_ESP_HL"
+        hl.FillTransparency = 1
+        hl.OutlineColor = Cat.TIER_COLOR[tier] or Comp.T.TEXT
+        hl.OutlineTransparency = 0.15
+        hl.DepthMode = Enum.DepthMode.AlwaysOnTop
+        hl.Enabled = true
+        hl.Parent = model
+        return hl
+end
+
 function ESPSys.ensure(model, info)
-        if ESPSys.track[model] then return end
+        local t = ESPSys.track[model]
+        if t then
+                -- keep the outline in sync with the config while tracked
+                if CONFIG.espHighlight == true and not t.hl and info.model then
+                        pcall(function() t.hl = ESPSys.makeHighlight(info.model, info.tier) end)
+                elseif CONFIG.espHighlight ~= true and t.hl then
+                        pcall(function() t.hl:Destroy() end)
+                        t.hl = nil
+                end
+                return
+        end
         local bb = Instance.new("BillboardGui")
         bb.Name = "ZCT_ESP"
         bb.Adornee = info.root
@@ -3045,7 +3471,6 @@ function ESPSys.ensure(model, info)
         bb.LightInfluence = 0
         bb.MaxDistance = CONFIG.espMaxDist or 2000
         bb.ResetOnSpawn = false
-        bb.Parent = PlayerGui
 
         local lbl = Instance.new("TextLabel")
         lbl.Size = UDim2.fromScale(1, 1)
@@ -3063,7 +3488,12 @@ function ESPSys.ensure(model, info)
         corner.Parent = lbl
 
         bb.Parent = info.root
-        ESPSys.track[model] = {bb = bb, label = lbl}
+
+        local hl = nil
+        if CONFIG.espHighlight == true and info.model then
+                pcall(function() hl = ESPSys.makeHighlight(info.model, info.tier) end)
+        end
+        ESPSys.track[model] = {bb = bb, label = lbl, hl = hl}
 end
 
 local function hex(c)
@@ -3084,6 +3514,9 @@ function ESPSys.updateBillboard(model, info, dist)
         end
         if CONFIG.espShowDist ~= false then
                 table.insert(parts, "<font color=\"#8E84A8\">" .. Utils.fmtDist(dist) .. "m</font>")
+        end
+        if CONFIG.espShowLoc ~= false and info.location then
+                table.insert(parts, "<font color=\"#8E84A8\">" .. info.location .. "</font>")
         end
         if CONFIG.espShowPrice ~= false and info.price and info.price > 0 then
                 table.insert(parts, "<font color=\"" .. hex(Comp.T.GOOD) .. "\">" .. Utils.fmtMoney(info.price) .. "</font>")
@@ -3162,6 +3595,7 @@ end
 --]] PAGE 4 · NOTIFIER --------------------------------------------------------------
 Notif.HISTORY = {}
 Notif.count = 0
+Notif.lastPageRebuild = 0
 Notif.SPawnsoundId = "rbxassetid://118199862616504"  -- the game's own T4/T5 spawn sound
 
 function Notif.playSound()
@@ -3288,6 +3722,15 @@ function Notif.push(info)
         while #kids > (CONFIG.notifMax or 4) do
                 local oldest = table.remove(kids, 1)
                 pcall(function() oldest:Destroy() end)
+        end
+
+        -- keep the notifier page's history list live while it is open
+        if Shell.isOpen() and Shell.activePage == "notifier"
+                and os.clock() - (Notif.lastPageRebuild or 0) > 1 then
+                Notif.lastPageRebuild = os.clock()
+                task.delay(0.05, function()
+                        if alive then pcall(Pages.buildNotifier) end
+                end)
         end
 
         -- auto dismiss
@@ -3614,6 +4057,9 @@ function Main.heartbeat(dt)
                         LiveV.rescan()
                         Main.refreshData(false)
                 end
+                if Shell.isOpen() and Shell.activePage == "tracker" then
+                        pcall(Pages.refreshTrackerCounts)
+                end
         end
         if T.esp >= 0.25 then
                 T.esp = 0
@@ -3633,7 +4079,12 @@ end
 function Main.rebuildUI()
         pcall(function()
                 if Shell.gui then Shell.gui:Destroy() end
+                if Shell.miniGui then Shell.miniGui:Destroy() end
         end)
+        -- config-change callbacks registered by page builders point at the OLD
+        -- (now destroyed) UI: drop them so pages re-register fresh ones on build
+        Comp.onChange = {}
+        Comp._accentHooked = nil
         Shell.gui = nil
         Shell.root = nil
         Shell.scale = nil
@@ -3657,7 +4108,7 @@ local function cleanup()
         end
         ESPSys.clearAll()
         pcall(function()
-                for _, name in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs"}) do
+                for _, name in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs", "ZCT_Mini"}) do
                         local g = PlayerGui:FindFirstChild(name)
                         if g then g:Destroy() end
                 end
@@ -3665,6 +4116,11 @@ local function cleanup()
         pcall(function()
                 for _, s in ipairs(PlayerGui:GetChildren()) do
                         if s.Name == "ZCT_ESP" or s.Name == "ZCT_Sound" then s:Destroy() end
+                end
+        end)
+        pcall(function()
+                for _, d in ipairs(Workspace:GetDescendants()) do
+                        if d.Name == "ZCT_ESP_HL" then d:Destroy() end
                 end
         end)
         pcall(function()
@@ -3698,13 +4154,14 @@ local function boot()
         -- data layer first: profile replica binds fire immediately when already loaded
         Profile.connect()
 
+        -- baseline scan BEFORE the UI build so the live-stock teleport grid
+        -- has the real world set on first paint (no notifying on baseline)
+        LiveV.rescan()
+
         Shell.build()
         Shell.checkViewport()
         Main.bindEvents()
         Main.ensureTool()
-
-        -- baseline scan: register everything WITHOUT notifying (honest start state)
-        LiveV.rescan()
 
         bind(RunService.Heartbeat:Connect(function(dt)
                 Main.heartbeat(dt)
