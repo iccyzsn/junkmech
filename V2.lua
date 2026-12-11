@@ -111,7 +111,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.2.0"
+local VERSION   = "2.3.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 
@@ -131,7 +131,8 @@ end
 local CONFIG_DEFAULT = {
         -- interface
         uiScale         = 1,
-        accent          = "violet",   -- violet | blue | crimson | emerald
+        accent          = "silver",   -- silver | crimson | ice | violet | blue | emerald
+        themeVersion    = 2,
         blurEnabled     = true,
         animations      = true,
         sidebarCollapsed= false,
@@ -182,7 +183,7 @@ function Conf.merge(dst, src)
 end
 
 function Conf.save()
-        if not (HAS_WRITEFILE and HAS_READFILE) then return false end
+        if not HAS_WRITEFILE then return false end
         local ok = pcall(function()
                 writefile(CONFIG_FILE, HttpService:JSONEncode(CONFIG))
         end)
@@ -196,9 +197,14 @@ function Conf.load()
                         local raw = readfile(CONFIG_FILE)
                         local decoded = HttpService:JSONDecode(raw)
                         if type(decoded) == "table" then
+                                local previousThemeVersion = tonumber(decoded.themeVersion) or 0
                                 Conf.merge(CONFIG, decoded)
+                                if previousThemeVersion < 2 then
+                                        if CONFIG.accent == "violet" then CONFIG.accent = "silver" end
+                                        CONFIG.themeVersion = 2
+                                end
                                 -- sanitize critical numeric ranges
-                                CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.25)
+                                CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.70, 1.40)
                                 CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 5000)
                                 CONFIG.espMaxLabels  = math.clamp(tonumber(CONFIG.espMaxLabels) or 30, 5, 100)
                                 CONFIG.notifDuration = math.clamp(tonumber(CONFIG.notifDuration) or 6, 2, 20)
@@ -1006,28 +1012,30 @@ function LiveV.teleportTo(entry)
 end
 --]] THEME -----------------------------------------------------------------------
 Comp.T = {
-        BG        = Color3.fromRGB(10, 7, 18),    -- deep black-violet window
-        BG2       = Color3.fromRGB(8, 5, 15),      -- sidebar
-        CARD      = Color3.fromRGB(18, 13, 32),   -- deep navy card
-        CARD_H    = Color3.fromRGB(25, 17, 44),
-        STROKE    = Color3.fromRGB(44, 33, 70),
-        SHOWCASE  = Color3.fromRGB(38, 26, 64),   -- bright panel behind vehicle renders
-        TEXT      = Color3.fromRGB(235, 231, 247),
-        MUTED     = Color3.fromRGB(141, 132, 165),
-        FAINT     = Color3.fromRGB(95, 88, 118),
+        BG        = Color3.fromRGB(8, 9, 11),
+        BG2       = Color3.fromRGB(11, 12, 15),
+        CARD      = Color3.fromRGB(19, 20, 23),
+        CARD_H    = Color3.fromRGB(28, 29, 33),
+        STROKE    = Color3.fromRGB(55, 57, 63),
+        SHOWCASE  = Color3.fromRGB(34, 35, 40),
+        TEXT      = Color3.fromRGB(239, 240, 243),
+        MUTED     = Color3.fromRGB(157, 160, 168),
+        FAINT     = Color3.fromRGB(105, 108, 116),
         GOOD      = Color3.fromRGB(52, 211, 153),
         BAD       = Color3.fromRGB(248, 113, 113),
         WARN      = Color3.fromRGB(250, 204, 21),
         WHITE     = Color3.fromRGB(255, 255, 255),
         ACCENTS = {
+                silver  = {Color3.fromRGB(174, 181, 192), Color3.fromRGB(235, 238, 244)},
+                crimson = {Color3.fromRGB(210, 50, 65),   Color3.fromRGB(245, 150, 158)},
+                ice     = {Color3.fromRGB(104, 170, 220), Color3.fromRGB(170, 215, 248)},
                 violet  = {Color3.fromRGB(139, 92, 246),  Color3.fromRGB(167, 139, 250)},
                 blue    = {Color3.fromRGB(59, 130, 246),  Color3.fromRGB(96, 165, 250)},
-                crimson = {Color3.fromRGB(225, 29, 72),   Color3.fromRGB(251, 113, 133)},
                 emerald = {Color3.fromRGB(16, 185, 129),  Color3.fromRGB(52, 211, 153)},
         },
 }
 function Comp.accent()
-        local a = Comp.T.ACCENTS[CONFIG.accent] or Comp.T.ACCENTS.violet
+        local a = Comp.T.ACCENTS[CONFIG.accent] or Comp.T.ACCENTS.silver
         return a[1], a[2]
 end
 
@@ -1545,6 +1553,30 @@ function Comp.createDropdown(parent, key, options, title, callback)
         return handle
 end
 
+-- Lightweight hover tooltip for compact navigation. No external assets required.
+function Comp.attachTooltip(target, text)
+        if not target or not text then return end
+        local tip
+        target.MouseEnter:Connect(function()
+                if not Shell.gui or not Shell.gui.Parent then return end
+                if not (CONFIG.sidebarCollapsed or (Shell.currentCollapsed == true)) then return end
+                if tip then tip:Destroy() end
+                local pos = UserInputService:GetMouseLocation()
+                tip = Comp.mk("TextLabel", {
+                        Name = "ZENXTooltip", BackgroundColor3 = Comp.T.CARD_H,
+                        BorderSizePixel = 0, Position = UDim2.fromOffset(pos.X + 14, pos.Y + 8),
+                        Size = UDim2.new(0, 150, 0, 28), Font = Enum.Font.GothamMedium,
+                        Text = tostring(text), TextColor3 = Comp.T.TEXT, TextSize = 11,
+                        ZIndex = 100, TextXAlignment = Enum.TextXAlignment.Center,
+                }, Shell.gui)
+                Comp.corner(7, tip)
+                Comp.stroke(Comp.T.STROKE, 0.15, 1, tip)
+        end)
+        target.MouseLeave:Connect(function()
+                if tip then tip:Destroy(); tip = nil end
+        end)
+end
+
 -- createNavigationButton(parent, page) -> handle
 function Comp.createNavigationButton(parent, page)
         local btn = Comp.mk("TextButton", {
@@ -1606,6 +1638,7 @@ function Comp.createNavigationButton(parent, page)
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, btn)
+        Comp.attachTooltip(btn, page.title)
 
         local handle = {
                 button = btn,
@@ -1945,13 +1978,13 @@ function Shell.build()
         Comp.mk("TextLabel", {
                 Name = "Monogram",
                 BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
-                Font = Enum.Font.GothamBold, Text = "CT", TextColor3 = Comp.T.WHITE, TextSize = 13,
+                Font = Enum.Font.GothamBold, Text = "ZX", TextColor3 = Comp.T.WHITE, TextSize = 13,
         }, pillMark)
         Comp.mk("TextLabel", {
                 Name = "PillLabel",
                 BackgroundTransparency = 1,
                 Position = UDim2.new(0, 52, 0, 9), Size = UDim2.new(1, -70, 0, 15),
-                Font = Enum.Font.GothamBold, Text = "CAR TRACKER",
+                Font = Enum.Font.GothamBold, Text = "ZENX CAR TRACKER",
                 TextColor3 = Comp.T.TEXT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, pill)
@@ -2060,22 +2093,30 @@ function Shell.build()
         }, PlayerGui)
         Shell.gui = gui
 
+        -- A full-screen stage lets UIScale resize the complete window without
+        -- pushing the window beyond the viewport at 70% or 140%.
+        local stage = Comp.mk("Frame", {
+                Name = "Stage", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 1, 0), ClipsDescendants = true,
+        }, gui)
+        Shell.stage = stage
+        local stageScale = Comp.mk("UIScale", {Name = "Scale", Scale = CONFIG.uiScale or 1}, stage)
+        Shell.scale = stageScale
+
         local root = Comp.mk("Frame", {
                 Name = "Root",
                 AnchorPoint = Vector2.new(0.5, 0.5),
                 Position = UDim2.new(0.5, 0, 0.5, 0),
-                Size = UDim2.new(0.92, 0, 0.9, 0),   -- BIG and WIDE
+                Size = UDim2.new(0.94 / (CONFIG.uiScale or 1), 0, 0.92 / (CONFIG.uiScale or 1), 0),
                 BackgroundColor3 = Comp.T.BG,
                 BorderSizePixel = 0,
                 ClipsDescendants = true,
-        }, gui)
+        }, stage)
         Shell.root = root
         Comp.corner(18, root)
         Comp.stroke(Comp.accent(), 0.6, 1, root)
         -- white-based gradient = subtle diagonal lift (top bright, bottom dimmed)
         Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(205, 205, 220), 115, root)
-        Comp.mk("UIScale", {Name = "Scale", Scale = CONFIG.uiScale or 1}, root)
-        Shell.scale = root:FindFirstChild("Scale")
 
         local topBar = Comp.mk("Frame", {
                 Name = "TopAccent",
@@ -2124,7 +2165,7 @@ function Shell.build()
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 1, 0),
                 Font = Enum.Font.GothamBold,
-                Text = "CT",
+                Text = "ZX",
                 TextColor3 = Comp.T.WHITE,
                 TextSize = 16,
         }, logoMark)
@@ -2134,7 +2175,7 @@ function Shell.build()
                 Position = UDim2.new(0, 66, 0, 22),
                 Size = UDim2.new(1, -80, 0, 18),
                 Font = Enum.Font.GothamBold,
-                Text = "CAR TRACKER",
+                Text = "ZENX",
                 TextColor3 = Comp.T.WHITE,
                 TextSize = 15,
                 TextXAlignment = Enum.TextXAlignment.Left,
@@ -2145,7 +2186,7 @@ function Shell.build()
                 Position = UDim2.new(0, 66, 0, 40),
                 Size = UDim2.new(1, -80, 0, 13),
                 Font = Enum.Font.Gotham,
-                Text = "ZENX HUB · JUNK MECHANICS",
+                Text = "CAR TRACKER · JUNK MECHANICS",
                 TextColor3 = Comp.T.MUTED,
                 TextSize = 9,
                 TextXAlignment = Enum.TextXAlignment.Left,
@@ -2272,6 +2313,38 @@ function Shell.build()
                 TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left,
         }, header)
+        local searchBox = Comp.mk("TextBox", {
+                Name = "SearchSettings", BackgroundColor3 = Comp.T.CARD, BorderSizePixel = 0,
+                Position = UDim2.new(0.40, 0, 0.5, -16), Size = UDim2.new(0.22, 0, 0, 32),
+                Font = Enum.Font.Gotham, PlaceholderText = "Search pages and settings...",
+                PlaceholderColor3 = Comp.T.FAINT, Text = "", TextColor3 = Comp.T.TEXT,
+                TextSize = 11, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+        }, header)
+        Comp.corner(9, searchBox)
+        Comp.stroke(Comp.T.STROKE, 0.35, 1, searchBox)
+        Comp.padding(10, searchBox)
+        searchBox.FocusLost:Connect(function(enterPressed)
+                if not enterPressed then return end
+                local q = string.lower(string.gsub(searchBox.Text or "", "^%s*(.-)%s*$", "%1"))
+                if q == "" then return end
+                local foundPage
+                for _, def in ipairs(Shell.PAGE_DEFS) do
+                        local match = string.find(string.lower(def.title or ""), q, 1, true) ~= nil
+                        if not match and def.frame then
+                                for _, node in ipairs(def.frame:GetDescendants()) do
+                                        if (node:IsA("TextLabel") or node:IsA("TextButton"))
+                                                and string.find(string.lower(node.Text or ""), q, 1, true) then
+                                                match = true; break
+                                        end
+                                end
+                        end
+                        if match then foundPage = def; break end
+                end
+                if foundPage then Shell.go(foundPage.id); Main.toast("Opened " .. foundPage.title .. " results", "success")
+                else Main.toast("No matching page or setting found", "info") end
+        end)
+        Shell.searchBox = searchBox
+
         local xpChip = Comp.mk("TextLabel", {
                 Name = "XPChip",
                 BackgroundColor3 = Comp.T.CARD,
@@ -2420,10 +2493,73 @@ function Shell.build()
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 230, 0, 71),
-                Size = UDim2.new(1, -230, 1, -71),
+                Size = UDim2.new(1, -480, 1, -71),
                 ClipsDescendants = true,
         }, root)
         Shell.content = content
+
+        -- Third column: live context rail. It only displays values from real sources.
+        local rail = Comp.mk("Frame", {
+                Name = "ContextRail", BackgroundColor3 = Comp.T.BG2,
+                BackgroundTransparency = 0.08, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 71),
+                Size = UDim2.new(0, 250, 1, -71), ClipsDescendants = true,
+        }, root)
+        Shell.rightRail = rail
+        Comp.stroke(Comp.T.STROKE, 0.65, 1, rail)
+        local railPad = Comp.mk("Frame", {
+                BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 14),
+                Size = UDim2.new(1, -24, 1, -28),
+        }, rail)
+        local railList = Comp.mk("UIListLayout", {Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder}, railPad)
+        railList.Parent = railPad
+        local function railCard(title, subtitle, order, height)
+                local card = Comp.createCard(railPad, height or 112, order)
+                card.Name = "Rail_" .. title:gsub("%W", "")
+                Comp.mk("TextLabel", {BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18),
+                        Font = Enum.Font.GothamBold, Text = title, TextColor3 = Comp.T.TEXT,
+                        TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left}, card)
+                if subtitle then Comp.mk("TextLabel", {BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 0, 0, 20), Size = UDim2.new(1, 0, 0, 26),
+                        Font = Enum.Font.Gotham, Text = subtitle, TextColor3 = Comp.T.MUTED,
+                        TextSize = 10, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left}, card) end
+                return card
+        end
+        local profileCard = railCard("PLAYER PROFILE", "Replicated player profile status", 1, 112)
+        Shell.railPlayer = Comp.mk("TextLabel", {BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 54), Size = UDim2.new(1, 0, 0, 18),
+                Font = Enum.Font.GothamBold, Text = LocalPlayer.DisplayName,
+                TextColor3 = Comp.T.TEXT, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd}, profileCard)
+        Shell.railProfileStatus = Comp.mk("TextLabel", {BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 76), Size = UDim2.new(1, 0, 0, 14),
+                Font = Enum.Font.Gotham, Text = "PROFILE CONNECTING", TextColor3 = Comp.T.WARN,
+                TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left}, profileCard)
+        local liveCard = railCard("LIVE WORLD", "Junk vehicles currently tracked", 2, 126)
+        Shell.railLive = Comp.mk("TextLabel", {BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 54), Size = UDim2.new(1, 0, 0, 25),
+                Font = Enum.Font.GothamBold, Text = "0 vehicles", TextColor3 = Comp.T.TEXT,
+                TextSize = 20, TextXAlignment = Enum.TextXAlignment.Left}, liveCard)
+        Shell.railAvailable = Comp.mk("TextLabel", {BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 84), Size = UDim2.new(1, 0, 0, 14),
+                Font = Enum.Font.Gotham, Text = "0 available", TextColor3 = Comp.T.GOOD,
+                TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left}, liveCard)
+        local statusCard = railCard("SYSTEM STATUS", "Live source connection state", 3, 112)
+        Shell.railStatus = Comp.mk("TextLabel", {BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 58), Size = UDim2.new(1, 0, 0, 18),
+                Font = Enum.Font.GothamBold, Text = "INITIALIZING", TextColor3 = Comp.T.WARN,
+                TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left}, statusCard)
+        local shortcutCard = railCard("QUICK ACCESS", "Jump to a workspace page", 4, 150)
+        for i, item in ipairs({{id="dashboard",label="Dashboard"},{id="teleport",label="Teleport"},
+                {id="tracker",label="Tracker"},{id="notifier",label="Notifier"}}) do
+                local b = Comp.mk("TextButton", {AutoButtonColor = false,
+                        BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                        Position = UDim2.new(0, 0, 0, 52 + (i - 1) * 23), Size = UDim2.new(1, 0, 0, 20),
+                        Font = Enum.Font.GothamMedium, Text = "   " .. item.label,
+                        TextColor3 = Comp.T.TEXT, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left}, shortcutCard)
+                Comp.corner(6, b)
+                b.MouseButton1Click:Connect(function() Shell.go(item.id) end)
+        end
 
         -- build page scrolls
         for i = 1, #Shell.PAGE_DEFS do
@@ -2456,20 +2592,33 @@ function Shell.build()
 end
 
 function Comp.accent2()
-        local a = Comp.T.ACCENTS[CONFIG.accent] or Comp.T.ACCENTS.violet
+        local a = Comp.T.ACCENTS[CONFIG.accent] or Comp.T.ACCENTS.silver
         return a[2]
 end
 
 function Shell.applyScale(v)
+        v = math.clamp(tonumber(v) or 1, 0.70, 1.40)
         if Shell.scale then Shell.scale.Scale = v end
+        if Shell.root then
+                Shell.root.Size = UDim2.new(0.94 / v, 0, 0.92 / v, 0)
+        end
+        Shell.checkViewport()
 end
 function Shell.applyCollapsed(collapsed)
         if not Shell.sidebar then return end
         local w = collapsed and 64 or 230
+        local camera = Workspace.CurrentCamera
+        local rootWidth = camera and (camera.ViewportSize.X * 0.94) or 1200
+        local showRail = rootWidth >= 1120
+        local railW = showRail and 250 or 0
         Shell.sidebar.Size = UDim2.new(0, w, 1, -3)
         if Shell.content then
                 Shell.content.Position = UDim2.new(0, w, 0, 71)
-                Shell.content.Size = UDim2.new(1, -w, 1, -71)
+                Shell.content.Size = UDim2.new(1, -(w + railW), 1, -71)
+        end
+        if Shell.rightRail then
+                Shell.rightRail.Visible = showRail
+                Shell.rightRail.Size = UDim2.new(0, railW, 1, -71)
         end
         local header = Shell.root and Shell.root:FindFirstChild("Header")
         if header then
@@ -2480,12 +2629,8 @@ function Shell.applyCollapsed(collapsed)
                 Shell.logoLabels[1].Visible = not collapsed
                 Shell.logoLabels[2].Visible = not collapsed
         end
-        if Shell.logoMark then
-                Shell.logoMark.Position = UDim2.new(0, collapsed and 14 or 16, 0, 18)
-        end
-        for _, handle in pairs(Shell.navButtons) do
-                handle.setCollapsed(collapsed)
-        end
+        if Shell.logoMark then Shell.logoMark.Position = UDim2.new(0, collapsed and 14 or 16, 0, 18) end
+        for _, handle in pairs(Shell.navButtons) do handle.setCollapsed(collapsed) end
 end
 function Shell.applyBlur(on)
         if on then
@@ -2574,11 +2719,15 @@ function Shell.checkViewport()
         local cam = Workspace.CurrentCamera
         if not cam then return end
         local w = cam.ViewportSize.X
-        local want = CONFIG.sidebarCollapsed == true or w < 760
-        if Shell.currentCollapsed ~= want then
+        local want = CONFIG.sidebarCollapsed == true or w < 820
+        local rootWidth = w * 0.94
+        local wantRail = rootWidth >= 1120
+        if Shell.currentCollapsed ~= want or Shell.currentRail ~= wantRail then
                 Shell.currentCollapsed = want
+                Shell.currentRail = wantRail
                 Shell.applyCollapsed(want)
         end
+        if Shell.searchBox then Shell.searchBox.Visible = rootWidth >= 1120 end
 end
 --]] FORMAT HELPERS --------------------------------------------------------------
 function Utils.fmtMoney(n)
@@ -3941,10 +4090,11 @@ function Pages.buildSettings()
                 if not c:IsA("UIListLayout") then c:Destroy() end
         end
 
-        Comp.createSectionHeader(scroll, "Interface", "Premium dark theme · neon accents", 1)
+        Comp.createSectionHeader(scroll, "Interface", "Obsidian surfaces · silver highlights · adaptive layout", 1)
         local accentDD = Comp.createDropdown(scroll, "accent",
-                {{label = "Neon Violet", value = "violet"}, {label = "Deep Blue", value = "blue"},
-                 {label = "Crimson", value = "crimson"}, {label = "Emerald", value = "emerald"}},
+                {{label = "Obsidian Silver", value = "silver"}, {label = "Crimson", value = "crimson"},
+                 {label = "Ice Blue", value = "ice"}, {label = "Violet", value = "violet"},
+                 {label = "Deep Blue", value = "blue"}, {label = "Emerald", value = "emerald"}},
                 "Accent")
         accentDD.row.LayoutOrder = 2
         if not Comp._accentHooked then
@@ -3954,8 +4104,8 @@ function Pages.buildSettings()
                         task.delay(0.3, function() Main.rebuildUI() end)
                 end)
         end
-        local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.75, 1.25, 0.05, "UI scale",
-                function(v) return string.format("%.2fx", v) end)
+        local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.70, 1.40, 0.05, "UI scale",
+                function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end)
         scaleSlider.row.LayoutOrder = 3
         Comp.onConfigChanged("uiScale", function(v) Shell.applyScale(tonumber(v) or 1) end)
         Comp.createToggle(scroll, "blurEnabled", "Background blur", "Soft backdrop while the hub is open", 4)
@@ -3999,6 +4149,15 @@ function Pages.buildSettings()
         mkBtn("REFRESH GAME DATA", true, function()
                 Main.refreshData(true)
                 Main.toast("Game data re-synced", "success")
+        end)
+        mkBtn("SAVE CONFIG", false, function()
+                if Conf.save() then Main.toast("Configuration saved to " .. CONFIG_FILE, "success")
+                else Main.toast("File persistence unavailable — settings remain session-only", "info") end
+        end)
+        mkBtn("LOAD CONFIG", false, function()
+                Conf.load()
+                Main.rebuildUI()
+                Main.toast("Configuration loaded", "success")
         end)
         mkBtn("RESET SETTINGS", false, function()
                 Comp.createModal(Shell.content, {
@@ -4111,14 +4270,23 @@ function Main.bindEvents()
                 end
         end))
 
-        -- responsiveness
+        -- responsiveness: track both camera replacement and live viewport resizing.
+        local function watchViewport(camera)
+                if camera then
+                        bind(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+                                Shell.checkViewport()
+                        end))
+                end
+        end
+        watchViewport(Workspace.CurrentCamera)
         bind(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+                watchViewport(Workspace.CurrentCamera)
                 Shell.checkViewport()
         end))
 end
 
 --]] CONTROLLED REFRESH LOOP (single heartbeat driver) ---------------------------------
-Main.timers = {clock = 0, data = 0, scan = 0, esp = 0, tpStatus = 0}
+Main.timers = {clock = 0, data = 0, scan = 0, esp = 0, tpStatus = 0, rail = 0}
 Main.dataDirty = false
 
 function Main.markDataDirty()
@@ -4154,6 +4322,24 @@ function Main.heartbeat(dt)
         T.scan = T.scan + dt
         T.esp = T.esp + dt
         T.tpStatus = T.tpStatus + dt
+        T.rail = T.rail + dt
+        if T.rail >= 1 then
+                T.rail = 0
+                if Shell.rightRail and Shell.rightRail.Visible then
+                        local total, available = LiveV.liveTotals()
+                        if Shell.railLive then Shell.railLive.Text = tostring(total) .. " vehicles" end
+                        if Shell.railAvailable then Shell.railAvailable.Text = tostring(available) .. " available" end
+                        local connected = Profile.isConnected()
+                        if Shell.railProfileStatus then
+                                Shell.railProfileStatus.Text = connected and "PROFILE CONNECTED" or "PROFILE CONNECTING"
+                                Shell.railProfileStatus.TextColor3 = connected and Comp.T.GOOD or Comp.T.WARN
+                        end
+                        if Shell.railStatus then
+                                Shell.railStatus.Text = connected and "DATA LIVE" or "WAITING FOR PROFILE"
+                                Shell.railStatus.TextColor3 = connected and Comp.T.GOOD or Comp.T.WARN
+                        end
+                end
+        end
 
         if T.clock >= 1 then
                 T.clock = 0
@@ -4234,9 +4420,6 @@ local function cleanup()
         end
         ESPSys.clearAll()
         pcall(function()
-                if Shell.window then Shell.window:Destroy() end
-        end)
-        pcall(function()
                 for _, name in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs", "ZCT_Mini"}) do
                         local g = PlayerGui:FindFirstChild(name)
                         if g then g:Destroy() end
@@ -4264,763 +4447,31 @@ local function cleanup()
 end
 genv.__ZENX_CAR_TRACKER_CLEANUP = cleanup
 
---]] ZENX V3 UI LAYER — LUCIDUI / OBSIDIAN GLASS -------------------------------
--- The existing profile, catalog, vehicle discovery, tracker, ESP, notifier,
--- persistence, and cleanup modules are retained. Only the presentation layer
--- and refresh orchestration are replaced here.
---
--- LucidUI API calls below follow the repository README and examples:
--- CreateWindow, CreateTab, CreateSection, CreateButton, CreateToggle,
--- CreateSlider, CreateDropdown, CreateTextDisplay, Notify, Minimize, Destroy.
-
-local LUCIDUI_URL = "https://raw.githubusercontent.com/Kyotaah/lucidui/main/dist/lucidui.lua"
-local LucidUI = nil
-local LucidWindow = nil
-local LucidTabs = {}
-local LucidRefs = {}
-local V3Closing = false
-
-local selectedVehicleName = Cat.LIST[1] and Cat.LIST[1].name or nil
-local selectedTierFilter = tostring(CONFIG.teleTier or "all")
-local selectedVehicleMode = CONFIG.teleMode == "catalog" and "Full Catalog" or "Live Stock"
-local selectedVehicleLocation = tostring(CONFIG.teleLocation or "all")
-local selectedVehicleSort = tostring(CONFIG.teleSort or "tier")
-
-local function v3Warn(scope, err)
-        warn("[ZENX V3] " .. tostring(scope) .. ": " .. tostring(err))
-end
-
-local function safeNotify(title, message, variant, duration)
-        if LucidUI then
-                local ok, err = pcall(function()
-                        LucidUI:Notify({
-                                Title = tostring(title or "ZENX"),
-                                Message = tostring(message or ""),
-                                Variant = variant or "info",
-                                Duration = tonumber(duration) or 3,
-                        })
-                end)
-                if not ok then v3Warn("notification", err) end
-        else
-                warn("[ZENX V3] " .. tostring(title) .. ": " .. tostring(message))
-        end
-end
-
-local function safeBuild(scope, callback)
-        local ok, result = pcall(callback)
-        if not ok then
-                v3Warn(scope, result)
-                return nil
-        end
-        return result
-end
-
-local function createSection(tab, name)
-        if not tab then return nil end
-        return safeBuild("section " .. tostring(name), function()
-                return tab:CreateSection({Name = name})
-        end)
-end
-
-local function addText(section, title, content)
-        if not section then return nil end
-        local obj = safeBuild("text display " .. tostring(title), function()
-                return section:CreateTextDisplay({
-                        Title = tostring(title or ""),
-                        Content = tostring(content or ""),
-                })
-        end)
-        return obj
-end
-
-local function setText(ref, value)
-        if not ref then return end
-        safeBuild("text refresh", function()
-                ref:Set(tostring(value or ""))
-        end)
-end
-
-local function addButton(section, title, callback)
-        if not section then return nil end
-        return safeBuild("button " .. tostring(title), function()
-                return section:CreateButton({
-                        Name = title,
-                        Callback = function()
-                                local ok, err = pcall(callback)
-                                if not ok then
-                                        v3Warn("button callback " .. tostring(title), err)
-                                        safeNotify("Action failed", tostring(err), "error", 4)
-                                end
-                        end,
-                })
-        end)
-end
-
-local function addToggle(section, key, title, description)
-        if not section then return nil end
-        return safeBuild("toggle " .. tostring(title), function()
-                return section:CreateToggle({
-                        Name = title,
-                        CurrentValue = CONFIG[key] == true,
-                        Callback = function(value)
-                                local ok, err = pcall(function()
-                                        Comp.set(key, value == true)
-                                end)
-                                if not ok then v3Warn("toggle callback " .. title, err) end
-                        end,
-                })
-        end)
-end
-
-local function addSlider(section, key, title, minValue, maxValue, increment, description)
-        if not section then return nil end
-        return safeBuild("slider " .. tostring(title), function()
-                return section:CreateSlider({
-                        Name = title,
-                        Range = {minValue, maxValue},
-                        Increment = increment,
-                        CurrentValue = math.clamp(tonumber(CONFIG[key]) or minValue, minValue, maxValue),
-                        Callback = function(value)
-                                local number = tonumber(value)
-                                if number then
-                                        local ok, err = pcall(function() Comp.set(key, number) end)
-                                        if not ok then v3Warn("slider callback " .. title, err) end
-                                end
-                        end,
-                })
-        end)
-end
-
-local function addDropdown(section, title, options, current, callback)
-        if not section then return nil end
-        return safeBuild("dropdown " .. tostring(title), function()
-                return section:CreateDropdown({
-                        Name = title,
-                        Options = options,
-                        CurrentOption = current,
-                        Callback = function(value)
-                                local ok, err = pcall(function() callback(value) end)
-                                if not ok then v3Warn("dropdown callback " .. title, err) end
-                        end,
-                })
-        end)
-end
-
-local function vehicleOptions()
-        local options = {}
-        for _, entry in ipairs(Cat.LIST) do
-                local tierOk = selectedTierFilter == "all"
-                        or tostring(entry.tier) == tostring(selectedTierFilter)
-                local summary = LiveV.entryLiveSummary(entry)
-                local stockOk = (selectedVehicleMode == "Full Catalog" or summary ~= nil)
-                        and (CONFIG.teleAvailable ~= true or (summary and summary.avail > 0))
-                local locationOk = selectedVehicleLocation == "all"
-                        or (summary and summary.locs and summary.locs[selectedVehicleLocation] == true)
-                if tierOk and stockOk and locationOk then
-                        table.insert(options, entry)
-                end
-        end
-
-        table.sort(options, function(a, b)
-                if selectedVehicleSort == "name" then return a.name < b.name end
-                if selectedVehicleSort == "price" then return a.price > b.price end
-                if selectedVehicleSort == "pricelow" then return a.price < b.price end
-                if selectedVehicleSort == "dist" then
-                        local sa, sb = LiveV.entryLiveSummary(a), LiveV.entryLiveSummary(b)
-                        local da = sa and sa.nearestDist or math.huge
-                        local db = sb and sb.nearestDist or math.huge
-                        if da ~= db then return da < db end
-                end
-                if a.tier ~= b.tier then return a.tier > b.tier end
-                return a.name < b.name
-        end)
-
-        local names = {}
-        for _, entry in ipairs(options) do table.insert(names, entry.name) end
-        if #names == 0 then table.insert(names, "No matching vehicles") end
-        return names
-end
-
-local function locationOptions()
-        local values, seen = {"All locations"}, {}
-        for _, info in pairs(LiveV.tracked) do
-                if info.location and not seen[info.location] then
-                        seen[info.location] = true
-                        table.insert(values, info.location)
-                end
-        end
-        table.sort(values, function(a, b)
-                if a == "All locations" then return true end
-                if b == "All locations" then return false end
-                return a < b
-        end)
-        return values
-end
-
-local function updateDashboardText()
-        local ref = LucidRefs.dashboard
-        if not ref then return end
-
-        local money = Profile.money()
-        local netWorth = Profile.netWorth()
-        local owned = Profile.ownedVehicles()
-        local playtime = Profile.playTime()
-        local garages = Profile.ownedGarages()
-        local garageCount = garages and (#garages + 1) or nil
-        local sold = Profile.carsSold()
-        local xp = Profile.xp()
-        local rank = Profile.rank()
-        local studs = Profile.studsDriven()
-        local liveCount, availableCount = LiveV.liveTotals()
-
-        local lines = {
-                "Player: " .. tostring(LocalPlayer.DisplayName or LocalPlayer.Name),
-                "Profile replica: " .. (Profile.isConnected() and "CONNECTED" or "CONNECTING"),
-                "Money: " .. (money and Utils.fmtMoney(money) or "UNAVAILABLE"),
-                "Net worth: " .. (netWorth and Utils.fmtMoney(netWorth.total) or "UNAVAILABLE"),
-                "Owned vehicles: " .. (owned and tostring(#owned) or "UNAVAILABLE"),
-                "Garages: " .. (garageCount and tostring(garageCount) or "UNAVAILABLE"),
-                "Current garage: " .. tostring(Profile.currentGarage() or "Not in a garage"),
-                "Playtime: " .. (playtime and Utils.fmtPlaytime(playtime) or "UNAVAILABLE"),
-                "Rank / XP: " .. (rank and tostring(rank) or "UNAVAILABLE") .. " / " .. (xp and Utils.fmtNum(xp) or "UNAVAILABLE"),
-                "Cars sold: " .. (sold and tostring(sold) or "UNAVAILABLE"),
-                "Studs driven: " .. (studs and Utils.fmtNum(studs) or "UNAVAILABLE"),
-                "Live junk vehicles: " .. tostring(liveCount or 0),
-                "Available vehicles: " .. tostring(availableCount or 0),
-        }
-        setText(ref, table.concat(lines, "\n"))
-end
-
-local function updateVehicleStatus()
-        local ref = LucidRefs.vehicleStatus
-        if not ref then return end
-        local lines = {}
-        local live, available = LiveV.liveTotals()
-        table.insert(lines, ("Live vehicles: %s  |  Available: %s"):format(tostring(live or 0), tostring(available or 0)))
-
-        local entry = selectedVehicleName and Cat.byName[selectedVehicleName]
-        if entry then
-                table.insert(lines, "")
-                table.insert(lines, entry.name .. " · Tier " .. tostring(entry.tier))
-                table.insert(lines, "Catalog price: " .. Utils.fmtMoney(entry.price))
-                local summary = LiveV.entryLiveSummary(entry)
-                if summary then
-                        table.insert(lines, "Live stock: " .. tostring(summary.count or 0))
-                        table.insert(lines, "Available: " .. tostring(summary.avail or 0))
-                        table.insert(lines, "Nearest distance: " .. (summary.nearestDist and Utils.fmtNum(math.floor(summary.nearestDist)) .. " studs" or "UNAVAILABLE"))
-                else
-                        table.insert(lines, "Live stock: NOT CURRENTLY FOUND")
-                end
-        else
-                table.insert(lines, "")
-                table.insert(lines, "Choose a vehicle from the catalog dropdown.")
-        end
-        setText(ref, table.concat(lines, "\n"))
-end
-
-local function updateTrackerStatus()
-        local ref = LucidRefs.trackerStatus
-        if not ref then return end
-        local counts = {}
-        for tier = 1, 5 do counts[tier] = 0 end
-        for _, info in pairs(LiveV.tracked) do
-                local tier = tonumber(info.tier)
-                if tier and counts[tier] ~= nil then counts[tier] = counts[tier] + 1 end
-        end
-        local lines = {}
-        for tier = 5, 1, -1 do
-                table.insert(lines, ("Tier %d: %d"):format(tier, counts[tier]))
-        end
-        setText(ref, table.concat(lines, "\n"))
-end
-
-local function refreshVehicleDropdown()
-        local values = vehicleOptions()
-        local found = false
-        for _, name in ipairs(values) do
-                if name == selectedVehicleName then found = true break end
-        end
-        if not found then
-                selectedVehicleName = values[1] ~= "No matching vehicles" and values[1] or nil
-        end
-
-        -- LucidUI documents element Set/Get/Destroy, but not a dropdown
-        -- option-refresh method. Recreate the control using the documented API.
-        if LucidRefs.vehicleDropdown then
-                safeBuild("destroy vehicle dropdown", function()
-                        LucidRefs.vehicleDropdown:Destroy()
-                end)
-                LucidRefs.vehicleDropdown = nil
-        end
-        if LucidRefs.vehicleSection then
-                LucidRefs.vehicleDropdown = addDropdown(
-                        LucidRefs.vehicleSection,
-                        "Vehicle catalog",
-                        values,
-                        selectedVehicleName or "No matching vehicles",
-                        function(value)
-                                selectedVehicleName = tostring(value)
-                                if selectedVehicleName == "No matching vehicles" then
-                                        selectedVehicleName = nil
-                                end
-                                updateVehicleStatus()
-                        end
-                )
-        end
-
-        if LucidRefs.locationDropdown and LucidRefs.vehicleSection then
-                safeBuild("destroy location dropdown", function()
-                        LucidRefs.locationDropdown:Destroy()
-                end)
-                LucidRefs.locationDropdown = nil
-                LucidRefs.locationDropdown = addDropdown(
-                        LucidRefs.vehicleSection,
-                        "Junkyard location",
-                        locationOptions(),
-                        selectedVehicleLocation == "all" and "All locations" or selectedVehicleLocation,
-                        function(value)
-                                selectedVehicleLocation = value == "All locations" and "all" or tostring(value)
-                                Comp.set("teleLocation", selectedVehicleLocation)
-                                refreshVehicleDropdown()
-                        end
-                )
-        end
-        updateVehicleStatus()
-end
-
-local function buildLucidUI()
-        local source
-        local loader
-        local ok, result = pcall(function()
-                source = game:HttpGet(LUCIDUI_URL)
-                if type(source) ~= "string" or #source < 1000 then
-                        error("LucidUI source response was empty or unexpectedly short")
-                end
-                loader = loadstring(source)
-                if type(loader) ~= "function" then
-                        error("loadstring did not return a function")
-                end
-                return loader()
-        end)
-
-        if not ok or type(result) ~= "table" or type(result.CreateWindow) ~= "function" then
-                v3Warn("LucidUI load failed", result)
-                return false
-        end
-
-        LucidUI = result
-        local windowOk, window = pcall(function()
-                return LucidUI:CreateWindow({
-                        Name = "ZENX V3 · OBSIDIAN",
-                        Theme = "Dark",
-                        PillKeybind = Enum.KeyCode.RightShift,
-                        Width = 620,
-                        Height = 460,
-                        IntroEnabled = false,
-                })
-        end)
-        if not windowOk or not window then
-                v3Warn("LucidUI window creation failed", window)
-                LucidUI = nil
-                return false
-        end
-
-        LucidWindow = window
-        Shell.window = window
-        Shell.open = true
-        Shell.activePage = "dashboard"
-
-        safeBuild("settings panel", function()
-                if type(window.BuildSettingsPanel) == "function" then
-                        window:BuildSettingsPanel()
-                end
-        end)
-
-        local function tab(name, icon)
-                local made = safeBuild("tab " .. name, function()
-                        return window:CreateTab({Name = name, Icon = icon})
-                end)
-                if made then LucidTabs[name] = made end
-                return made
-        end
-
-        local dashboard = tab("Overview", "home")
-        local vehicles = tab("Vehicles", "target")
-        local tracker = tab("Tracker", "eye")
-        local alerts = tab("Alerts", "bell")
-        local settings = tab("Settings", "settings")
-        local about = tab("About", "info")
-
-        -- OVERVIEW
-        local overviewSection = createSection(dashboard, "PLAYER INTELLIGENCE")
-        LucidRefs.dashboard = addText(overviewSection, "Live profile overview", "Loading replicated player profile...")
-        addButton(overviewSection, "Refresh game data", function()
-                Main.refreshData(true)
-                updateDashboardText()
-                refreshVehicleDropdown()
-                updateTrackerStatus()
-                safeNotify("Refresh complete", "Profile and live vehicle data refreshed.", "success", 3)
-        end)
-        addText(overviewSection, "Data transparency",
-                "Profile values come from replicated game data. Fields without a client-visible source remain UNAVAILABLE.")
-
-        -- VEHICLE FINDER
-        local vehicleSection = createSection(vehicles, "VEHICLE DISCOVERY")
-        LucidRefs.vehicleStatus = addText(vehicleSection, "Live stock status", "Scanning current tagged stock...")
-        addDropdown(vehicleSection, "Vehicle source", {"Live Stock", "Full Catalog"}, selectedVehicleMode, function(value)
-                selectedVehicleMode = tostring(value)
-                Comp.set("teleMode", selectedVehicleMode == "Full Catalog" and "catalog" or "live")
-                refreshVehicleDropdown()
-        end)
-        addDropdown(vehicleSection, "Tier filter", {"All tiers", "Tier 1", "Tier 2", "Tier 3", "Tier 4", "Tier 5"},
-                selectedTierFilter == "all" and "All tiers" or ("Tier " .. selectedTierFilter), function(value)
-                        selectedTierFilter = value == "All tiers" and "all" or tostring(value):match("%d+")
-                        Comp.set("teleTier", selectedTierFilter)
-                        refreshVehicleDropdown()
-                end)
-        LucidRefs.vehicleSection = vehicleSection
-        LucidRefs.locationDropdown = addDropdown(vehicleSection, "Junkyard location", locationOptions(),
-                selectedVehicleLocation == "all" and "All locations" or selectedVehicleLocation, function(value)
-                        selectedVehicleLocation = value == "All locations" and "all" or tostring(value)
-                        Comp.set("teleLocation", selectedVehicleLocation)
-                        refreshVehicleDropdown()
-                end)
-        addToggle(vehicleSection, "teleAvailable", "Available vehicles only", "Hide stock currently marked occupied.")
-        -- The legacy configuration key is teleAvailable; keep its callback explicit.
-        if vehicleSection then
-                addButton(vehicleSection, "Refresh vehicle list", function()
-                        LiveV.rescan()
-                        refreshVehicleDropdown()
-                        safeNotify("Stock refreshed", "The current tagged vehicle set was scanned.", "success", 2)
-                end)
-        end
-        addDropdown(vehicleSection, "Sort vehicles", {"tier", "name", "price", "pricelow", "dist"},
-                selectedVehicleSort, function(value)
-                        selectedVehicleSort = tostring(value)
-                        Comp.set("teleSort", selectedVehicleSort)
-                        refreshVehicleDropdown()
-                end)
-        refreshVehicleDropdown()
-        addButton(vehicleSection, "Go to selected live vehicle", function()
-                local entry = selectedVehicleName and Cat.byName[selectedVehicleName]
-                if not entry then
-                        safeNotify("No vehicle selected", "Choose a vehicle first.", "warn", 3)
-                        return
-                end
-                LiveV.teleportTo(entry)
-                updateVehicleStatus()
-        end)
-        addText(vehicleSection, "Target validation",
-                "The original target revalidation and occupied-stock checks are retained.")
-
-        -- TRACKER / ESP
-        local trackerSection = createSection(tracker, "TIER TRACKING")
-        LucidRefs.trackerStatus = addText(trackerSection, "Live tier counts", "Scanning...")
-        addToggle(trackerSection, "espGlobal", "Global ESP", "Master switch for tier labels and highlights.")
-        for tier = 1, 5 do
-                addToggle(trackerSection, "espT" .. tostring(tier), "Tier " .. tostring(tier) .. " tracking", "Track this tier of tagged junkyard stock.")
-        end
-
-        local espSection = createSection(tracker, "DISPLAY OPTIONS")
-        addToggle(espSection, "espShowName", "Vehicle name", "Show vehicle names.")
-        addToggle(espSection, "espShowTier", "Tier label", "Show tier labels.")
-        addToggle(espSection, "espShowDist", "Distance", "Show distance from your character.")
-        addToggle(espSection, "espShowPrice", "Junk price", "Show junkyard price.")
-        addToggle(espSection, "espShowLoc", "Junkyard location", "Show the source junkyard.")
-        addToggle(espSection, "espHighlight", "Vehicle highlight", "Show a highlight on tracked vehicles.")
-        addToggle(espSection, "espSortDist", "Distance sorting", "Prioritize nearby labels.")
-        addSlider(espSection, "espMaxDist", "Maximum tracking distance", 200, 5000, 100, "Studs")
-        addSlider(espSection, "espMaxLabels", "Maximum visible labels", 5, 100, 1, "Billboard limit")
-        addDropdown(espSection, "Name color mode", {"tier", "custom"}, CONFIG.espColorMode or "tier", function(value)
-                Comp.set("espColorMode", value)
-        end)
-        addDropdown(espSection, "Custom ESP color", {"violet", "blue", "green", "red", "gold", "white"},
-                CONFIG.espCustomColor or "white", function(value)
-                        Comp.set("espCustomColor", value)
-                end)
-        updateTrackerStatus()
-
-        -- ALERTS
-        local alertSection = createSection(alerts, "LIVE SPAWN ALERTS")
-        addText(alertSection, "Notification source",
-                "Spawn alerts use CollectionService tag events and deduplicate by spawn ID.")
-        addToggle(alertSection, "notifEnabled", "Notifications enabled", "Master switch for spawn alerts.")
-        addToggle(alertSection, "notifSound", "Notification sound", "Play the existing in-game spawn sound.")
-        addToggle(alertSection, "notifT3", "Tier 3 alerts", "Notify on new Tier 3 spawns.")
-        addToggle(alertSection, "notifT4", "Tier 4 alerts", "Notify on new Tier 4 spawns.")
-        addToggle(alertSection, "notifT5", "Tier 5 alerts", "Notify on new Tier 5 spawns.")
-        addSlider(alertSection, "notifDuration", "Notification duration", 2, 20, 1, "Seconds")
-        addSlider(alertSection, "notifMax", "Maximum simultaneous alerts", 1, 10, 1, "On-screen limit")
-        LucidRefs.alertHistory = addText(alertSection, "Recent alert history", "No new alerts this session.")
-        addButton(alertSection, "Clear notification history", function()
-                Notif.HISTORY = {}
-                setText(LucidRefs.alertHistory, "Notification history cleared.")
-                safeNotify("History cleared", "Spawn alert history has been cleared.", "success", 2)
-        end)
-
-        -- SETTINGS
-        local appearance = createSection(settings, "OBSIDIAN GLASS")
-        addText(appearance, "Interface profile",
-                "LucidUI Dark theme · adaptive mobile sizing · compact glass surfaces.")
-        addSlider(appearance, "uiScale", "Saved UI scale preference", 0.75, 1.25, 0.05,
-                "Stored preference; LucidUI manages device scaling automatically.")
-        addToggle(appearance, "animations", "Tracker animations", "Enable or disable existing tracker animations.")
-        addToggle(appearance, "blurEnabled", "Blur preference", "Saved preference only; LucidUI controls its own rendering.")
-        local general = createSection(settings, "DATA & CONFIGURATION")
-        addText(general, "Configuration storage",
-                HAS_WRITEFILE and "Executor file persistence is available." or "File persistence unavailable; settings remain session-only.")
-        addButton(general, "Refresh all data", function()
-                Main.refreshData(true)
-                LiveV.rescan()
-                refreshVehicleDropdown()
-                updateTrackerStatus()
-                safeNotify("Refresh complete", "Profile and world data refreshed.", "success", 3)
-        end)
-        addButton(general, "Restore default settings", function()
-                Conf.reset()
-                safeNotify("Defaults restored", "Settings were reset. Re-execute to rebuild controls with defaults.", "success", 3)
-        end)
-        addButton(general, "Minimize to floating pill", function()
-                if LucidWindow then LucidWindow:Minimize() end
-        end)
-        addButton(general, "Close and clean up", function()
-                if V3Closing then return end
-                V3Closing = true
-                if LucidWindow then
-                        pcall(function() LucidWindow:Destroy() end)
-                        LucidWindow = nil
-                end
-                cleanup()
-        end)
-
-        -- ABOUT
-        local aboutSection = createSection(about, "ZENX V3 · OBSIDIAN GLASS")
-        addText(aboutSection, "Verified data sources",
-                "Player profile: replicated profile data. Net worth: game's Analytics.Networth module when available. Live stock: CollectionService JunkVehicle tags and attributes. Catalog: game's Vehicles.Data module with built-in fallback.")
-        addText(aboutSection, "Unavailable fields",
-                "Lifetime money earned/spent, total cars purchased, and historical net-worth change are not exposed by the client profile source. These values are never fabricated.")
-        addText(aboutSection, "Controls",
-                "RightShift: LucidUI floating-pill restore/minimize key. P: minimize the window. Close and clean up: disconnects tracked events and removes ZenX-owned instances.")
-        return true
-end
-
--- Keep the original cleanup routine, but include LucidUI's window destruction.
-local legacyCleanup = cleanup
-cleanup = function()
-        if V3Closing and not alive then return end
-        V3Closing = true
-        if LucidWindow then
-                pcall(function() LucidWindow:Destroy() end)
-                LucidWindow = nil
-        end
-        legacyCleanup()
-end
-genv.__ZENX_CAR_TRACKER_CLEANUP = cleanup
-
--- One refresh driver. World scans are no longer called from refreshData().
-Main.timers = {clock = 0, data = 0, scan = 0, esp = 0}
-Main.dataDirty = true
-Main.refreshBusy = false
-
-function Main.markDataDirty()
-        Main.dataDirty = true
-end
-
-function Main.refreshData(force)
-        if Main.refreshBusy then return end
-        Main.refreshBusy = true
-        local ok, err = pcall(function()
-                Profile.trackMoney()
-                if force then Main.dataDirty = true end
-                if Main.dataDirty then
-                        Main.dataDirty = false
-                        updateDashboardText()
-                        updateVehicleStatus()
-                        updateTrackerStatus()
-                end
-        end)
-        Main.refreshBusy = false
-        if not ok then v3Warn("refreshData", err) end
-end
-
-function Main.heartbeat(dt)
-        if LOOPS_STOP or not alive then return end
-        local timers = Main.timers
-        timers.clock = timers.clock + dt
-        timers.data = timers.data + dt
-        timers.scan = timers.scan + dt
-        timers.esp = timers.esp + dt
-
-        if timers.data >= 2 then
-                timers.data = 0
-                Main.refreshData(true)
-        end
-
-        -- Event signals maintain the registry; this low-frequency reconciliation
-        -- catches missed tag events without the previous overlapping scan paths.
-        if timers.scan >= 3 then
-                timers.scan = 0
-                local shouldScan = CONFIG.notifEnabled == true
-                        or CONFIG.espGlobal == true
-                        or Shell.open == true
-                if shouldScan then
-                        local ok, err = pcall(function() LiveV.rescan() end)
-                        if not ok then v3Warn("vehicle reconciliation", err) end
-                        Main.dataDirty = true
-                end
-        end
-
-        if timers.esp >= 0.5 then
-                timers.esp = 0
-                if CONFIG.espGlobal == true or next(ESPSys.track) ~= nil then
-                        local ok, err = pcall(function() ESPSys.update() end)
-                        if not ok then v3Warn("ESP update", err) end
-                end
-        end
-end
-
-function Main.bindEvents()
-        if Main.eventsBound then return end
-        Main.eventsBound = true
-
-        bind(CollectionService:GetInstanceAddedSignal("JunkVehicle"):Connect(function(model)
-                task.delay(0.35, function()
-                        if alive and model and model.Parent then
-                                local ok, err = pcall(function() LiveV.register(model, true) end)
-                                if not ok then v3Warn("vehicle added event", err) end
-                                Main.dataDirty = true
-                        end
-                end)
-        end))
-
-        bind(CollectionService:GetInstanceRemovedSignal("JunkVehicle"):Connect(function(model)
-                local ok, err = pcall(function() LiveV.unregister(model) end)
-                if not ok then v3Warn("vehicle removed event", err) end
-                Main.dataDirty = true
-        end))
-
-        bind(Players.LocalPlayer.CharacterAdded:Connect(function()
-                task.delay(0.5, function()
-                        if alive and Main.ensureTool then Main.ensureTool() end
-                end)
-        end))
-
-        bind(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-                if gameProcessed then return end
-                if input.KeyCode == Enum.KeyCode.P and LucidWindow then
-                        pcall(function() LucidWindow:Minimize() end)
-                elseif input.KeyCode == Enum.KeyCode.Escape and LucidWindow then
-                        -- Escape minimizes rather than destroying the running tracker.
-                        pcall(function() LucidWindow:Minimize() end)
-                end
-        end))
-
-        bind(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-                if LucidUI and type(LucidUI.SetUIScale) == "function" then
-                        pcall(function() LucidUI:SetUIScale(nil) end)
-                end
-        end))
-end
-
-function Main.rebuildUI()
-        safeNotify("Settings updated", "Some visual preferences take effect after re-execution.", "info", 3)
-end
-
-function Shell.isOpen()
-        return alive == true and LucidWindow ~= nil
-end
-
-function Shell.show()
-        Shell.open = true
-end
-
-function Shell.close()
-        if LucidWindow then
-                pcall(function() LucidWindow:Minimize() end)
-        end
-        Shell.open = false
-end
-
-function Shell.toggle()
-        if LucidWindow then
-                pcall(function() LucidWindow:Minimize() end)
-        end
-end
-
-function Shell.go(pageId)
-        Shell.activePage = pageId
-end
-
-function Comp.createToast(message, toastType)
-        local variants = {success = "success", error = "error", warning = "warn", info = "info"}
-        safeNotify("ZENX", message, variants[toastType] or "info", 3)
-end
-
-function Main.toast(message, kind)
-        Comp.createToast(message, kind)
-end
-
-function Pages.refreshDashboard()
-        updateDashboardText()
-end
-
-function Pages.refreshTeleportStatuses()
-        updateVehicleStatus()
-end
-
-function Pages.refreshTrackerCounts()
-        updateTrackerStatus()
-end
-
-function Notif.push(info)
-        table.insert(Notif.HISTORY, 1, {
-                name = info.entry.name,
-                tier = info.tier,
-                location = info.location,
-                time = os.date("%H:%M:%S"),
-                image = info.entry.image,
-                order = Notif.count + 1,
-        })
-        if #Notif.HISTORY > 50 then table.remove(Notif.HISTORY, #Notif.HISTORY) end
-        if CONFIG.notifSound ~= false then Notif.playSound() end
-        Notif.count = Notif.count + 1
-
-        safeNotify(
-                "TIER " .. tostring(info.tier) .. " SPAWN DETECTED",
-                tostring(info.entry.name) .. "\n" .. tostring(info.location or "Unknown junkyard"),
-                "success",
-                tonumber(CONFIG.notifDuration) or 6
-        )
-
-        if LucidRefs.alertHistory then
-                local lines = {}
-                for i = 1, math.min(#Notif.HISTORY, 8) do
-                        local item = Notif.HISTORY[i]
-                        table.insert(lines, string.format("T%d · %s · %s", item.tier, item.name, item.time))
-                end
-                setText(LucidRefs.alertHistory, table.concat(lines, "\n"))
-        end
-end
-
--- BOOT
+--]] BOOT -------------------------------------------------------------------------------
 local function boot()
         Conf.load()
+        -- restore UI filter preferences persisted by the dropdowns
         Pages.teleportFilter.tier = tostring(CONFIG.teleTier or "all")
         Pages.teleportFilter.sort = tostring(CONFIG.teleSort or "tier")
-        if type(CONFIG.teleLocation) == "string" then
-                Pages.teleportFilter.location = CONFIG.teleLocation
-        end
+        local savedLoc = CONFIG.teleLocation
+        if type(savedLoc) == "string" then Pages.teleportFilter.location = savedLoc end
 
+        -- register pages
+        table.insert(Shell.PAGE_DEFS, {id = "dashboard", title = "Dashboard", icon = "⌂", build = Pages.buildDashboard})
+        table.insert(Shell.PAGE_DEFS, {id = "teleport", title = "Teleport", icon = "↗", build = Pages.buildTeleport, rebuild = false})
+        table.insert(Shell.PAGE_DEFS, {id = "tracker", title = "Tracker", icon = "◎", build = Pages.buildTracker})
+        table.insert(Shell.PAGE_DEFS, {id = "notifier", title = "Notifier", icon = "◉", build = Pages.buildNotifier})
+        table.insert(Shell.PAGE_DEFS, {id = "settings", title = "Settings", icon = "⚙", build = Pages.buildSettings})
+
+        -- data layer first: profile replica binds fire immediately when already loaded
         Profile.connect()
+
+        -- baseline scan BEFORE the UI build so the live-stock teleport grid
+        -- has the real world set on first paint (no notifying on baseline)
         LiveV.rescan()
 
-        if not buildLucidUI() then
-                -- No silent fallback to a different library. Keep the reason visible.
-                warn("[ZENX V3] LucidUI could not initialize. No alternate UI library was loaded.")
-                cleanup()
-                return
-        end
-
+        Shell.build()
+        Shell.checkViewport()
         Main.bindEvents()
         Main.ensureTool()
 
@@ -5029,19 +4480,16 @@ local function boot()
         end))
 
         Shell.show()
-        task.delay(0.8, function()
+        task.delay(0.6, function()
                 if alive then
-                        local count = 0
-                        for _ in pairs(LiveV.tracked) do count = count + 1 end
-                        safeNotify("ZENX V3 READY",
-                                tostring(count) .. " tagged vehicles currently tracked · OBSIDIAN GLASS",
-                                "success", 4)
-                        Main.dataDirty = true
+                        local n = 0
+                        for _ in pairs(LiveV.tracked) do n = n + 1 end
+                        Comp.createToast(("Car Tracker ready · %d junk vehicles live · press P"):format(n), "success")
                 end
         end)
 end
 
 boot()
 
--- ZENX V3: original data modules retained; WindUI presentation removed.
--- Re-execution cleanup remains registered through __ZENX_CAR_TRACKER_CLEANUP.
+-- Re-execute safety: if the executor reloads this file, the old copy cleans itself.
+-- (guard registered above as genv.__ZENX_CAR_TRACKER_CLEANUP)
