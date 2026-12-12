@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.3.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.4.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -40,12 +40,9 @@
  tracked and disconnected on cleanup. Press P / RightShift to toggle,
  Escape closes. Tool "Car Tracker" appears in your Backpack.
 
- v2.1: header MINIMIZE button collapses the hub into a floating pill
-       (tap it or press P to expand); the window is draggable by its header;
- v2.2: the minimized pill is DRAGGABLE (position saved across sessions);
-       vehicle card images get a bright showcase panel (bigger + brightened);
-       header/stat-card proportions fixed; search debounce no longer drops
-       keystrokes; UI rebuild no longer leaves a dead pill/toast stack.
+ v2.4: mobile-first glass shell; compact profile/cash/XP header; portrait
+       bottom dock with gesture-safe padding; landscape 70px navigation rail;
+       no desktop window controls; single accent and consistent hairline strokes.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -111,7 +108,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.3.0"
+local VERSION   = "2.4.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 
@@ -158,8 +155,9 @@ end
 local CONFIG_DEFAULT = {
         -- interface
         uiScale         = 1,
-        accent          = "orange",   -- orange | silver | crimson
-        blurEnabled     = false, -- optional; disabled by default for mobile performance
+        accent          = "orange",   -- fixed Signal Orange theme accent
+        uiThemeVersion  = 2,
+        blurEnabled     = true, -- native Roblox BlurEffect used as the glass backdrop
         animations      = true,
         sidebarCollapsed= false,
         -- esp / tracker
@@ -223,9 +221,12 @@ function Conf.load()
                         local raw = readfile(CONFIG_FILE)
                         local decoded = HttpService:JSONDecode(raw)
                         if type(decoded) == "table" then
+                                local legacyGlassTheme = (tonumber(decoded.uiThemeVersion) or 0) < 2
                                 Conf.merge(CONFIG, decoded)
+                                if legacyGlassTheme then CONFIG.blurEnabled = true end
+                                CONFIG.uiThemeVersion = 2
                                 -- sanitize critical numeric ranges
-                                CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.25)
+                                CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.0)
                                 CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 5000)
                                 CONFIG.espMaxLabels  = math.clamp(tonumber(CONFIG.espMaxLabels) or 30, 5, 100)
                                 CONFIG.notifDuration = math.clamp(tonumber(CONFIG.notifDuration) or 6, 2, 20)
@@ -245,6 +246,7 @@ function Conf.load()
                         end
                 end)
         end
+        CONFIG.accent = "orange"
 end
 
 function Conf.reset()
@@ -1074,30 +1076,27 @@ function LiveV.teleportTo(entry)
 end
 --]] THEME -----------------------------------------------------------------------
 Comp.T = {
-        -- Smoked graphite surfaces with restrained metallic depth.
-        BG        = Color3.fromRGB(8, 10, 12),
-        BG2       = Color3.fromRGB(12, 14, 17),
-        SURFACE   = Color3.fromRGB(16, 19, 23),
-        CARD      = Color3.fromRGB(20, 23, 27),
-        CARD_H    = Color3.fromRGB(28, 32, 37),
-        STROKE    = Color3.fromRGB(55, 61, 68),
-        SHOWCASE  = Color3.fromRGB(31, 35, 40),
-        TEXT      = Color3.fromRGB(243, 245, 247),
-        MUTED     = Color3.fromRGB(159, 167, 176),
-        FAINT     = Color3.fromRGB(111, 120, 130),
-        GOOD      = Color3.fromRGB(87, 194, 145),
-        BAD       = Color3.fromRGB(226, 103, 99),
-        WARN      = Color3.fromRGB(231, 170, 83),
+        -- Strict dark-glass palette: black / charcoal / silver / white / signal orange.
+        BG        = Color3.fromRGB(10, 10, 10),
+        BG2       = Color3.fromRGB(14, 14, 14),
+        SURFACE   = Color3.fromRGB(20, 20, 20),
+        CARD      = Color3.fromRGB(25, 25, 25),
+        CARD_H    = Color3.fromRGB(34, 34, 34),
+        STROKE    = Color3.fromRGB(255, 255, 255),
+        SHOWCASE  = Color3.fromRGB(29, 29, 29),
+        TEXT      = Color3.fromRGB(255, 255, 255),
+        MUTED     = Color3.fromRGB(209, 213, 219),
+        FAINT     = Color3.fromRGB(156, 163, 175),
+        GOOD      = Color3.fromRGB(74, 222, 128),
+        BAD       = Color3.fromRGB(248, 113, 113),
+        WARN      = Color3.fromRGB(251, 146, 60),
         WHITE     = Color3.fromRGB(255, 255, 255),
         ACCENTS = {
-                orange = {Color3.fromRGB(242, 138, 50), Color3.fromRGB(255, 173, 91)},
-                silver = {Color3.fromRGB(174, 184, 194), Color3.fromRGB(224, 229, 234)},
-                crimson = {Color3.fromRGB(207, 75, 78), Color3.fromRGB(240, 112, 112)},
+                orange = {Color3.fromRGB(255, 123, 0), Color3.fromRGB(255, 147, 45)},
         },
 }
 function Comp.accent()
-        local a = Comp.T.ACCENTS[CONFIG.accent] or Comp.T.ACCENTS.orange
-        return a[1], a[2]
+        return Comp.T.ACCENTS.orange[1], Comp.T.ACCENTS.orange[2]
 end
 
 -- Instance construction helpers -------------------------------------------------
@@ -1114,10 +1113,12 @@ end
 function Comp.corner(r, parent)
         return Comp.mk("UICorner", {CornerRadius = UDim.new(0, r or 10)}, parent)
 end
-function Comp.stroke(color, transparency, thickness, parent)
+function Comp.stroke(color, opacity, thickness, parent)
+        -- opacity is intentionally low (roughly 0.10–0.30) for a hairline glass stroke.
+        local alpha = math.clamp(tonumber(opacity) or 0.12, 0, 1)
         return Comp.mk("UIStroke", {
                 Color = color or Comp.T.STROKE,
-                Transparency = transparency or 0,
+                Transparency = 1 - alpha,
                 Thickness = thickness or 1,
                 ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
         }, parent)
@@ -1185,6 +1186,7 @@ function Comp.createCard(parent, height, order)
         local card = Comp.mk("Frame", {
                 Name = "Card",
                 BackgroundColor3 = Comp.T.CARD,
+                BackgroundTransparency = 0.08,
                 BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, height),
                 LayoutOrder = order or 0,
@@ -1204,13 +1206,13 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
                 LayoutOrder = order or 0,
         }, parent)
         local bar = Comp.mk("Frame", {
-                BackgroundColor3 = Comp.accent(),
-                Size = UDim2.new(0, 4, 0, subtitle and 26 or 18),
+                BackgroundColor3 = Comp.T.MUTED,
+                BackgroundTransparency = 0.25,
+                Size = UDim2.new(0, 2, 0, subtitle and 26 or 18),
                 Position = UDim2.new(0, 0, 0, 3),
                 BorderSizePixel = 0,
         }, head)
         Comp.corner(2, bar)
-        Comp.gradient(Comp.accent(), Comp.accent2(), 90, bar)
         Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
@@ -1260,14 +1262,14 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
                 BorderSizePixel = 0,
         }, card)
         Comp.corner(12, iconBox)
-        Comp.gradient(Comp.accent(), Comp.T.CARD_H, 135, iconBox)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, iconBox)
         Comp.mk("TextLabel", {
                 Name = "IconGlyph",
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 1, 0),
                 Font = Enum.Font.GothamBold,
                 Text = icon or "*",
-                TextColor3 = Comp.T.WHITE,
+                TextColor3 = Comp.T.MUTED,
                 TextSize = 20,
         }, iconBox)
 
@@ -1330,22 +1332,27 @@ end
 
 -- createToggle(parent, key, title, description) -> handle
 function Comp.createToggle(parent, key, title, description)
-        local row = Comp.mk("Frame", {
+        -- The whole setting row is a TextButton, so title, subtitle, empty space,
+        -- and the visual switch all share one forgiving mobile tap target.
+        local row = Comp.mk("TextButton", {
                 Name = "Toggle_" .. key,
+                AutoButtonColor = false,
+                Text = "",
                 BackgroundColor3 = Comp.T.CARD,
+                BackgroundTransparency = 0.04,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, description and 62 or 50),
+                Size = UDim2.new(1, 0, 0, description and 68 or 54),
                 LayoutOrder = 0,
         }, parent)
-        Comp.corner(10, row)
-        Comp.stroke(Comp.T.STROKE, 0.25, 1, row)
+        Comp.corner(12, row)
+        Comp.stroke(Comp.T.STROKE, 0.10, 1, row)
         Comp.padding(12, row)
 
-        Comp.mk("TextLabel", {
+        local titleLabel = Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
-                Size = UDim2.new(1, -74, 0, 16),
-                Position = UDim2.new(0, 0, 0, description and 12 or 0),
+                Size = UDim2.new(1, -82, 0, 19),
+                Position = UDim2.new(0, 0, 0, description and 8 or 5),
                 Font = Enum.Font.GothamMedium,
                 Text = title,
                 TextColor3 = Comp.T.TEXT,
@@ -1356,58 +1363,59 @@ function Comp.createToggle(parent, key, title, description)
                 Comp.mk("TextLabel", {
                         Name = "Description",
                         BackgroundTransparency = 1,
-                        Position = UDim2.new(0, 0, 0, 30),
-                        Size = UDim2.new(1, -74, 0, 26),
+                        Position = UDim2.new(0, 0, 0, 31),
+                        Size = UDim2.new(1, -82, 0, 25),
                         Font = Enum.Font.Gotham,
                         Text = description,
                         TextColor3 = Comp.T.MUTED,
                         TextSize = 11,
                         TextXAlignment = Enum.TextXAlignment.Left,
                         TextWrapped = true,
+                        TextYAlignment = Enum.TextYAlignment.Top,
                 }, row)
         end
 
-        local pill = Comp.mk("TextButton", {
+        -- Decorative switch: the parent row owns all click/touch input.
+        local pill = Comp.mk("Frame", {
                 Name = "Pill",
-                AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
                 BorderSizePixel = 0,
-                Position = UDim2.new(1, -48, 0, description and 19 or 13),
-                Size = UDim2.new(0, 44, 0, 24),
-                Text = "",
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -1, 0.5, 0),
+                Size = UDim2.new(0, 48, 0, 26),
         }, row)
-        Comp.corner(12, pill)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, pill)
+        Comp.corner(13, pill)
+        Comp.stroke(Comp.T.STROKE, 0.12, 1, pill)
         local knob = Comp.mk("Frame", {
                 Name = "Knob",
-                BackgroundColor3 = Comp.T.FAINT,
+                BackgroundColor3 = Comp.T.MUTED,
                 BorderSizePixel = 0,
-                Size = UDim2.new(0, 18, 0, 18),
+                Size = UDim2.new(0, 20, 0, 20),
                 Position = UDim2.new(0, 3, 0, 3),
         }, pill)
-        Comp.corner(9, knob)
+        Comp.corner(10, knob)
 
         local handle = {}
         local function render()
                 local on = CONFIG[key] == true
                 pill.BackgroundColor3 = on and Comp.accent() or Comp.T.CARD_H
-                knob.BackgroundColor3 = on and Comp.T.WHITE or Comp.T.FAINT
-                knob.Position = UDim2.new(on and 1 or 0, on and -21 or 3, 0, 3)
+                knob.BackgroundColor3 = on and Comp.T.WHITE or Comp.T.MUTED
+                knob.Position = UDim2.new(on and 1 or 0, on and -23 or 3, 0, 3)
         end
-        render()
-        handle.render = render
-
-        pill.MouseButton1Click:Connect(function()
+        local function toggle()
                 local on = not (CONFIG[key] == true)
                 Comp.set(key, on)
                 render()
                 if CONFIG.animations then
-                        local tw = TweenService:Create(knob, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-                                {Position = UDim2.new(on and 1 or 0, on and -21 or 3, 0, 3)})
+                        local tw = TweenService:Create(knob,
+                                TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+                                {Position = UDim2.new(on and 1 or 0, on and -23 or 3, 0, 3)})
                         tw:Play()
                 end
-        end)
-        -- keep multiple instances of the same key in sync
+        end
+        render()
+        handle.render = render
+        row.MouseButton1Click:Connect(toggle)
         Comp.onConfigChanged(key, render, row:GetFullName() .. "|toggle")
         handle.row = row
         handle.set = render
@@ -1634,89 +1642,72 @@ function Comp.createDropdown(parent, key, options, title, callback)
 end
 
 -- createNavigationButton(parent, page) -> handle
-function Comp.createNavigationButton(parent, page)
+function Comp.createNavigationButton(parent, page, variant)
+        local isRail = variant == "rail"
         local btn = Comp.mk("TextButton", {
-                Name = "Nav_" .. page.id,
+                Name = "Nav_" .. page.id .. "_" .. tostring(variant or "dock"),
                 AutoButtonColor = false,
-                BackgroundColor3 = Comp.T.CARD,
+                BackgroundColor3 = Comp.accent(),
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 1, 0),
+                Size = isRail and UDim2.fromOffset(48, 48) or UDim2.new(1, 0, 1, 0),
                 Text = "",
         }, parent)
         Comp.corner(12, btn)
-
-        local activeSurface = Comp.mk("Frame", {
-                Name = "ActiveSurface",
-                BackgroundColor3 = Comp.accent(),
-                BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 1, 0),
-        }, btn)
-        Comp.corner(12, activeSurface)
-
-        local indicator = Comp.mk("Frame", {
-                Name = "ActiveIndicator",
-                BackgroundColor3 = Comp.accent(),
-                BorderSizePixel = 0,
-                AnchorPoint = Vector2.new(0.5, 0),
-                Position = UDim2.new(0.5, 0, 0, 0),
-                Size = UDim2.new(0, 22, 0, 2),
-                BackgroundTransparency = 1,
-        }, btn)
-        Comp.corner(2, indicator)
+        local border = Comp.stroke(Comp.accent(), 0.40, 1, btn)
+        border.Enabled = false
 
         local iconLabel = Comp.mk("TextLabel", {
                 Name = "Icon",
                 BackgroundTransparency = 1,
                 AnchorPoint = Vector2.new(0.5, 0),
-                Position = UDim2.new(0.5, 0, 0, 7),
-                Size = UDim2.new(1, -8, 0, 20),
+                Position = UDim2.new(0.5, 0, 0, isRail and 4 or 4),
+                Size = UDim2.new(1, -8, 0, isRail and 22 or 22),
                 Font = Enum.Font.GothamBold,
                 Text = page.icon or "•",
                 TextColor3 = Comp.T.MUTED,
-                TextSize = 16,
+                TextSize = isRail and 21 or 19,
                 TextXAlignment = Enum.TextXAlignment.Center,
         }, btn)
-
         local label = Comp.mk("TextLabel", {
                 Name = "Label",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 2, 0, 30),
+                AnchorPoint = Vector2.new(0.5, 0),
+                Position = UDim2.new(0.5, 0, 0, isRail and 27 or 26),
                 Size = UDim2.new(1, -4, 0, 14),
                 Font = Enum.Font.GothamMedium,
                 Text = string.upper(page.title or page.id),
                 TextColor3 = Comp.T.MUTED,
-                TextSize = 9,
+                TextSize = isRail and 8 or 9,
                 TextXAlignment = Enum.TextXAlignment.Center,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, btn)
+        local indicator = Comp.mk("Frame", {
+                Name = "ActiveDot",
+                BackgroundColor3 = Comp.accent(),
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 1),
+                Position = UDim2.new(0.5, 0, 1, isRail and -2 or -1),
+                Size = UDim2.fromOffset(5, 5),
+                BackgroundTransparency = 1,
+        }, btn)
+        Comp.corner(3, indicator)
 
         local handle = {
                 button = btn,
                 setActive = function(active)
-                        activeSurface.BackgroundTransparency = active and 0.84 or 1
-                        indicator.BackgroundTransparency = active and 0 or 1
+                        btn.BackgroundTransparency = active and (isRail and 0.84 or 1) or 1
+                        border.Enabled = active and isRail
                         iconLabel.TextColor3 = active and Comp.accent() or Comp.T.MUTED
-                        label.TextColor3 = active and Comp.T.TEXT or Comp.T.MUTED
+                        label.TextColor3 = active and Comp.accent() or Comp.T.MUTED
+                        indicator.BackgroundTransparency = active and 0 or 1
                 end,
                 setCollapsed = function() end,
         }
-        btn.MouseButton1Click:Connect(function()
-                Shell.go(page.id)
-        end)
-        btn.MouseEnter:Connect(function()
-                if Shell.activePage ~= page.id then
-                        activeSurface.BackgroundTransparency = 0.94
-                end
-        end)
-        btn.MouseLeave:Connect(function()
-                if Shell.activePage ~= page.id then
-                        activeSurface.BackgroundTransparency = 1
-                end
-        end)
+        btn.MouseButton1Click:Connect(function() Shell.go(page.id) end)
         return handle
 end
+
 -- createToast(message, type) — top-center stack in the overlay gui
 function Comp.createToast(message, toastType)
         if not (Shell.toastLayer and Shell.toastLayer.Parent) then return end
@@ -1916,8 +1907,8 @@ function Shell.pageScroll(parent)
                 AutomaticCanvasSize = Enum.AutomaticSize.Y,
                 ScrollingDirection = Enum.ScrollingDirection.Y,
                 ScrollBarThickness = 4,
-                ScrollBarImageColor3 = Comp.accent(),
-                ScrollBarImageTransparency = 0.4,
+                ScrollBarImageColor3 = Comp.T.FAINT,
+                ScrollBarImageTransparency = 0.35,
                 ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
         }, parent)
         local list = Comp.mk("UIListLayout", {
@@ -1929,7 +1920,7 @@ function Shell.pageScroll(parent)
 end
 
 function Shell.build()
-        -- rebuild-safe: wipe any previous copies of our overlay guis first
+        -- Rebuild-safe cleanup: only owned overlays are removed.
         pcall(function()
                 for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs", "ZCT_Mini"}) do
                         local old = PlayerGui:FindFirstChild(guiName)
@@ -1938,472 +1929,219 @@ function Shell.build()
         end)
         Shell.activePage = nil
         Shell.navButtons = {}
-        Shell.currentCollapsed = nil
+        Shell.currentCollapsed = false
+        Shell.pill = nil
+        Shell.miniGui = nil
 
-        -- overlay gui for toasts (works even when hub is closed)
+        -- Independent toast layer.
         local toastGui = Comp.mk("ScreenGui", {
-                Name = "ZCT_Toasts",
-                IgnoreGuiInset = true,
-                ResetOnSpawn = false,
-                ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-                DisplayOrder = 2000,
+                Name = "ZCT_Toasts", IgnoreGuiInset = true, ResetOnSpawn = false,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 2000,
         }, PlayerGui)
         Shell.toastGui = toastGui
         Shell.toastLayer = Comp.mk("Frame", {
-                Name = "Stack",
-                AnchorPoint = Vector2.new(0.5, 0),
-                Position = UDim2.new(0.5, 0, 0, 60),
-                Size = UDim2.new(0, 280, 0, 0),
-                AutomaticSize = Enum.AutomaticSize.Y,
-                BackgroundTransparency = 1,
+                Name = "Stack", AnchorPoint = Vector2.new(0.5, 0),
+                Position = UDim2.new(0.5, 0, 0, 60), Size = UDim2.new(0, 280, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
         }, toastGui)
-        local tl = Comp.mk("UIListLayout", {
-                Padding = UDim.new(0, 8),
-                SortOrder = Enum.SortOrder.LayoutOrder,
+        Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
                 VerticalAlignment = Enum.VerticalAlignment.Top,
         }, Shell.toastLayer)
-        tl.Parent = Shell.toastLayer
 
-        -- notification stack gui (used by the Notifier module)
+        -- Independent spawn-notification layer.
         local notifGui = Comp.mk("ScreenGui", {
-                Name = "ZCT_Notifs",
-                IgnoreGuiInset = true,
-                ResetOnSpawn = false,
-                ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-                DisplayOrder = 1900,
+                Name = "ZCT_Notifs", IgnoreGuiInset = true, ResetOnSpawn = false,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1900,
         }, PlayerGui)
         Shell.notifGui = notifGui
         Shell.notifStack = Comp.mk("Frame", {
-                Name = "Stack",
-                AnchorPoint = Vector2.new(1, 1),
+                Name = "Stack", AnchorPoint = Vector2.new(1, 1),
                 Position = UDim2.new(1, -18, 1, -18),
                 Size = UDim2.new(0, math.max(220, math.min(330, (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize.X or 360) - 24)), 0, 0),
-                AutomaticSize = Enum.AutomaticSize.Y,
-                BackgroundTransparency = 1,
+                AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
         }, notifGui)
-        local nl = Comp.mk("UIListLayout", {
-                Padding = UDim.new(0, 10),
-                SortOrder = Enum.SortOrder.LayoutOrder,
+        Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder,
                 VerticalAlignment = Enum.VerticalAlignment.Bottom,
         }, Shell.notifStack)
-        nl.Parent = Shell.notifStack
         Shell.applyNotifPosition()
 
-        -- minimized launcher pill (shown while the hub is minimized)
-        local miniGui = Comp.mk("ScreenGui", {
-                Name = "ZCT_Mini",
-                IgnoreGuiInset = true,
-                ResetOnSpawn = false,
-                ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-                DisplayOrder = 1500,
-        }, PlayerGui)
-        Shell.miniGui = miniGui
-        local pill = Comp.mk("TextButton", {
-                Name = "Pill",
-                AutoButtonColor = false,
-                AnchorPoint = Vector2.new(0, 1),
-                Position = UDim2.new(0, 18, 1, -18),
-                Size = UDim2.new(0, 168, 0, 48),
-                BackgroundColor3 = Comp.T.CARD,
-                BorderSizePixel = 0,
-                Text = "",
-                Visible = false,
-        }, miniGui)
-        local PILL_W, PILL_H = 168, 48
-        Comp.corner(14, pill)
-        -- NOTE: UIGradient multiplies BackgroundColor3, so gradients here are
-        -- white-based (lift) instead of dark-on-dark (which renders black)
-        Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(185, 185, 200), 115, pill)
-        Comp.stroke(Comp.accent(), 0.45, 1, pill)
-        Comp.hoverable(pill, Comp.T.CARD, Comp.T.CARD_H)
-        local pillMark = Comp.mk("Frame", {
-                Name = "Mark",
-                BackgroundColor3 = Comp.accent(),
-                Position = UDim2.new(0, 8, 0.5, -17),
-                Size = UDim2.new(0, 34, 0, 34),
-                BorderSizePixel = 0,
-        }, pill)
-        Comp.corner(10, pillMark)
-        Comp.gradient(Comp.accent(), Comp.accent2(), 135, pillMark)
-        Comp.mk("TextLabel", {
-                Name = "Monogram",
-                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
-                Font = Enum.Font.GothamBold, Text = "CT", TextColor3 = Comp.T.WHITE, TextSize = 13,
-        }, pillMark)
-        Comp.mk("TextLabel", {
-                Name = "PillLabel",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 52, 0, 9), Size = UDim2.new(1, -70, 0, 15),
-                Font = Enum.Font.GothamBold, Text = "ZENX",
-                TextColor3 = Comp.T.TEXT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        }, pill)
-        Comp.mk("TextLabel", {
-                Name = "PillSub",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 52, 0, 26), Size = UDim2.new(1, -70, 0, 12),
-                Font = Enum.Font.Gotham, Text = "drag to move · tap to open",
-                TextColor3 = Comp.T.MUTED, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        }, pill)
-        -- drag grip dots (right edge)
-        local grip = Comp.mk("Frame", {
-                Name = "Grip",
-                BackgroundTransparency = 1,
-                AnchorPoint = Vector2.new(1, 0.5),
-                Position = UDim2.new(1, -9, 0.5, 0),
-                Size = UDim2.new(0, 11, 0, 24),
-        }, pill)
-        for gy = 1, 3 do
-                for gx = 1, 2 do
-                        Comp.mk("Frame", {
-                                BackgroundColor3 = Comp.T.FAINT,
-                                BorderSizePixel = 0,
-                                Position = UDim2.new(0, (gx - 1) * 6 + 1, 0, (gy - 1) * 8 + 4),
-                                Size = UDim2.new(0, 3, 0, 3),
-                        }, grip)
-                end
-        end
-
-        -- ======================= DRAGGABLE MINIMIZED PILL =======================
-        -- mouse + touch drag; click vs drag disambiguated by a movement threshold;
-        -- position is clamped to the viewport and persisted across sessions.
-        local pillDrag = {active = false, moved = 0, start = nil, origin = nil, suppressClick = false}
-        local function pillViewport()
-                local cam = Workspace.CurrentCamera
-                return cam and cam.ViewportSize or Vector2.new(1280, 720)
-        end
-        local function clampPillPos(v2)
-                local vp = pillViewport()
-                return Vector2.new(
-                        math.clamp(v2.X, 8, math.max(8, vp.X - PILL_W - 8)),
-                        math.clamp(v2.Y, 8, math.max(8, vp.Y - PILL_H - 8)))
-        end
-        local function savePillPos()
-                local vp = pillViewport()
-                local ap = pill.AbsolutePosition
-                if ap.X == 0 and ap.Y == 0 then return end -- not laid out yet
-                CONFIG.pillX = math.clamp(ap.X / vp.X, 0, 1)
-                CONFIG.pillY = math.clamp(ap.Y / vp.Y, 0, 1)
-                Conf.save()
-        end
-        pill.InputBegan:Connect(function(io)
-                if io.UserInputType == Enum.UserInputType.MouseButton1
-                                or io.UserInputType == Enum.UserInputType.Touch then
-                        pillDrag.active = true
-                        pillDrag.moved = 0
-                        pillDrag.start = io.Position
-                        pillDrag.origin = Vector2.new(pill.AbsolutePosition.X, pill.AbsolutePosition.Y)
-                end
-        end)
-        pill.InputEnded:Connect(function(io)
-                if io.UserInputType == Enum.UserInputType.MouseButton1
-                                or io.UserInputType == Enum.UserInputType.Touch then
-                        if pillDrag.active and pillDrag.moved > 8 then
-                                pillDrag.suppressClick = true
-                                savePillPos()
-                        end
-                        pillDrag.active = false
-                end
-        end)
-        bindShell(UserInputService.InputChanged:Connect(function(io)
-                if pillDrag.active and (io.UserInputType == Enum.UserInputType.MouseMovement
-                                or io.UserInputType == Enum.UserInputType.Touch) then
-                        local d = io.Position - pillDrag.start
-                        pillDrag.moved = math.max(pillDrag.moved, d.Magnitude)
-                        local target = clampPillPos(pillDrag.origin + Vector2.new(d.X, d.Y))
-                        pill.AnchorPoint = Vector2.new(0, 0)
-                        pill.Position = UDim2.new(0, target.X, 0, target.Y)
-                end
-        end))
-        -- restore the saved pill position (clamped to the current viewport)
-        if type(CONFIG.pillX) == "number" and type(CONFIG.pillY) == "number" then
-                local vp = pillViewport()
-                local x = math.clamp(CONFIG.pillX * vp.X, 8, math.max(8, vp.X - PILL_W - 8))
-                local y = math.clamp(CONFIG.pillY * vp.Y, 8, math.max(8, vp.Y - PILL_H - 8))
-                pill.AnchorPoint = Vector2.new(0, 0)
-                pill.Position = UDim2.new(0, x, 0, y)
-        end
-        pill.MouseButton1Click:Connect(function()
-                if pillDrag.suppressClick then
-                        pillDrag.suppressClick = false
-                        return -- that was a drag release, not a tap
-                end
-                Shell.show()
-        end)
-        Shell.pill = pill
-
-        -- Main ZENX window: compact top rail, scrollable workspace, fixed thumb dock.
+        -- Main mobile-first glass container. Portrait uses bottom navigation;
+        -- landscape uses a 70px left rail with 54px controls (44px minimum target).
         local gui = Comp.mk("ScreenGui", {
-                Name = "ZCT_Hub",
-                IgnoreGuiInset = true,
-                ResetOnSpawn = false,
-                ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-                DisplayOrder = 1000,
+                Name = "ZCT_Hub", IgnoreGuiInset = true, ResetOnSpawn = false,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1000,
         }, PlayerGui)
         Shell.gui = gui
 
+        local camera = Workspace.CurrentCamera
+        local viewport = camera and camera.ViewportSize or Vector2.new(390, 844)
+        local rootWidth = math.min(420, math.max(260, viewport.X - 24))
+        local rootHeight = math.min(900, math.max(260, viewport.Y * 0.90))
         local root = Comp.mk("Frame", {
-                Name = "Root",
-                AnchorPoint = Vector2.new(0.5, 0.5),
+                Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5),
                 Position = UDim2.new(0.5, 0, 0.5, 0),
-                Size = UDim2.new(0.97, 0, 0.94, 0),
-                BackgroundColor3 = Comp.T.BG,
-                BorderSizePixel = 0,
-                ClipsDescendants = true,
+                Size = UDim2.fromOffset(rootWidth, rootHeight),
+                BackgroundColor3 = Comp.T.SURFACE, BackgroundTransparency = 0.14,
+                BorderSizePixel = 0, ClipsDescendants = true,
         }, gui)
         Shell.root = root
-        Comp.corner(20, root)
-        Comp.stroke(Comp.T.STROKE, 0.12, 1.2, root)
-        Comp.mk("UIScale", {Name = "Scale", Scale = CONFIG.uiScale or 1}, root)
+        Comp.corner(24, root)
+        Comp.stroke(Comp.T.STROKE, 0.12, 1, root)
+        Comp.mk("UIScale", {Name = "Scale", Scale = math.min(1, tonumber(CONFIG.uiScale) or 1)}, root)
         Shell.scale = root:FindFirstChild("Scale")
-        Comp.mk("UISizeConstraint", {
-                MinSize = Vector2.new(300, 360),
-                MaxSize = Vector2.new(980, 920),
-        }, root)
 
-        local topAccent = Comp.mk("Frame", {
-                Name = "TopAccent",
-                BackgroundColor3 = Comp.accent(),
-                BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 2),
-        }, root)
-        Comp.gradient(Comp.accent(), Comp.accent2(), 0, topAccent)
-
+        -- Header: identity/status on the left; current cash and XP on the right.
         local header = Comp.mk("Frame", {
-                Name = "Header",
-                BackgroundColor3 = Comp.T.SURFACE,
-                BackgroundTransparency = 0.08,
-                BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 2),
-                Size = UDim2.new(1, 0, 0, 62),
+                Name = "Header", BackgroundColor3 = Comp.T.BG2,
+                BackgroundTransparency = 0.12, BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 78),
         }, root)
+        Shell.header = header
         Comp.mk("Frame", {
-                Name = "HeaderDivider",
-                BackgroundColor3 = Comp.T.STROKE,
-                BackgroundTransparency = 0.35,
-                BorderSizePixel = 0,
-                Position = UDim2.new(0, 14, 1, -1),
-                Size = UDim2.new(1, -28, 0, 1),
+                Name = "HeaderDivider", BackgroundColor3 = Comp.T.STROKE,
+                BackgroundTransparency = 0.88, BorderSizePixel = 0,
+                Position = UDim2.new(0, 14, 1, -1), Size = UDim2.new(1, -28, 0, 1),
         }, header)
-
         local mark = Comp.mk("Frame", {
-                Name = "BrandMark",
-                BackgroundColor3 = Comp.accent(),
-                BorderSizePixel = 0,
-                Position = UDim2.new(0, 12, 0.5, -18),
-                Size = UDim2.new(0, 36, 0, 36),
+                Name = "BrandMark", BackgroundColor3 = Comp.accent(), BorderSizePixel = 0,
+                Position = UDim2.new(0, 12, 0.5, -18), Size = UDim2.fromOffset(36, 36),
         }, header)
-        Comp.corner(11, mark)
-        Comp.gradient(Comp.accent(), Comp.accent2(), 135, mark)
+        Comp.corner(10, mark)
         Comp.mk("TextLabel", {
-                Name = "Monogram",
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 1, 0),
-                Font = Enum.Font.GothamBlack,
-                Text = "Z",
-                TextColor3 = Comp.T.WHITE,
-                TextSize = 21,
+                Name = "Monogram", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+                Font = Enum.Font.GothamBlack, Text = "Z", TextColor3 = Comp.T.WHITE, TextSize = 21,
         }, mark)
-
         Comp.mk("TextLabel", {
-                Name = "Brand",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 58, 0, 10),
-                Size = UDim2.new(0, 120, 0, 22),
-                Font = Enum.Font.GothamBold,
-                Text = "ZENX",
-                TextColor3 = Comp.T.TEXT,
-                TextSize = 19,
-                TextXAlignment = Enum.TextXAlignment.Left,
+                Name = "Brand", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 58, 0, 14), Size = UDim2.new(0, 104, 0, 24),
+                Font = Enum.Font.GothamBold, Text = "ZENX", TextColor3 = Comp.T.TEXT,
+                TextSize = 20, TextXAlignment = Enum.TextXAlignment.Left,
         }, header)
-        local subtitle = Comp.mk("TextLabel", {
-                Name = "Subtitle",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 59, 0, 33),
-                Size = UDim2.new(0, 145, 0, 14),
-                Font = Enum.Font.GothamMedium,
-                Text = "VEHICLE INTELLIGENCE",
-                TextColor3 = Comp.T.MUTED,
-                TextSize = 8,
-                TextXAlignment = Enum.TextXAlignment.Left,
-        }, header)
-        Shell.xpChip = subtitle
-
         local status = Comp.mk("TextLabel", {
-                Name = "ProfileStatus",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 59, 0, 46),
-                Size = UDim2.new(0, 142, 0, 11),
-                Font = Enum.Font.Gotham,
-                Text = Profile.isConnected() and "● PROFILE CONNECTED" or "● WAITING FOR PROFILE",
+                Name = "ProfileStatus", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 59, 0, 41), Size = UDim2.new(0, 142, 0, 18),
+                Font = Enum.Font.GothamMedium,
+                Text = Profile.isConnected() and "● PROFILE CONNECTED" or "● CONNECTING PROFILE",
                 TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN,
-                TextSize = 8,
-                TextXAlignment = Enum.TextXAlignment.Left,
+                TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
         }, header)
         Shell.footerLive = status
 
-        local pageChip = Comp.mk("TextLabel", {
-                Name = "PageChip",
-                BackgroundTransparency = 1,
-                AnchorPoint = Vector2.new(1, 0.5),
-                Position = UDim2.new(1, -154, 0.5, 0),
-                Size = UDim2.new(0, 70, 0, 16),
-                Font = Enum.Font.GothamBold,
-                Text = "OVERVIEW",
-                TextColor3 = Comp.accent(),
-                TextSize = 8,
-                TextXAlignment = Enum.TextXAlignment.Right,
-                TextTruncate = Enum.TextTruncate.AtEnd,
+        local stats = Comp.mk("Frame", {
+                Name = "HeaderStats", BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+                Size = UDim2.new(0, 166, 0, 48),
         }, header)
-        Shell.pageChip = pageChip
-
-        local clock = Comp.mk("TextLabel", {
-                Name = "Clock",
-                BackgroundTransparency = 1,
-                AnchorPoint = Vector2.new(1, 0.5),
-                Position = UDim2.new(1, -224, 0.5, 0),
-                Size = UDim2.new(0, 54, 0, 16),
-                Font = Enum.Font.Code,
-                Text = "",
-                TextColor3 = Comp.T.FAINT,
-                TextSize = 9,
-                TextXAlignment = Enum.TextXAlignment.Right,
-        }, header)
-        Shell.clockLabel = clock
-
-        local function headerButton(name, glyph, rightOffset, color, callback)
-                local button = Comp.mk("TextButton", {
-                        Name = name,
-                        AutoButtonColor = false,
-                        AnchorPoint = Vector2.new(1, 0.5),
-                        BackgroundColor3 = Comp.T.CARD_H,
-                        BorderSizePixel = 0,
-                        Position = UDim2.new(1, -rightOffset, 0.5, 0),
-                        Size = UDim2.new(0, 34, 0, 34),
-                        Font = Enum.Font.GothamBold,
-                        Text = glyph,
-                        TextColor3 = color or Comp.T.TEXT,
-                        TextSize = 16,
-                }, header)
-                Comp.corner(10, button)
-                Comp.stroke(Comp.T.STROKE, 0.32, 1, button)
-                button.MouseButton1Click:Connect(callback)
-                return button
+        local function makeHeaderStat(name, title, value, xScale, width)
+                local block = Comp.mk("Frame", {
+                        Name = name, BackgroundTransparency = 1,
+                        Position = UDim2.new(xScale, 0, 0, 0), Size = UDim2.new(0, width, 1, 0),
+                }, stats)
+                Comp.mk("TextLabel", {
+                        Name = "Label", BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 0, 0, 2), Size = UDim2.new(1, 0, 0, 14),
+                        Font = Enum.Font.GothamBold, Text = title,
+                        TextColor3 = Comp.T.FAINT, TextSize = 9,
+                        TextXAlignment = Enum.TextXAlignment.Right,
+                }, block)
+                local valueLabel = Comp.mk("TextLabel", {
+                        Name = "Value", BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 0, 0, 19), Size = UDim2.new(1, 0, 0, 24),
+                        Font = Enum.Font.GothamBold, Text = value,
+                        TextColor3 = Comp.T.TEXT, TextSize = 12,
+                        TextXAlignment = Enum.TextXAlignment.Right,
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                }, block)
+                return valueLabel
+        end
+        Shell.moneyChip = makeHeaderStat("CashStat", "CASH", "UNAVAILABLE", 0, 82)
+        Shell.xpChip = makeHeaderStat("XPStat", "EXPERIENCE", "UNAVAILABLE", 0, 0)
+        -- Place the XP stat in the right half of the stats group.
+        local xpBlock = stats:FindFirstChild("XPStat")
+        if xpBlock then
+                xpBlock.Position = UDim2.new(0, 88, 0, 0)
+                xpBlock.Size = UDim2.new(0, 78, 1, 0)
         end
 
-        headerButton("Refresh", "↻", 132, Comp.T.TEXT, function()
-                Main.refreshData(true)
-                Main.toast("Profile and vehicle data refreshed", "success")
-        end)
-        headerButton("Minimize", "−", 88, Comp.T.TEXT, function()
-                Shell.minimize()
-        end)
-        headerButton("Close", "×", 44, Comp.T.BAD, function()
-                Shell.close()
-        end)
-
-        -- Drag only from non-control header regions; supports mouse and touch.
-        local function overHeaderControl(position)
-                for _, child in ipairs(header:GetChildren()) do
-                        if child:IsA("GuiButton") then
-                                local p, s = child.AbsolutePosition, child.AbsoluteSize
-                                if position.X >= p.X and position.X <= p.X + s.X
-                                        and position.Y >= p.Y and position.Y <= p.Y + s.Y then
-                                        return true
-                                end
-                        end
-                end
-                return false
-        end
-        local dragging, dragStart, dragOrigin = false, nil, nil
-        header.InputBegan:Connect(function(input)
-                if (input.UserInputType == Enum.UserInputType.MouseButton1
-                        or input.UserInputType == Enum.UserInputType.Touch)
-                        and not overHeaderControl(input.Position) then
-                        dragging = true
-                        dragStart = input.Position
-                        dragOrigin = root.Position
-                end
-        end)
-        header.InputEnded:Connect(function(input)
-                if input.UserInputType == Enum.UserInputType.MouseButton1
-                        or input.UserInputType == Enum.UserInputType.Touch then
-                        dragging = false
-                end
-        end)
-        bindShell(UserInputService.InputChanged:Connect(function(input)
-                if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-                        or input.UserInputType == Enum.UserInputType.Touch) then
-                        local delta = input.Position - dragStart
-                        root.Position = dragOrigin + UDim2.new(0, delta.X, 0, delta.Y)
-                end
-        end))
-
-        -- Workspace: page frames are built once; navigation controls visibility.
+        -- Scrollable pages are built once; page selection only switches visibility.
         local content = Comp.mk("Frame", {
-                Name = "Content",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 0, 0, 66),
-                Size = UDim2.new(1, 0, 1, -136),
+                Name = "Content", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 78), Size = UDim2.new(1, 0, 1, -160),
                 ClipsDescendants = true,
         }, root)
         Shell.content = content
-
         for i = 1, #Shell.PAGE_DEFS do
                 local def = Shell.PAGE_DEFS[i]
                 local page = Comp.mk("Frame", {
-                        Name = "Page_" .. def.id,
-                        BackgroundTransparency = 1,
-                        Size = UDim2.new(1, 0, 1, 0),
-                        Visible = false,
+                        Name = "Page_" .. def.id, BackgroundTransparency = 1,
+                        Size = UDim2.new(1, 0, 1, 0), Visible = false,
                 }, content)
                 def.frame = page
                 def.scroll = Shell.pageScroll(page)
                 def.build()
         end
 
+        -- Portrait bottom dock: 24px reserved at the bottom for gesture-safe padding.
         local navDock = Comp.mk("Frame", {
-                Name = "NavigationDock",
-                BackgroundColor3 = Comp.T.SURFACE,
-                BackgroundTransparency = 0.04,
-                BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 1, -68),
-                Size = UDim2.new(1, 0, 0, 68),
+                Name = "NavigationDock", BackgroundColor3 = Comp.T.BG2,
+                BackgroundTransparency = 0.10, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0),
+                Size = UDim2.new(1, 0, 0, 82),
         }, root)
         Shell.navDock = navDock
+        Comp.corner(20, navDock)
+        Comp.stroke(Comp.T.STROKE, 0.10, 1, navDock)
         Comp.mk("Frame", {
-                Name = "DockDivider",
-                BackgroundColor3 = Comp.T.STROKE,
-                BackgroundTransparency = 0.25,
-                BorderSizePixel = 0,
+                Name = "DockDivider", BackgroundColor3 = Comp.T.STROKE,
+                BackgroundTransparency = 0.88, BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, 1),
         }, navDock)
         local navHolder = Comp.mk("Frame", {
-                Name = "Nav",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 5),
-                Size = UDim2.new(1, -16, 1, -10),
+                Name = "Nav", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 5, 0, 4), Size = UDim2.new(1, -10, 0, 50),
         }, navDock)
         Shell.navHolder = navHolder
         local navGrid = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(1 / math.max(1, #Shell.PAGE_DEFS), -6, 1, 0),
-                CellPadding = UDim2.new(0, 6, 0, 0),
-                SortOrder = Enum.SortOrder.LayoutOrder,
+                CellSize = UDim2.new(1 / math.max(1, #Shell.PAGE_DEFS), -2, 0, 50),
+                CellPadding = UDim2.new(0, 2, 0, 0), SortOrder = Enum.SortOrder.LayoutOrder,
                 HorizontalAlignment = Enum.HorizontalAlignment.Center,
                 VerticalAlignment = Enum.VerticalAlignment.Center,
         }, navHolder)
         Shell.navGrid = navGrid
 
+        -- Landscape side rail; each control is 54x54 and centered in a 70px rail.
+        local sidebar = Comp.mk("Frame", {
+                Name = "NavigationRail", BackgroundColor3 = Comp.T.BG2,
+                BackgroundTransparency = 0.10, BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 78), Size = UDim2.new(0, 70, 1, -78),
+                Visible = false,
+        }, root)
+        Shell.sidebar = sidebar
+        Comp.mk("Frame", {
+                Name = "RailDivider", BackgroundColor3 = Comp.T.STROKE,
+                BackgroundTransparency = 0.88, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
+                Size = UDim2.new(0, 1, 1, 0),
+        }, sidebar)
+        local railHolder = Comp.mk("Frame", {
+                Name = "RailItems", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 8, 0, 10), Size = UDim2.new(1, -16, 1, -20),
+        }, sidebar)
+        Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+                HorizontalAlignment = Enum.HorizontalAlignment.Center,
+        }, railHolder)
         for i = 1, #Shell.PAGE_DEFS do
                 local def = Shell.PAGE_DEFS[i]
-                local handle = Comp.createNavigationButton(navHolder, def)
-                handle.navDef = def
-                handle.button.LayoutOrder = i
-                Shell.navButtons[def.id] = handle
+                local dockHandle = Comp.createNavigationButton(navHolder, def, "dock")
+                dockHandle.button.LayoutOrder = i
+                local railHandle = Comp.createNavigationButton(railHolder, def, "rail")
+                railHandle.button.LayoutOrder = i
+                Shell.navButtons[def.id] = {dock = dockHandle, rail = railHandle}
         end
 
-        Shell.currentCollapsed = false
         Shell.applyScale(CONFIG.uiScale)
         Shell.applyBlur(CONFIG.blurEnabled == true)
         Shell.go("dashboard")
@@ -2412,16 +2150,15 @@ function Shell.build()
 end
 
 function Comp.accent2()
-        local a = Comp.T.ACCENTS[CONFIG.accent] or Comp.T.ACCENTS.orange
-        return a[2]
+        return Comp.T.ACCENTS.orange[2]
 end
 
 function Shell.applyScale(v)
-        if Shell.scale then Shell.scale.Scale = v end
+        if Shell.scale then Shell.scale.Scale = math.clamp(tonumber(v) or 1, 0.75, 1) end
 end
 function Shell.applyCollapsed(_collapsed)
         -- Kept as a compatibility adapter for older saved configurations.
-        -- ZENX 2.3 uses a fixed bottom navigation dock on every viewport.
+        -- ZENX 2.4 selects a portrait dock or landscape rail automatically.
         Shell.currentCollapsed = false
 end
 function Shell.applyBlur(on)
@@ -2430,7 +2167,7 @@ function Shell.applyBlur(on)
                         local ok = pcall(function()
                                 Shell.blur = Instance.new("BlurEffect")
                                 Shell.blur.Name = "ZCT_Blur"
-                                Shell.blur.Size = 10
+                                Shell.blur.Size = 16
                                 Shell.blur.Enabled = false
                                 Shell.blur.Parent = game:GetService("Lighting")
                         end)
@@ -2459,15 +2196,6 @@ end
 function Shell.go(pageId)
         if Shell.activePage == pageId then return end
         Shell.activePage = pageId
-        if Shell.pageChip then
-                for i = 1, #Shell.PAGE_DEFS do
-                        local def = Shell.PAGE_DEFS[i]
-                        if def.id == pageId then
-                                Shell.pageChip.Text = string.upper(def.title or pageId)
-                                Shell.pageChip.TextColor3 = Comp.accent()
-                        end
-                end
-        end
         for i = 1, #Shell.PAGE_DEFS do
                 local def = Shell.PAGE_DEFS[i]
                 local active = def.id == pageId
@@ -2475,8 +2203,34 @@ function Shell.go(pageId)
                 if active and def.rebuild ~= false then
                         def.build()
                 end
-                local handle = Shell.navButtons[def.id]
-                if handle then handle.setActive(active) end
+                local handles = Shell.navButtons[def.id]
+                if handles then
+                        if handles.dock then handles.dock.setActive(active) end
+                        if handles.rail then handles.rail.setActive(active) end
+                end
+        end
+end
+
+function Shell.refreshHeaderStats()
+        if Shell.moneyChip then
+                local money = Profile.money()
+                Shell.moneyChip.Text = money and Utils.fmtMoney(money) or "UNAVAILABLE"
+                Shell.moneyChip.TextColor3 = money and Comp.T.TEXT or Comp.T.WARN
+        end
+        if Shell.xpChip then
+                local xp = Profile.xp()
+                local rank = Profile.rank()
+                if xp then
+                        Shell.xpChip.Text = Utils.fmtNum(xp) .. " XP"
+                elseif rank then
+                        Shell.xpChip.Text = "RANK " .. tostring(rank)
+                else
+                        Shell.xpChip.Text = "UNAVAILABLE"
+                end
+        end
+        if Shell.footerLive then
+                Shell.footerLive.Text = Profile.isConnected() and "● PROFILE CONNECTED" or "● CONNECTING PROFILE"
+                Shell.footerLive.TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN
         end
 end
 
@@ -2484,11 +2238,13 @@ function Shell.show()
         if not Shell.root then return end
         Shell.root.Visible = true
         Shell.open = true
-        if Shell.pill then Shell.pill.Visible = false end
         Shell.applyBlur(CONFIG.blurEnabled == true)
         if Shell.activePage and Shell.navButtons[Shell.activePage] then
-                Shell.navButtons[Shell.activePage].setActive(true)
+                local handles = Shell.navButtons[Shell.activePage]
+                if handles.dock then handles.dock.setActive(true) end
+                if handles.rail then handles.rail.setActive(true) end
         end
+        Shell.refreshHeaderStats()
         Main.refreshData(true)
 end
 function Shell.close()
@@ -2498,43 +2254,62 @@ function Shell.close()
         Shell.applyBlur(false)
 end
 function Shell.minimize()
-        if not Shell.root then return end
-        Shell.root.Visible = false
-        Shell.open = false
-        Shell.applyBlur(false)
-        if Shell.pill then Shell.pill.Visible = true end
-        Main.toast("Hub minimized — drag the pill anywhere, tap it to reopen", "info")
+        -- Compatibility adapter; the mobile interface has no desktop minimize control.
+        Shell.close()
 end
 function Shell.toggle()
         if Shell.isOpen() then Shell.close() else Shell.show() end
 end
 
--- responsive: auto-collapse on narrow screens
 function Shell.checkViewport()
         local cam = Workspace.CurrentCamera
-        if not cam then return end
+        if not cam or not Shell.root or not Shell.root.Parent then return end
         local viewport = cam.ViewportSize
-        if Shell.root and Shell.root.Parent then
-                -- Keep the window inside portrait and landscape safe areas.
-                local widthScale = viewport.X < 420 and 0.985 or 0.97
-                local heightScale = viewport.Y < 520 and 0.96 or 0.94
-                Shell.root.Size = UDim2.new(widthScale, 0, heightScale, 0)
+        local width = math.min(420, math.max(260, viewport.X - 24))
+        local height = math.min(900, math.max(260, viewport.Y * 0.90))
+        Shell.root.Size = UDim2.fromOffset(width, height)
+        Shell.root.Position = UDim2.new(0.5, 0, 0.5, 0)
+        local compactHeader = width < 350
+        local headerStats = Shell.header and Shell.header:FindFirstChild("HeaderStats")
+        if headerStats then
+                headerStats.Size = UDim2.new(0, compactHeader and 120 or 166, 0, 48)
+                local cashBlock = headerStats:FindFirstChild("CashStat")
+                local xpBlock = headerStats:FindFirstChild("XPStat")
+                if cashBlock then cashBlock.Size = UDim2.new(0, compactHeader and 60 or 82, 1, 0) end
+                if xpBlock then
+                        xpBlock.Position = UDim2.new(0, compactHeader and 64 or 88, 0, 0)
+                        xpBlock.Size = UDim2.new(0, compactHeader and 56 or 78, 1, 0)
+                end
         end
-        local compact = viewport.X < 460
-        local header = Shell.root and Shell.root:FindFirstChild("Header")
-        if header then
-                local brand = header:FindFirstChild("Brand")
-                if brand then brand.Size = UDim2.new(0, compact and 66 or 120, 0, 22) end
+        if Shell.header then
+                local brand = Shell.header:FindFirstChild("Brand")
+                local status = Shell.header:FindFirstChild("ProfileStatus")
+                if brand then brand.Size = UDim2.new(0, compactHeader and 66 or 104, 0, 24) end
+                if status then
+                        status.Size = UDim2.new(0, compactHeader and 68 or 142, 0, 18)
+                        status.TextSize = compactHeader and 8 or 10
+                end
         end
-        if Shell.xpChip then Shell.xpChip.Visible = not compact end
-        if Shell.footerLive then Shell.footerLive.Visible = not compact end
-        if Shell.pageChip then Shell.pageChip.Visible = viewport.X >= 520 end
-        if Shell.clockLabel then Shell.clockLabel.Visible = viewport.X >= 520 end
+
+        local useRail = viewport.X > viewport.Y
+        Shell.layoutMode = useRail and "rail" or "dock"
+        if Shell.navDock then Shell.navDock.Visible = not useRail end
+        if Shell.sidebar then Shell.sidebar.Visible = useRail end
+        if Shell.content then
+                if useRail then
+                        Shell.content.Position = UDim2.new(0, 70, 0, 78)
+                        Shell.content.Size = UDim2.new(1, -70, 1, -78)
+                else
+                        Shell.content.Position = UDim2.new(0, 0, 0, 78)
+                        Shell.content.Size = UDim2.new(1, 0, 1, -160)
+                end
+        end
         if Shell.navGrid and #Shell.PAGE_DEFS > 0 then
-                Shell.navGrid.CellSize = UDim2.new(1 / #Shell.PAGE_DEFS, -6, 1, 0)
+                Shell.navGrid.CellSize = UDim2.new(1 / #Shell.PAGE_DEFS, -2, 0, 50)
         end
         Shell.currentCollapsed = false
 end
+
 --]] FORMAT HELPERS --------------------------------------------------------------
 function Utils.fmtMoney(n)
         if type(n) ~= "number" then return "UNAVAILABLE" end
@@ -2593,10 +2368,10 @@ function Pages.buildDashboard()
                 Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0, 54, 0, 54),
         }, hero)
         Comp.corner(12, heroIcon)
-        Comp.gradient(Comp.accent(), Comp.accent2(), 135, heroIcon)
+        Comp.stroke(Comp.T.STROKE, 0.10, 1, heroIcon)
         Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
-                Font = Enum.Font.GothamBold, Text = "$", TextColor3 = Comp.T.WHITE, TextSize = 22,
+                Font = Enum.Font.GothamBold, Text = "$", TextColor3 = Comp.T.MUTED, TextSize = 22,
         }, heroIcon)
         Comp.mk("TextLabel", {
                 Name = "NWLabel",
@@ -2662,7 +2437,7 @@ function Pages.buildDashboard()
         -- ===== 2x2 stat grid =====
         local grid = Comp.mk("Frame", {
                 Name = "StatGrid", BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 220), LayoutOrder = nextOrder(),
+                Size = UDim2.new(1, 0, 0, 116), LayoutOrder = nextOrder(),
         }, scroll)
         local gl = Comp.mk("UIGridLayout", {
                 CellSize = UDim2.new(0.5, -6, 0, 104),
@@ -2671,10 +2446,8 @@ function Pages.buildDashboard()
         }, grid)
         gl.Parent = grid
 
-        local moneyCard = Comp.createStatCard(grid, "Current Money", "...", "auto-updates via profile replica", "$", 1)
-        local carsCard = Comp.createStatCard(grid, "Cars Owned", "...", "tap for the vehicle collection", "C", 2)
-        local garageCard = Comp.createStatCard(grid, "Garages Owned", "...", "tap for garage info", "G", 3)
-        local playCard = Comp.createStatCard(grid, "Playtime", "...", "server-reported total", "T", 4)
+        local moneyCard = Comp.createStatCard(grid, "Cash", "...", "current profile balance", "$", 1)
+        local carsCard = Comp.createStatCard(grid, "Cars Owned", "...", "tap to browse vehicle stock", "C", 2)
 
         moneyCard.setClick(function()
                 local m = Profile.money()
@@ -2687,7 +2460,7 @@ function Pages.buildDashboard()
                 }})
         end)
         carsCard.setClick(function() Shell.go("teleport") end)
-        garageCard.setClick(function()
+        local function showGarageInfo()
                 local owned = Profile.ownedGarages()
                 local rows = {}
                 if owned == nil then
@@ -2704,7 +2477,8 @@ function Pages.buildDashboard()
                 if cur then table.insert(rows, {label = "Currently inside", value = cur}) end
                 table.insert(rows, {label = "Extra slots bought", value = "see in-game garage PC"})
                 Comp.createModal(Shell.content, {title = "Garage Information", rows = rows})
-        end)
+        end
+
 
         -- ===== Featured cars =====
         Comp.createSectionHeader(scroll, "Featured Vehicles", "Your most valuable cars — live teleport", nextOrder())
@@ -2763,6 +2537,18 @@ function Pages.buildDashboard()
         local vSold = mini("Cars sold (lifetime)")
         local vStuds = mini("Studs driven (lifetime)")
         local vInWorld = mini("Vehicles in world now")
+        local vGarage = mini("Garages owned")
+        local vPlaytime = mini("Total playtime")
+        local garageInfoButton = Comp.mk("TextButton", {
+                Name = "GarageDetails", AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 38), Text = "GARAGE DETAILS",
+                Font = Enum.Font.GothamBold, TextColor3 = Comp.T.TEXT, TextSize = 11,
+                LayoutOrder = nextOrder(),
+        }, scroll)
+        Comp.corner(12, garageInfoButton)
+        Comp.stroke(Comp.T.STROKE, 0.10, 1, garageInfoButton)
+        garageInfoButton.MouseButton1Click:Connect(showGarageInfo)
 
         -- ===== refresh callback (reused by the 2s data loop) =====
         Pages.refreshDashboard = function()
@@ -2805,16 +2591,14 @@ function Pages.buildDashboard()
                         owned and Comp.T.TEXT or Comp.T.WARN)
                 local garages = Profile.ownedGarages()
                 if garages == nil then
-                        garageCard.setValue("UNAVAILABLE", Comp.T.WARN)
+                        vGarage.Text = "UNAVAILABLE"
                 else
                         local n = 0
                         for _ in ipairs(garages) do n = n + 1 end
-                        garageCard.setValue(tostring(n + 1), Comp.T.TEXT)
-                        garageCard.setDescription(tostring(n) .. " extra + starter garage")
+                        vGarage.Text = tostring(n + 1) .. " (incl. starter)"
                 end
                 local pt = Profile.playTime()
-                playCard.setValue(pt and Utils.fmtPlaytime(pt) or "UNAVAILABLE",
-                        pt and Comp.T.TEXT or Comp.T.WARN)
+                vPlaytime.Text = pt and Utils.fmtPlaytime(pt) or "UNAVAILABLE"
 
                 if owned then
                         local sum, most, cheap = 0, nil, nil
@@ -2843,21 +2627,7 @@ function Pages.buildDashboard()
                 for _ in pairs(LiveV.tracked) do n = n + 1 end
                 vInWorld.Text = tostring(n) .. " junk vehicles"
 
-                if Shell.xpChip then
-                        local xp = Profile.xp()
-                        local rank = Profile.rank()
-                        if rank then
-                                Shell.xpChip.Text = "RANK " .. tostring(rank) .. "  ·  " .. (xp and (Utils.fmtNum(xp) .. " XP") or "XP UNAVAILABLE")
-                        elseif xp then
-                                Shell.xpChip.Text = Utils.fmtNum(xp) .. " XP"
-                        else
-                                Shell.xpChip.Text = "XP UNAVAILABLE (no replicated source)"
-                        end
-                end
-                if Shell.footerLive then
-                        Shell.footerLive.Text = Profile.isConnected() and "● PROFILE CONNECTED" or "● WAITING FOR PROFILE"
-                        Shell.footerLive.TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN
-                end
+                Shell.refreshHeaderStats()
         end
         Pages.refreshDashboard()
 end
@@ -2906,10 +2676,10 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
         -- accent border on hover so cards feel interactive
         card.MouseEnter:Connect(function()
-                cardStroke.Color = Comp.accent(); cardStroke.Transparency = 0.3
+                cardStroke.Color = Comp.accent(); cardStroke.Transparency = 0.55
         end)
         card.MouseLeave:Connect(function()
-                cardStroke.Color = Comp.T.STROKE; cardStroke.Transparency = 0.25
+                cardStroke.Color = Comp.T.STROKE; cardStroke.Transparency = 0.75
         end)
 
         local tierColor = Cat.TIER_COLOR[entry.tier] or Comp.T.MUTED
@@ -3200,8 +2970,8 @@ function Pages.buildTeleport()
                 LayoutOrder = 3,
         }, scroll)
         local gl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(0, 258, 0, 262),
-                CellPadding = UDim2.new(0, 12, 0, 12),
+                CellSize = UDim2.new(1, -2, 0, 262),
+                CellPadding = UDim2.new(0, 0, 0, 12),
                 SortOrder = Enum.SortOrder.LayoutOrder,
                 HorizontalAlignment = Enum.HorizontalAlignment.Center,
         }, grid)
@@ -3349,14 +3119,52 @@ function Pages.rebuildTeleportGrid()
                         table.insert(Pages.vehicleCards, h)
                 end
                 if #list == 0 then
-                        Comp.mk("TextLabel", {
-                                Name = "Empty",
-                                BackgroundTransparency = 1,
-                                Size = UDim2.new(1, 0, 0, 40),
-                                Font = Enum.Font.Gotham, TextWrapped = true,
-                                Text = "No junkyard vehicles in the world right now — new spawns appear here instantly.",
-                                TextColor3 = Comp.T.FAINT, TextSize = 12,
+                        local empty = Comp.mk("Frame", {
+                                Name = "EmptyState", BackgroundColor3 = Comp.T.CARD,
+                                BackgroundTransparency = 0.04, BorderSizePixel = 0,
+                                Size = UDim2.new(1, -4, 0, 262),
                         }, Pages.teleGrid)
+                        Comp.corner(16, empty)
+                        Comp.stroke(Comp.T.STROKE, 0.10, 1, empty)
+                        local illustration = Comp.mk("Frame", {
+                                Name = "VehicleIllustration", BackgroundColor3 = Comp.T.CARD_H,
+                                AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 48),
+                                Size = UDim2.fromOffset(74, 48), BorderSizePixel = 0,
+                        }, empty)
+                        Comp.corner(14, illustration)
+                        Comp.mk("Frame", {
+                                Name = "CarBody", BackgroundColor3 = Comp.T.MUTED,
+                                Position = UDim2.new(0.5, -24, 0, 25),
+                                Size = UDim2.fromOffset(48, 11), BorderSizePixel = 0,
+                        }, illustration)
+                        local roof = Comp.mk("Frame", {
+                                Name = "CarRoof", BackgroundColor3 = Comp.T.MUTED,
+                                Position = UDim2.new(0.5, -15, 0, 17),
+                                Size = UDim2.fromOffset(30, 10), BorderSizePixel = 0,
+                        }, illustration)
+                        Comp.corner(4, roof)
+                        for wheelIndex = 1, 2 do
+                                local wheel = Comp.mk("Frame", {
+                                        Name = "Wheel" .. wheelIndex, BackgroundColor3 = Comp.T.BG,
+                                        Position = UDim2.new(0.5, wheelIndex == 1 and -17 or 9, 0, 32),
+                                        Size = UDim2.fromOffset(9, 9), BorderSizePixel = 0,
+                                }, illustration)
+                                Comp.corner(5, wheel)
+                        end
+                        Comp.mk("TextLabel", {
+                                Name = "EmptyTitle", BackgroundTransparency = 1,
+                                Position = UDim2.new(0, 12, 0, 112), Size = UDim2.new(1, -24, 0, 22),
+                                Font = Enum.Font.GothamBold, Text = "No vehicles found",
+                                TextColor3 = Comp.T.TEXT, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Center,
+                        }, empty)
+                        Comp.mk("TextLabel", {
+                                Name = "EmptyDescription", BackgroundTransparency = 1,
+                                Position = UDim2.new(0, 18, 0, 140), Size = UDim2.new(1, -36, 0, 54),
+                                Font = Enum.Font.Gotham, TextWrapped = true,
+                                Text = "No live junkyard stock is available right now. New spawns will appear here automatically.",
+                                TextColor3 = Comp.T.MUTED, TextSize = 11,
+                                TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Top,
+                        }, empty)
                 end
         end
         Pages.applyTeleportFilters()
@@ -3905,20 +3713,20 @@ function Pages.buildSettings()
                 if not c:IsA("UIListLayout") then c:Destroy() end
         end
 
-        Comp.createSectionHeader(scroll, "Appearance", "Smoked graphite · brushed silver · warm orange", 1)
-        local accentDD = Comp.createDropdown(scroll, "accent",
-                {{label = "Signal Orange", value = "orange"}, {label = "Brushed Silver", value = "silver"},
-                 {label = "Muted Crimson", value = "crimson"}},
-                "Accent")
-        accentDD.row.LayoutOrder = 2
-        if not Comp._accentHooked then
-                Comp._accentHooked = true
-                Comp.onConfigChanged("accent", function()
-                        Comp.createToast("Rebuilding interface with new accent...", "info")
-                        schedule(0.3, function() Main.rebuildUI() end)
-                end)
-        end
-        local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.75, 1.25, 0.05, "UI scale",
+        Comp.createSectionHeader(scroll, "Appearance", "Dark glass · charcoal · silver · signal orange", 1)
+        local themeCard = Comp.createCard(scroll, 58, 2)
+        local themeLabel = Comp.mk("TextLabel", {
+                BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18),
+                Font = Enum.Font.GothamBold, Text = "DARK GLASS / SIGNAL ORANGE",
+                TextColor3 = Comp.T.TEXT, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+        }, themeCard)
+        Comp.mk("TextLabel", {
+                BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 22),
+                Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.Gotham,
+                Text = "Accent is fixed to orange for consistent active states.",
+                TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        }, themeCard)
+        local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.75, 1.0, 0.05, "UI scale",
                 function(v) return string.format("%.2fx", v) end)
         scaleSlider.row.LayoutOrder = 3
         if not Pages._settingsHooks then
@@ -3926,7 +3734,7 @@ function Pages.buildSettings()
                 Comp.onConfigChanged("uiScale", function(v) Shell.applyScale(tonumber(v) or 1) end)
                 Comp.onConfigChanged("blurEnabled", function(v) Shell.applyBlur(v == true) end)
         end
-        Comp.createToggle(scroll, "blurEnabled", "Background blur", "Optional backdrop blur; disabled by default on mobile", 4)
+        Comp.createToggle(scroll, "blurEnabled", "Background blur", "Native Roblox blur behind the frosted glass overlay", 4)
                 .row.LayoutOrder = 4
         Comp.createToggle(scroll, "animations", "Animations", "Restrained transitions and notification feedback", 5)
                 .row.LayoutOrder = 5
@@ -3978,12 +3786,10 @@ function Pages.buildSettings()
                         },
                 })
         end)
-        mkBtn("CLOSE INTERFACE", false, function() Shell.close() end)
-        mkBtn("REOPEN WITH P KEY", false, function() Shell.close() end)
 
-        -- data source status card (honest transparency)
-        Comp.createSectionHeader(scroll, "Data Sources & Limitations", "What is real, and what needs the server", 15)
-        local srcCard = Comp.createCard(scroll, 190, 16)
+        -- Data-source statuses use a fixed right column for clean alignment.
+        Comp.createSectionHeader(scroll, "Data Sources & Limitations", "What is live, and what is not available client-side", 15)
+        local srcCard = Comp.createCard(scroll, 202, 16)
         local sources = {}
         table.insert(sources, {label = "Profile replica (money, net worth, owned cars, playtime)",
                 value = Profile.isConnected() and "LIVE" or "CONNECTING",
@@ -3998,20 +3804,38 @@ function Pages.buildSettings()
                 value = HAS_WRITEFILE and "SAVED" or "SESSION ONLY", color = HAS_WRITEFILE and Comp.T.GOOD or Comp.T.WARN})
         table.insert(sources, {label = "Lifetime money earned/spent, cars bought",
                 value = "UNAVAILABLE — server analytics only", color = Comp.T.WARN})
+        local sourceLayout = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+        }, srcCard)
         for i = 1, #sources do
                 local r = sources[i]
-                Comp.mk("TextLabel", {
-                        BackgroundTransparency = 1,
-                        Position = UDim2.new(0, 0, 0, (i - 1) * 26), Size = UDim2.new(0.62, 0, 0, 24),
-                        Font = Enum.Font.Gotham, Text = r.label, TextWrapped = true,
-                        TextColor3 = Comp.T.TEXT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                local row = Comp.mk("Frame", {
+                        Name = "SourceStatusRow", BackgroundTransparency = 1,
+                        Size = UDim2.new(1, 0, 0, 25), LayoutOrder = i,
                 }, srcCard)
                 Comp.mk("TextLabel", {
-                        BackgroundTransparency = 1,
-                        Position = UDim2.new(0.62, 0, 0, (i - 1) * 26), Size = UDim2.new(0.38, 0, 0, 24),
-                        Font = Enum.Font.GothamBold, Text = r.value, TextWrapped = true,
-                        TextColor3 = r.color, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right,
-                }, srcCard)
+                        Name = "SourceLabel", BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0.68, -6, 1, 0),
+                        Font = Enum.Font.Gotham, Text = r.label, TextWrapped = false,
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                        TextColor3 = Comp.T.MUTED, TextSize = 10,
+                        TextXAlignment = Enum.TextXAlignment.Left,
+                }, row)
+                local statusText = r.value
+                if string.find(statusText, "UNAVAILABLE", 1, true) then statusText = "UNAVAILABLE"
+                elseif string.find(statusText, "SESSION ONLY", 1, true) then statusText = "SESSION ONLY"
+                elseif string.find(statusText, "LIVE", 1, true) then statusText = "LIVE"
+                elseif string.find(statusText, "FALLBACK", 1, true) then statusText = "FALLBACK"
+                elseif string.find(statusText, "CONNECTING", 1, true) then statusText = "CONNECTING" end
+                Comp.mk("TextLabel", {
+                        Name = "SourceStatus", BackgroundTransparency = 1,
+                        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
+                        Size = UDim2.new(0.32, 0, 1, 0),
+                        Font = Enum.Font.GothamBold, Text = statusText, TextWrapped = false,
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                        TextColor3 = r.color, TextSize = 10,
+                        TextXAlignment = Enum.TextXAlignment.Right,
+                }, row)
         end
 end
 --]] BACKPACK TOOL INTEGRATION ------------------------------------------------------
@@ -4036,7 +3860,7 @@ function Main.ensureTool()
                 tool.Name = "Car Tracker"
                 tool.RequiresHandle = false
                 tool.CanBeDropped = false
-                tool.ToolTip = "ZENX Car Tracker — click to open the hub (or press P)"
+                tool.ToolTip = "ZENX Car Tracker — tap to open the mobile hub"
                 tool:SetAttribute("ZCT_Marker", true)
                 tool.TextureId = ""
                 tool.Activated:Connect(function()
@@ -4106,6 +3930,7 @@ end
 
 function Main.refreshData(force, skipWorldScan)
         Profile.trackMoney()
+        Shell.refreshHeaderStats()
         if not skipWorldScan then LiveV.rescan() end
         if force then Main.dataDirty = true end
         if Main.dataDirty then
@@ -4136,9 +3961,7 @@ function Main.heartbeat(dt)
 
         if T.clock >= 1 then
                 T.clock = 0
-                if Shell.isOpen() and Shell.clockLabel then
-                        Shell.clockLabel.Text = os.date("%H:%M:%S")
-                end
+                -- Reserved for future lightweight status refreshes; no clock clutter in the header.
         end
         if T.scan >= 1 then
                 T.scan = 0
@@ -4178,13 +4001,13 @@ function Main.rebuildUI()
         clearShellConnections()
         pcall(function()
                 if Shell.gui then Shell.gui:Destroy() end
-                if Shell.miniGui then Shell.miniGui:Destroy() end
                 if Shell.toastGui then Shell.toastGui:Destroy() end
                 if Shell.notifGui then Shell.notifGui:Destroy() end
         end)
         -- drop stale references so Shell.build() re-creates them cleanly
         -- (a destroyed pill/toast stack would otherwise stay invisible)
         Shell.pill = nil
+        Shell.miniGui = nil
         Shell.toastGui, Shell.toastLayer = nil, nil
         Shell.notifGui, Shell.notifStack = nil, nil
         -- config-change callbacks registered by page builders point at the OLD
@@ -4287,7 +4110,7 @@ local function boot()
                 if alive then
                         local n = 0
                         for _ in pairs(LiveV.tracked) do n = n + 1 end
-                        Comp.createToast(("Car Tracker ready · %d junk vehicles live · press P"):format(n), "success")
+                        Comp.createToast(("ZENX ready · %d live junk vehicles"):format(n), "success")
                 end
         end)
 end
