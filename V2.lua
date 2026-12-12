@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.5.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.6.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -46,6 +46,8 @@
  v2.5: wider 480px overlay cap; softer glass corners and hairline borders;
        dashboard analytics consolidated into a clean quick-stats list; removed
        collection value, vehicle extremes, and session earned/spent dashboard stats.
+ v2.6: expanded responsive overlay cap to 560px; moderately tightened spacing,
+       card heights, and internal padding while preserving readable type and touch targets.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -111,7 +113,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.5.0"
+local VERSION   = "2.6.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 
@@ -1196,7 +1198,7 @@ function Comp.createCard(parent, height, order)
         }, parent)
         Comp.corner(17, card)
         Comp.stroke(Comp.T.STROKE, 0.12, 1, card)
-        Comp.padding(12, card)
+        Comp.padding(11, card)
         return card
 end
 
@@ -1205,7 +1207,7 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
         local head = Comp.mk("Frame", {
                 Name = "SectionHeader",
                 BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, subtitle and 42 or 30),
+                Size = UDim2.new(1, 0, 0, subtitle and 40 or 28),
                 LayoutOrder = order or 0,
         }, parent)
         local bar = Comp.mk("Frame", {
@@ -1224,7 +1226,7 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
                 Font = Enum.Font.GothamBold,
                 Text = title,
                 TextColor3 = Comp.T.TEXT,
-                TextSize = 16,
+                TextSize = 15,
                 TextXAlignment = Enum.TextXAlignment.Left,
         }, head)
         if subtitle then
@@ -1249,7 +1251,7 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
                 Name = "StatCard",
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 104),
+                Size = UDim2.new(1, 0, 0, 98),
                 LayoutOrder = order or 0,
                 ClipsDescendants = true,
         }, parent)
@@ -1260,8 +1262,8 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
         local iconBox = Comp.mk("Frame", {
                 Name = "Icon",
                 BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0, 14, 0, 27),
-                Size = UDim2.new(0, 50, 0, 50),
+                Position = UDim2.new(0, 13, 0, 26),
+                Size = UDim2.new(0, 46, 0, 46),
                 BorderSizePixel = 0,
         }, card)
         Comp.corner(12, iconBox)
@@ -1279,8 +1281,8 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
         Comp.mk("TextLabel", {
                 Name = "Label",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 76, 0, 16),
-                Size = UDim2.new(1, -88, 0, 14),
+                Position = UDim2.new(0, 70, 0, 14),
+                Size = UDim2.new(1, -82, 0, 14),
                 Font = Enum.Font.Gotham,
                 Text = (label or "STAT"):upper(),
                 TextColor3 = Comp.T.MUTED,
@@ -1290,8 +1292,8 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
         local valueLabel = Comp.mk("TextLabel", {
                 Name = "Value",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 76, 0, 33),
-                Size = UDim2.new(1, -88, 0, 26),
+                Position = UDim2.new(0, 70, 0, 30),
+                Size = UDim2.new(1, -82, 0, 25),
                 Font = Enum.Font.GothamBold,
                 Text = value or "UNAVAILABLE",
                 TextColor3 = Comp.T.TEXT,
@@ -1302,8 +1304,8 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
         Comp.mk("TextLabel", {
                 Name = "Description",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 76, 0, 66),
-                Size = UDim2.new(1, -88, 0, 14),
+                Position = UDim2.new(0, 70, 0, 62),
+                Size = UDim2.new(1, -82, 0, 14),
                 Font = Enum.Font.Gotham,
                 Text = description or "",
                 TextColor3 = Comp.T.FAINT,
@@ -1344,18 +1346,18 @@ function Comp.createToggle(parent, key, title, description)
                 BackgroundColor3 = Comp.T.CARD,
                 BackgroundTransparency = 0.04,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, description and 68 or 54),
+                Size = UDim2.new(1, 0, 0, description and 64 or 50),
                 LayoutOrder = 0,
         }, parent)
         Comp.corner(12, row)
         Comp.stroke(Comp.T.STROKE, 0.10, 1, row)
-        Comp.padding(12, row)
+        Comp.padding(11, row)
 
         local titleLabel = Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, -82, 0, 19),
-                Position = UDim2.new(0, 0, 0, description and 8 or 5),
+                Position = UDim2.new(0, 0, 0, description and 7 or 4),
                 Font = Enum.Font.GothamMedium,
                 Text = title,
                 TextColor3 = Comp.T.TEXT,
@@ -1366,8 +1368,8 @@ function Comp.createToggle(parent, key, title, description)
                 Comp.mk("TextLabel", {
                         Name = "Description",
                         BackgroundTransparency = 1,
-                        Position = UDim2.new(0, 0, 0, 31),
-                        Size = UDim2.new(1, -82, 0, 25),
+                        Position = UDim2.new(0, 0, 0, 29),
+                        Size = UDim2.new(1, -82, 0, 24),
                         Font = Enum.Font.Gotham,
                         Text = description,
                         TextColor3 = Comp.T.MUTED,
@@ -1435,7 +1437,7 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
         }, parent)
         Comp.corner(10, row)
         Comp.stroke(Comp.T.STROKE, 0.25, 1, row)
-        Comp.padding(12, row)
+        Comp.padding(11, row)
 
         local value = tonumber(CONFIG[key]) or minimum
         if value < minimum then value = minimum end
@@ -1904,8 +1906,8 @@ function Shell.pageScroll(parent)
                 Name = "Scroll",
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 10, 0, 10),
-                Size = UDim2.new(1, -20, 1, -20),
+                Position = UDim2.new(0, 9, 0, 9),
+                Size = UDim2.new(1, -18, 1, -18),
                 CanvasSize = UDim2.new(0, 0, 0, 0),
                 AutomaticCanvasSize = Enum.AutomaticSize.Y,
                 ScrollingDirection = Enum.ScrollingDirection.Y,
@@ -1915,7 +1917,7 @@ function Shell.pageScroll(parent)
                 ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
         }, parent)
         local list = Comp.mk("UIListLayout", {
-                Padding = UDim.new(0, 12),
+                Padding = UDim.new(0, 10),
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, sf)
         list.Parent = sf
@@ -1980,7 +1982,7 @@ function Shell.build()
 
         local camera = Workspace.CurrentCamera
         local viewport = camera and camera.ViewportSize or Vector2.new(390, 844)
-        local rootWidth = math.min(480, math.max(260, viewport.X - 24))
+        local rootWidth = math.min(560, math.max(260, viewport.X - 24))
         local rootHeight = math.min(900, math.max(260, viewport.Y * 0.90))
         local root = Comp.mk("Frame", {
                 Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1990,7 +1992,7 @@ function Shell.build()
                 BorderSizePixel = 0, ClipsDescendants = true,
         }, gui)
         Shell.root = root
-        Comp.corner(26, root)
+        Comp.corner(28, root)
         Comp.stroke(Comp.T.STROKE, 0.10, 1, root)
         Comp.mk("UIScale", {Name = "Scale", Scale = math.min(1, tonumber(CONFIG.uiScale) or 1)}, root)
         Shell.scale = root:FindFirstChild("Scale")
@@ -2268,7 +2270,7 @@ function Shell.checkViewport()
         local cam = Workspace.CurrentCamera
         if not cam or not Shell.root or not Shell.root.Parent then return end
         local viewport = cam.ViewportSize
-        local width = math.min(480, math.max(260, viewport.X - 24))
+        local width = math.min(560, math.max(260, viewport.X - 24))
         local height = math.min(900, math.max(260, viewport.Y * 0.90))
         Shell.root.Size = UDim2.fromOffset(width, height)
         Shell.root.Position = UDim2.new(0.5, 0, 0.5, 0)
@@ -2363,12 +2365,12 @@ function Pages.buildDashboard()
         Comp.createSectionHeader(scroll, "Player Intelligence", "Server-authoritative profile replica", nextOrder())
 
         -- ===== Net worth hero =====
-        local hero = Comp.createCard(scroll, 120, nextOrder())
+        local hero = Comp.createCard(scroll, 112, nextOrder())
         hero.BackgroundTransparency = 0
         Comp.gradient(Comp.T.CARD, Comp.T.CARD_H, 115, hero)
         local heroIcon = Comp.mk("Frame", {
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0, 54, 0, 54),
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0, 50, 0, 50),
         }, hero)
         Comp.corner(12, heroIcon)
         Comp.stroke(Comp.T.STROKE, 0.10, 1, heroIcon)
@@ -2379,24 +2381,24 @@ function Pages.buildDashboard()
         Comp.mk("TextLabel", {
                 Name = "NWLabel",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 68, 0, -4),
-                Size = UDim2.new(1, -80, 0, 13),
+                Position = UDim2.new(0, 62, 0, -3),
+                Size = UDim2.new(1, -74, 0, 13),
                 Font = Enum.Font.Gotham, Text = "TOTAL NET WORTH",
                 TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         }, hero)
         local nwValue = Comp.mk("TextLabel", {
                 Name = "NWValue",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 68, 0, 10),
-                Size = UDim2.new(1, -80, 0, 34),
+                Position = UDim2.new(0, 62, 0, 9),
+                Size = UDim2.new(1, -74, 0, 34),
                 Font = Enum.Font.GothamBold, Text = "UNAVAILABLE",
                 TextColor3 = Comp.T.TEXT, TextSize = 28, TextXAlignment = Enum.TextXAlignment.Left,
         }, hero)
         local nwSub = Comp.mk("TextLabel", {
                 Name = "NWSub",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 68, 0, 48),
-                Size = UDim2.new(1, -170, 0, 14),
+                Position = UDim2.new(0, 62, 0, 45),
+                Size = UDim2.new(1, -158, 0, 14),
                 Font = Enum.Font.Gotham, Text = "",
                 TextColor3 = Comp.T.FAINT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
@@ -2440,11 +2442,11 @@ function Pages.buildDashboard()
         -- ===== 2x2 stat grid =====
         local grid = Comp.mk("Frame", {
                 Name = "StatGrid", BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 116), LayoutOrder = nextOrder(),
+                Size = UDim2.new(1, 0, 0, 108), LayoutOrder = nextOrder(),
         }, scroll)
         local gl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(0.5, -6, 0, 104),
-                CellPadding = UDim2.new(0, 12, 0, 12),
+                CellSize = UDim2.new(0.5, -5, 0, 98),
+                CellPadding = UDim2.new(0, 10, 0, 10),
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, grid)
         gl.Parent = grid
@@ -2488,8 +2490,8 @@ function Pages.buildDashboard()
                 LayoutOrder = nextOrder(),
         }, scroll)
         local fgl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(1, -2, 0, 262),
-                CellPadding = UDim2.new(0, 0, 0, 12),
+                CellSize = UDim2.new(1, -2, 0, 250),
+                CellPadding = UDim2.new(0, 0, 0, 10),
                 SortOrder = Enum.SortOrder.LayoutOrder,
                 HorizontalAlignment = Enum.HorizontalAlignment.Center,
         }, featGrid)
@@ -2517,7 +2519,7 @@ function Pages.buildDashboard()
                         Name = "StatRow_" .. tostring(index),
                         BackgroundTransparency = 1,
                         BorderSizePixel = 0,
-                        Size = UDim2.new(1, 0, 0, 38),
+                        Size = UDim2.new(1, 0, 0, 36),
                         LayoutOrder = index,
                 }, quickStats)
                 Comp.mk("TextLabel", {
@@ -2664,7 +2666,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 Name = "Vehicle_" .. tostring(order),
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Size = UDim2.new(0, 258, 0, 262),
+                Size = UDim2.new(0, 252, 0, 250),
                 LayoutOrder = order or 0,
                 ClipsDescendants = true,
         }, parent)
@@ -2687,7 +2689,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 BackgroundColor3 = Comp.T.SHOWCASE,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 8, 0, 8),
-                Size = UDim2.new(1, -16, 0, 148),
+                Size = UDim2.new(1, -16, 0, 140),
                 Image = entry.image and ("rbxassetid://" .. tostring(entry.image)) or "",
                 ImageColor3 = Color3.new(1.3, 1.26, 1.2),  -- brighten the dark catalog renders
                 ScaleType = Enum.ScaleType.Fit,
@@ -2967,8 +2969,8 @@ function Pages.buildTeleport()
                 LayoutOrder = 3,
         }, scroll)
         local gl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(1, -2, 0, 262),
-                CellPadding = UDim2.new(0, 0, 0, 12),
+                CellSize = UDim2.new(1, -2, 0, 250),
+                CellPadding = UDim2.new(0, 0, 0, 10),
                 SortOrder = Enum.SortOrder.LayoutOrder,
                 HorizontalAlignment = Enum.HorizontalAlignment.Center,
         }, grid)
@@ -3119,7 +3121,7 @@ function Pages.rebuildTeleportGrid()
                         local empty = Comp.mk("Frame", {
                                 Name = "EmptyState", BackgroundColor3 = Comp.T.CARD,
                                 BackgroundTransparency = 0.04, BorderSizePixel = 0,
-                                Size = UDim2.new(1, -4, 0, 262),
+                                Size = UDim2.new(1, -4, 0, 250),
                         }, Pages.teleGrid)
                         Comp.corner(16, empty)
                         Comp.stroke(Comp.T.STROKE, 0.10, 1, empty)
