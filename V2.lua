@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.4.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.5.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -43,6 +43,9 @@
  v2.4: mobile-first glass shell; compact profile/cash/XP header; portrait
        bottom dock with gesture-safe padding; landscape 70px navigation rail;
        no desktop window controls; single accent and consistent hairline strokes.
+ v2.5: wider 480px overlay cap; softer glass corners and hairline borders;
+       dashboard analytics consolidated into a clean quick-stats list; removed
+       collection value, vehicle extremes, and session earned/spent dashboard stats.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -108,7 +111,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.4.0"
+local VERSION   = "2.5.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 
@@ -1191,8 +1194,8 @@ function Comp.createCard(parent, height, order)
                 Size = UDim2.new(1, 0, 0, height),
                 LayoutOrder = order or 0,
         }, parent)
-        Comp.corner(14, card)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, card)
+        Comp.corner(17, card)
+        Comp.stroke(Comp.T.STROKE, 0.12, 1, card)
         Comp.padding(12, card)
         return card
 end
@@ -1250,8 +1253,8 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
                 LayoutOrder = order or 0,
                 ClipsDescendants = true,
         }, parent)
-        Comp.corner(14, card)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, card)
+        Comp.corner(17, card)
+        Comp.stroke(Comp.T.STROKE, 0.12, 1, card)
         Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
 
         local iconBox = Comp.mk("Frame", {
@@ -1977,7 +1980,7 @@ function Shell.build()
 
         local camera = Workspace.CurrentCamera
         local viewport = camera and camera.ViewportSize or Vector2.new(390, 844)
-        local rootWidth = math.min(420, math.max(260, viewport.X - 24))
+        local rootWidth = math.min(480, math.max(260, viewport.X - 24))
         local rootHeight = math.min(900, math.max(260, viewport.Y * 0.90))
         local root = Comp.mk("Frame", {
                 Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1987,8 +1990,8 @@ function Shell.build()
                 BorderSizePixel = 0, ClipsDescendants = true,
         }, gui)
         Shell.root = root
-        Comp.corner(24, root)
-        Comp.stroke(Comp.T.STROKE, 0.12, 1, root)
+        Comp.corner(26, root)
+        Comp.stroke(Comp.T.STROKE, 0.10, 1, root)
         Comp.mk("UIScale", {Name = "Scale", Scale = math.min(1, tonumber(CONFIG.uiScale) or 1)}, root)
         Shell.scale = root:FindFirstChild("Scale")
 
@@ -2265,7 +2268,7 @@ function Shell.checkViewport()
         local cam = Workspace.CurrentCamera
         if not cam or not Shell.root or not Shell.root.Parent then return end
         local viewport = cam.ViewportSize
-        local width = math.min(420, math.max(260, viewport.X - 24))
+        local width = math.min(480, math.max(260, viewport.X - 24))
         local height = math.min(900, math.max(260, viewport.Y * 0.90))
         Shell.root.Size = UDim2.fromOffset(width, height)
         Shell.root.Position = UDim2.new(0.5, 0, 0.5, 0)
@@ -2451,12 +2454,9 @@ function Pages.buildDashboard()
 
         moneyCard.setClick(function()
                 local m = Profile.money()
-                local h = Profile.moneyHistory
                 Comp.createModal(Shell.content, {title = "Money Information", rows = {
                         {label = "Current balance", value = m and Utils.fmtMoney(m) or "UNAVAILABLE"},
                         {label = "Source", value = "profile replica (server-authoritative)", color = Comp.T.GOOD},
-                        {label = "Earned this session", value = Utils.fmtMoney(h.earned)},
-                        {label = "Spent this session", value = Utils.fmtMoney(h.spent)},
                 }})
         end)
         carsCard.setClick(function() Shell.go("teleport") end)
@@ -2496,58 +2496,74 @@ function Pages.buildDashboard()
         fgl.Parent = featGrid
         Pages.renderFeatured(featGrid)
 
-        -- ===== Additional analytics =====
-        Comp.createSectionHeader(scroll, "Additional Analytics", "Honest data — UNAVAILABLE fields need server stats", nextOrder())
-        local aGrid = Comp.mk("Frame", {
-                Name = "Analytics", BackgroundTransparency = 1,
+        -- ===== Compact player stats: one glass surface, no individual stat cards =====
+        Comp.createSectionHeader(scroll, "Player Stats", "Live profile and world counters", nextOrder())
+        local quickStats = Comp.mk("Frame", {
+                Name = "QuickStats", BackgroundColor3 = Comp.T.CARD,
+                BackgroundTransparency = 0.30, BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
                 LayoutOrder = nextOrder(),
         }, scroll)
-        local agl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(0.5, -6, 0, 60),
-                CellPadding = UDim2.new(0, 12, 0, 12),
-                SortOrder = Enum.SortOrder.LayoutOrder,
-        }, aGrid)
-        agl.Parent = aGrid
+        Comp.corner(17, quickStats)
+        Comp.stroke(Comp.T.STROKE, 0.10, 1, quickStats)
+        Comp.padding(12, quickStats)
+        local quickStatsLayout = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 0), SortOrder = Enum.SortOrder.LayoutOrder,
+        }, quickStats)
+        quickStatsLayout.Parent = quickStats
 
-        local function mini(label)
-                local f = Comp.mk("Frame", {
-                        BackgroundColor3 = Comp.T.CARD, BorderSizePixel = 0,
-                }, aGrid)
-                Comp.corner(10, f)
-                Comp.stroke(Comp.T.STROKE, 0.25, 1, f)
-                Comp.padding(12, f)
+        local function quickStatRow(label, index, total)
+                local row = Comp.mk("Frame", {
+                        Name = "StatRow_" .. tostring(index),
+                        BackgroundTransparency = 1,
+                        BorderSizePixel = 0,
+                        Size = UDim2.new(1, 0, 0, 38),
+                        LayoutOrder = index,
+                }, quickStats)
                 Comp.mk("TextLabel", {
-                        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 12),
-                        Font = Enum.Font.Gotham, Text = label:upper(), TextColor3 = Comp.T.MUTED,
-                        TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-                }, f)
-                local v = Comp.mk("TextLabel", {
-                        BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 18), Size = UDim2.new(1, 0, 0, 18),
-                        Font = Enum.Font.GothamBold, Text = "-", TextColor3 = Comp.T.TEXT,
-                        TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-                }, f)
-                return v
+                        Name = "Label", BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 2, 0, 0),
+                        Size = UDim2.new(0.58, -4, 1, 0),
+                        Font = Enum.Font.GothamMedium, Text = label,
+                        TextColor3 = Comp.T.MUTED, TextSize = 12,
+                        TextXAlignment = Enum.TextXAlignment.Left,
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                }, row)
+                local value = Comp.mk("TextLabel", {
+                        Name = "Value", BackgroundTransparency = 1,
+                        AnchorPoint = Vector2.new(1, 0),
+                        Position = UDim2.new(1, -2, 0, 0),
+                        Size = UDim2.new(0.42, -4, 1, 0),
+                        Font = Enum.Font.GothamBold, Text = "-",
+                        TextColor3 = Comp.T.TEXT, TextSize = 14,
+                        TextXAlignment = Enum.TextXAlignment.Right,
+                        TextTruncate = Enum.TextTruncate.AtEnd,
+                }, row)
+                if index < total then
+                        Comp.mk("Frame", {
+                                Name = "Divider", BackgroundColor3 = Comp.T.STROKE,
+                                BackgroundTransparency = 0.88, BorderSizePixel = 0,
+                                Position = UDim2.new(0, 2, 1, -1),
+                                Size = UDim2.new(1, -4, 0, 1),
+                        }, row)
+                end
+                return value
         end
-        local vCollection = mini("Collection value (owned)")
-        local vMostExp = mini("Most expensive owned")
-        local vCheapest = mini("Cheapest owned")
-        local vEarned = mini("Money earned (session)")
-        local vSpent = mini("Money spent (session)")
-        local vSold = mini("Cars sold (lifetime)")
-        local vStuds = mini("Studs driven (lifetime)")
-        local vInWorld = mini("Vehicles in world now")
-        local vGarage = mini("Garages owned")
-        local vPlaytime = mini("Total playtime")
+
+        local vSold = quickStatRow("Cars sold (lifetime)", 1, 5)
+        local vStuds = quickStatRow("Studs driven (lifetime)", 2, 5)
+        local vInWorld = quickStatRow("Vehicles in world now", 3, 5)
+        local vGarage = quickStatRow("Garages owned", 4, 5)
+        local vPlaytime = quickStatRow("Total playtime", 5, 5)
+
         local garageInfoButton = Comp.mk("TextButton", {
                 Name = "GarageDetails", AutoButtonColor = false,
-                BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 38), Text = "GARAGE DETAILS",
-                Font = Enum.Font.GothamBold, TextColor3 = Comp.T.TEXT, TextSize = 11,
-                LayoutOrder = nextOrder(),
-        }, scroll)
-        Comp.corner(12, garageInfoButton)
-        Comp.stroke(Comp.T.STROKE, 0.10, 1, garageInfoButton)
+                BackgroundTransparency = 1, BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 34), Text = "VIEW GARAGE DETAILS  ›",
+                Font = Enum.Font.GothamBold, TextColor3 = Comp.T.MUTED, TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                LayoutOrder = 6,
+        }, quickStats)
         garageInfoButton.MouseButton1Click:Connect(showGarageInfo)
 
         -- ===== refresh callback (reused by the 2s data loop) =====
@@ -2600,25 +2616,6 @@ function Pages.buildDashboard()
                 local pt = Profile.playTime()
                 vPlaytime.Text = pt and Utils.fmtPlaytime(pt) or "UNAVAILABLE"
 
-                if owned then
-                        local sum, most, cheap = 0, nil, nil
-                        for i = 1, #owned do
-                                local v = owned[i].value
-                                sum = sum + v
-                                if not most or v > most.value then most = owned[i] end
-                                if not cheap or v < cheap.value then cheap = owned[i] end
-                        end
-                        vCollection.Text = Utils.fmtMoney(sum)
-                        vMostExp.Text = most and (most.entry.name .. " · " .. Utils.fmtMoney(most.value)) or "-"
-                        vCheapest.Text = cheap and (cheap.entry.name .. " · " .. Utils.fmtMoney(cheap.value)) or "-"
-                else
-                        vCollection.Text = "UNAVAILABLE"
-                        vMostExp.Text = "UNAVAILABLE"
-                        vCheapest.Text = "UNAVAILABLE"
-                end
-                local h = Profile.moneyHistory
-                vEarned.Text = Utils.fmtMoney(h.earned)
-                vSpent.Text = Utils.fmtMoney(h.spent)
                 local sold = Profile.carsSold()
                 vSold.Text = sold and Utils.fmtNum(sold) or "UNAVAILABLE"
                 local studs = Profile.studsDriven()
