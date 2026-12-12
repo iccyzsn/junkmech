@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.8.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.9.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -56,6 +56,11 @@
        key resolution, richer profile stats, resilient replica binding/retry,
        top-three owned cars by tier, separate content scale, minimize-to-pill,
        overlay dropdowns, unified surface radii, and 620px responsive width.
+ v2.9: true shared radius tiers and stronger continuous surface strokes; fixed
+       viewport-compensated content scale; right-anchored minimize control;
+       logo asset support and backpack texture; redesigned Stock filters and
+       Alerts controls/history; responsive popup boundaries and rebuild-safe
+       Stock scroll lifecycle.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -121,9 +126,20 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.8.0"
+local VERSION   = "2.9.1"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
+-- Set this after uploading the supplied ZENX logo to Roblox as an image/decal.
+-- Example: "rbxassetid://123456789012345"
+-- Empty value uses the built-in ZENX text/monogram fallback; no local asset loader is used.
+local LOGO_IMAGE_ID = ""
+local TOOL_TEXTURE_ID = "rbxassetid://79574630624088"
+
+local function hasUsableLogoImageId(value)
+        return type(value) == "string"
+                and value:match("^rbxassetid://%d+$") ~= nil
+                and value ~= "rbxassetid://0"
+end
 
 local CONNS = {}          -- application-lifetime RBXScriptConnections
 local SHELL_CONNS = {}    -- global-input listeners tied to the rebuildable UI shell
@@ -241,7 +257,7 @@ function Conf.load()
                                 CONFIG.uiThemeVersion = 2
                                 -- sanitize critical numeric ranges
                                 CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.0)
-                                CONFIG.contentScale  = math.clamp(tonumber(CONFIG.contentScale) or 0.96, 0.88, 1.0)
+                                CONFIG.contentScale  = math.clamp(tonumber(CONFIG.contentScale) or 0.96, 0.92, 1.0)
                                 CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 10000)
                                 CONFIG.espMaxLabels  = math.clamp(tonumber(CONFIG.espMaxLabels) or 30, 5, 100)
                                 CONFIG.notifDuration = math.clamp(tonumber(CONFIG.notifDuration) or 6, 2, 20)
@@ -1246,20 +1262,32 @@ end
 function Comp.corner(r, parent)
         if not parent then return nil end
         local name = tostring(parent.Name or "")
-        local class = parent.ClassName
         local radius
+        -- Shared radius tokens: shell 24, large surfaces 16, controls 11, chips 8.
+        -- Small geometric accents keep their explicitly requested 0-6px radius.
         if name == "Root" then
-                radius = 22
-        elseif name == "Card" or name == "QuickStats" or name == "Panel" or name == "FeaturedSurface" then
+                radius = 24
+        elseif name == "Card" or name == "QuickStats" or name == "Panel"
+                or name == "FeaturedSurface" or name == "EmptyState"
+                or name == "AlertSummary" or name == "StockFilters"
+                or name == "HistoryEmpty" or name == "NotifCard"
+                or name:match("Card$") or name:match("Panel$") then
                 radius = 16
-        elseif name == "TierChip" or name:find("Badge", 1, true) then
+        elseif name == "Pill" then
+                radius = 13
+        elseif name:match("^Dropdown_") then
+                radius = 11
+        elseif name:match("^Slider_") then
+                radius = 12
+        elseif name == "TierChip" or name:find("Badge", 1, true)
+                or name:find("Chip", 1, true) then
                 radius = 8
-        elseif class == "TextButton" or class == "TextBox" or class == "ImageButton" then
-                radius = 12
-        elseif class == "ImageLabel" then
-                radius = 12
+        elseif parent:IsA("TextButton") or parent:IsA("TextBox") or parent:IsA("ImageButton") then
+                radius = 11
+        elseif parent:IsA("ImageLabel") then
+                radius = tonumber(r) or 12
         else
-                radius = math.clamp(tonumber(r) or 12, 10, 16)
+                radius = math.clamp(tonumber(r) or 12, 0, 32)
         end
         local existing = parent:FindFirstChildOfClass("UICorner")
         if existing then
@@ -1271,26 +1299,28 @@ end
 
 function Comp.normalizeCorners(root)
         if not root then return end
-        local skip = {Header = true, Content = true, NavigationRail = true, RailItems = true,
-                Nav = true, Scroll = true, PopupLayer = true, HeaderDivider = true,
-                RailDivider = true, DockDivider = true}
+        local largeSurfaces = {
+                Root = 24, Card = 16, QuickStats = 16, Panel = 16,
+                FeaturedSurface = 16, EmptyState = 16, AlertSummary = 16,
+                StockFilters = 16, HistoryEmpty = 16, NotifCard = 14,
+        }
         for _, inst in ipairs(root:GetDescendants()) do
-                if skip[inst.Name] or string.sub(inst.Name, 1, 5) == "Page_" then
-                        continue
+                local radius = largeSurfaces[inst.Name]
+                if not radius and (inst.Name:match("Card$") or inst.Name:match("Panel$")) then
+                        radius = 16
                 end
-                local isSurface = inst:IsA("Frame") or inst:IsA("TextButton")
-                        or inst:IsA("TextBox") or inst:IsA("ImageButton") or inst:IsA("ImageLabel")
-                if not isSurface then continue end
-                local visibleBackground = inst.BackgroundTransparency < 1
-                local visibleImage = (inst:IsA("ImageLabel") or inst:IsA("ImageButton")) and inst.Image ~= ""
-                if visibleBackground or visibleImage then
-                        Comp.corner(nil, inst)
+                if radius then
+                        Comp.corner(radius, inst)
+                elseif inst:IsA("TextButton") or inst:IsA("TextBox") or inst:IsA("ImageButton") then
+                        Comp.corner(11, inst)
+                elseif inst:IsA("ImageLabel") and inst.Name ~= "BrandLogo" and inst.Image ~= "" then
+                        Comp.corner(12, inst)
                 end
         end
 end
 function Comp.stroke(color, opacity, thickness, parent)
-        -- opacity is intentionally low (roughly 0.10–0.30) for a hairline glass stroke.
-        local alpha = math.clamp(tonumber(opacity) or 0.12, 0, 1)
+        -- Keep hairlines visible over moving game backgrounds; no surface drops below 16% opacity.
+        local alpha = math.clamp(math.max(tonumber(opacity) or 0.12, 0.16), 0, 1)
         return Comp.mk("UIStroke", {
                 Color = color or Comp.T.STROKE,
                 Transparency = 1 - alpha,
@@ -1361,13 +1391,14 @@ function Comp.createCard(parent, height, order)
         local card = Comp.mk("Frame", {
                 Name = "Card",
                 BackgroundColor3 = Comp.T.CARD,
-                BackgroundTransparency = 0.08,
+                BackgroundTransparency = 0.04,
                 BorderSizePixel = 0,
+                ClipsDescendants = true,
                 Size = UDim2.new(1, 0, 0, height),
                 LayoutOrder = order or 0,
         }, parent)
-        Comp.corner(14, card)
-        Comp.stroke(Comp.T.STROKE, 0.12, 1, card)
+        Comp.corner(16, card)
+        Comp.stroke(Comp.T.STROKE, 0.18, 1, card)
         Comp.padding(11, card)
         return card
 end
@@ -1709,7 +1740,7 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
                         end
                 end
         end)
-        bindShell(UserInputService.InputEnded:Connect(function(io)
+        local inputEndConn = bindShell(UserInputService.InputEnded:Connect(function(io)
                 if io.UserInputType == Enum.UserInputType.MouseButton1
                         or io.UserInputType == Enum.UserInputType.Touch then
                         dragging = false
@@ -1717,7 +1748,7 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
                         touchDragging = false
                 end
         end))
-        bindShell(UserInputService.InputChanged:Connect(function(io)
+        local inputChangedConn = bindShell(UserInputService.InputChanged:Connect(function(io)
                 if not dragging then return end
                 if io.UserInputType == Enum.UserInputType.MouseMovement then
                         setFromX(io.Position.X)
@@ -1728,6 +1759,10 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
                         if touchDragging then setFromX(io.Position.X) end
                 end
         end))
+        row.Destroying:Connect(function()
+                if inputEndConn then inputEndConn:Disconnect() end
+                if inputChangedConn then inputChangedConn:Disconnect() end
+        end)
         Comp.onConfigChanged(key, function(v)
                 v = tonumber(v) or value
                 if v ~= value then
@@ -1746,7 +1781,7 @@ function Comp.createDropdown(parent, key, options, title, callback)
                 Name = "Dropdown_" .. key, BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 42), ClipsDescendants = false,
         }, parent)
-        Comp.corner(12, holder)
+        Comp.corner(11, holder)
         Comp.stroke(Comp.T.STROKE, 0.22, 1, holder)
         Comp.padding(9, holder)
 
@@ -1811,11 +1846,15 @@ function Comp.createDropdown(parent, key, options, title, callback)
                 local maxW = math.max(100, rootSize.X / outerScale - 16)
                 panelW = math.min(panelW, maxW)
                 local rootH = rootSize.Y / outerScale
-                if y + panelH > rootH - 8 then
+                local topLimit = 82
+                local bottomReserve = Shell.layoutMode == "dock" and 88 or 10
+                local bottomLimit = math.max(topLimit + 42, rootH - bottomReserve)
+                panelH = math.min(panelH, math.max(90, bottomLimit - topLimit))
+                if y + panelH > bottomLimit then
                         y = (buttonPos.Y - rootPos.Y) / outerScale - panelH - 5
                 end
                 x = math.clamp(x, 8, math.max(8, rootSize.X / outerScale - panelW - 8))
-                y = math.clamp(y, 8, math.max(8, rootH - panelH - 8))
+                y = math.clamp(y, topLimit, math.max(topLimit, bottomLimit - panelH))
                 panel.Position = UDim2.fromOffset(x, y)
                 panel.Size = UDim2.fromOffset(panelW, panelH)
         end
@@ -2147,6 +2186,7 @@ function Shell.pageScroll(parent)
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 14, 0, 12),
                 Size = UDim2.new(1, -28, 1, -24),
+                ClipsDescendants = true,
                 CanvasSize = UDim2.new(0, 0, 0, 0),
                 AutomaticCanvasSize = Enum.AutomaticSize.Y,
                 ScrollingDirection = Enum.ScrollingDirection.Y,
@@ -2248,24 +2288,36 @@ function Shell.build()
                 BackgroundTransparency = 0.88, BorderSizePixel = 0,
                 Position = UDim2.new(0, 14, 1, -1), Size = UDim2.new(1, -28, 0, 1),
         }, header)
-        local mark = Comp.mk("Frame", {
-                Name = "BrandMark", BackgroundColor3 = Comp.accent(), BorderSizePixel = 0,
-                Position = UDim2.new(0, 12, 0.5, -18), Size = UDim2.fromOffset(36, 36),
+        local logoReady = hasUsableLogoImageId(LOGO_IMAGE_ID)
+        local mark = Comp.mk("ImageLabel", {
+                Name = "BrandLogo", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 8, 0.5, -34), Size = UDim2.fromOffset(128, 68),
+                Image = logoReady and LOGO_IMAGE_ID or "", ScaleType = Enum.ScaleType.Fit,
+                ImageTransparency = logoReady and 0 or 1,
+                Visible = logoReady,
         }, header)
-        Comp.corner(10, mark)
-        Comp.mk("TextLabel", {
-                Name = "Monogram", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
-                Font = Enum.Font.GothamBlack, Text = "Z", TextColor3 = Comp.T.WHITE, TextSize = 21,
-        }, mark)
+        if not logoReady then
+                mark:Destroy()
+                local fallback = Comp.mk("Frame", {
+                        Name = "BrandMark", BackgroundColor3 = Comp.accent(), BorderSizePixel = 0,
+                        Position = UDim2.new(0, 12, 0.5, -18), Size = UDim2.fromOffset(36, 36),
+                }, header)
+                Comp.corner(10, fallback)
+                Comp.mk("TextLabel", {
+                        Name = "Monogram", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+                        Font = Enum.Font.GothamBlack, Text = "Z", TextColor3 = Comp.T.WHITE, TextSize = 21,
+                }, fallback)
+        end
         Comp.mk("TextLabel", {
                 Name = "Brand", BackgroundTransparency = 1,
                 Position = UDim2.new(0, 58, 0, 14), Size = UDim2.new(0, 104, 0, 24),
                 Font = Enum.Font.GothamBold, Text = "ZENX", TextColor3 = Comp.T.TEXT,
                 TextSize = 20, TextXAlignment = Enum.TextXAlignment.Left,
+                Visible = not logoReady,
         }, header)
         local status = Comp.mk("TextLabel", {
                 Name = "ProfileStatus", BackgroundTransparency = 1,
-                Position = UDim2.new(0, 59, 0, 41), Size = UDim2.new(0, 142, 0, 18),
+                Position = UDim2.new(0, logoReady and 140 or 59, 0, 41), Size = UDim2.new(0, logoReady and 150 or 142, 0, 18),
                 Font = Enum.Font.GothamMedium,
                 Text = Profile.isConnected() and "● PROFILE CONNECTED" or "● CONNECTING PROFILE",
                 TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN,
@@ -2275,7 +2327,7 @@ function Shell.build()
 
         local stats = Comp.mk("Frame", {
                 Name = "HeaderStats", BackgroundTransparency = 1,
-                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -48, 0.5, 0),
                 Size = UDim2.new(0, 166, 0, 48),
         }, header)
         local function makeHeaderStat(name, title, value, xScale, width)
@@ -2310,9 +2362,10 @@ function Shell.build()
         end
         local minimizeButton = Comp.mk("TextButton", {
                 Name = "MinimizeButton", AutoButtonColor = false,
-                BackgroundColor3 = Comp.T.CARD_H, BackgroundTransparency = 0.12,
-                BorderSizePixel = 0, Size = UDim2.fromOffset(30, 30),
-                Position = UDim2.new(0, 205, 0.5, -15),
+                BackgroundColor3 = Comp.T.CARD_H, BackgroundTransparency = 0.08,
+                BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+                Size = UDim2.fromOffset(30, 30),
+                Position = UDim2.new(1, -9, 0.5, 0),
                 Font = Enum.Font.GothamBold, Text = "−", TextSize = 23,
                 TextColor3 = Comp.T.MUTED,
         }, header)
@@ -2329,7 +2382,7 @@ function Shell.build()
         }, root)
         Shell.content = content
         local innerScale = Comp.mk("UIScale", {
-                Name = "ContentScale", Scale = math.clamp(tonumber(CONFIG.contentScale) or 0.96, 0.88, 1.0),
+                Name = "ContentScale", Scale = math.clamp(tonumber(CONFIG.contentScale) or 0.96, 0.92, 1.0),
         }, content)
         Shell.innerScale = innerScale
         -- Dropdowns render in a shell-level overlay so they are never clipped by cards/scroll frames.
@@ -2425,7 +2478,19 @@ function Shell.applyScale(v)
         if Shell.scale then Shell.scale.Scale = math.clamp(tonumber(v) or 1, 0.75, 1) end
 end
 function Shell.applyInnerScale(v)
-        if Shell.innerScale then Shell.innerScale.Scale = math.clamp(tonumber(v) or 0.96, 0.88, 1.0) end
+        local scale = math.clamp(tonumber(v) or 0.96, 0.92, 1.0)
+        if Shell.innerScale then Shell.innerScale.Scale = scale end
+        -- UIScale shrinks descendants around the content center. Expand the page
+        -- canvases inversely so scroll surfaces continue to meet the same edges.
+        if Shell.PAGE_DEFS then
+                for _, def in ipairs(Shell.PAGE_DEFS) do
+                        if def.frame then
+                                def.frame.AnchorPoint = Vector2.new(0.5, 0.5)
+                                def.frame.Position = UDim2.fromScale(0.5, 0.5)
+                                def.frame.Size = UDim2.new(1 / scale, 0, 1 / scale, 0)
+                        end
+                end
+        end
 end
 function Shell.closePopup()
         if Comp.activeDropdown and Comp.activeDropdown.close then
@@ -2442,13 +2507,22 @@ function Shell.createMiniPill()
         local pill = Comp.mk("TextButton", {
                 Name = "RestoreZENX", AutoButtonColor = false,
                 AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -18, 1, -84),
-                Size = UDim2.fromOffset(104, 42), BackgroundColor3 = Comp.T.SURFACE,
-                BackgroundTransparency = 0.08, BorderSizePixel = 0,
-                Font = Enum.Font.GothamBold, Text = "Z   ZENX", TextSize = 14,
+                Size = UDim2.fromOffset(116, 44), BackgroundColor3 = Comp.T.SURFACE,
+                BackgroundTransparency = 0.06, BorderSizePixel = 0,
+                Font = Enum.Font.GothamBold, Text = "", TextSize = 14,
                 TextColor3 = Comp.T.TEXT,
         }, miniGui)
-        Comp.corner(16, pill)
-        Comp.stroke(Comp.accent(), 0.35, 1, pill)
+        Comp.corner(14, pill)
+        Comp.stroke(Comp.accent(), 0.28, 1, pill)
+        if hasUsableLogoImageId(LOGO_IMAGE_ID) then
+                Comp.mk("ImageLabel", {
+                        Name = "RestoreLogo", BackgroundTransparency = 1,
+                        Size = UDim2.new(1, -12, 1, -8), Position = UDim2.fromOffset(6, 4),
+                        Image = LOGO_IMAGE_ID, ScaleType = Enum.ScaleType.Fit,
+                }, pill)
+        else
+                pill.Text = "ZENX  •  OPEN"
+        end
         pill.Activated:Connect(function() Shell.show() end)
 end
 function Shell.applyCollapsed(_collapsed)
@@ -2573,27 +2647,44 @@ function Shell.checkViewport()
         Shell.root.Size = UDim2.fromOffset(width, height)
         Shell.root.Position = UDim2.new(0.5, 0, 0.5, 0)
         local compactHeader = width < 430
+        local veryCompactHeader = width < 350
         local headerStats = Shell.header and Shell.header:FindFirstChild("HeaderStats")
         if headerStats then
-                headerStats.Size = UDim2.new(0, compactHeader and 124 or 166, 0, 48)
+                local statsWidth = veryCompactHeader and 104 or (compactHeader and 128 or 166)
+                local rightReserve = veryCompactHeader and 40 or (compactHeader and 42 or 48)
+                headerStats.Size = UDim2.new(0, statsWidth, 0, 48)
+                headerStats.Position = UDim2.new(1, -rightReserve, 0.5, 0)
                 local cashBlock = headerStats:FindFirstChild("CashStat")
                 local xpBlock = headerStats:FindFirstChild("XPStat")
-                if cashBlock then cashBlock.Size = UDim2.new(0, compactHeader and 60 or 82, 1, 0) end
+                local cashWidth = veryCompactHeader and 50 or (compactHeader and 64 or 82)
+                local xpWidth = veryCompactHeader and 50 or (compactHeader and 60 or 78)
+                if cashBlock then cashBlock.Size = UDim2.new(0, cashWidth, 1, 0) end
                 if xpBlock then
-                        xpBlock.Position = UDim2.new(0, compactHeader and 64 or 88, 0, 0)
-                        xpBlock.Size = UDim2.new(0, compactHeader and 56 or 78, 1, 0)
+                        xpBlock.Position = UDim2.new(0, cashWidth + 4, 0, 0)
+                        xpBlock.Size = UDim2.new(0, xpWidth, 1, 0)
                 end
         end
         if Shell.minimizeButton then
-                Shell.minimizeButton.Position = UDim2.new(0, compactHeader and 188 or 205, 0.5, -15)
+                Shell.minimizeButton.AnchorPoint = Vector2.new(1, 0.5)
+                Shell.minimizeButton.Position = UDim2.new(1, -9, 0.5, 0)
+                Shell.minimizeButton.Size = UDim2.fromOffset(veryCompactHeader and 26 or 30, veryCompactHeader and 26 or 30)
         end
         if Shell.header then
                 local brand = Shell.header:FindFirstChild("Brand")
                 local status = Shell.header:FindFirstChild("ProfileStatus")
+                local logo = Shell.header:FindFirstChild("BrandLogo")
                 if brand then brand.Size = UDim2.new(0, compactHeader and 66 or 104, 0, 24) end
+                if logo then
+                        logo.Size = UDim2.fromOffset(veryCompactHeader and 68 or (compactHeader and 82 or 128),
+                                veryCompactHeader and 40 or (compactHeader and 46 or 68))
+                        logo.Position = UDim2.new(0, 8, 0.5, veryCompactHeader and -20 or (compactHeader and -23 or -34))
+                end
                 if status then
-                        status.Size = UDim2.new(0, compactHeader and 68 or 142, 0, 18)
-                        status.TextSize = compactHeader and 8 or 10
+                        local statsStart = width - (veryCompactHeader and 144 or (compactHeader and 170 or 214))
+                        local left = logo and (veryCompactHeader and 82 or (compactHeader and 98 or 140)) or 59
+                        status.Position = UDim2.new(0, left, 0, 41)
+                        status.Size = UDim2.new(0, math.max(48, statsStart - left - 5), 0, 18)
+                        status.TextSize = veryCompactHeader and 7 or (compactHeader and 8 or 10)
                 end
         end
 
@@ -3186,9 +3277,12 @@ Pages.teleportFilter = {query = "", tier = "all", location = "all", sort = "tier
 
 function Pages.buildTeleport()
         local scroll = Shell.PAGE_DEFS[2].scroll
-        scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
-                Shell.closePopup()
-        end)
+        if not Pages._teleportScrollHook then
+                Pages._teleportScrollHook = true
+                bindShell(scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+                        Shell.closePopup()
+                end))
+        end
         for _, c in ipairs(scroll:GetChildren()) do
                 if not c:IsA("UIListLayout") then c:Destroy() end
         end
@@ -3196,22 +3290,26 @@ function Pages.buildTeleport()
         Pages.lastLiveSig = nil
 
         Comp.createSectionHeader(scroll, "Vehicle Discovery & Teleport",
-                "Live junkyard stock — re-validated before every teleport", 1)
+                "Browse live junkyard stock or the full vehicle catalog", 1)
 
-        -- filter card
-        local filterCard = Comp.createCard(scroll, 184, 2)
+        local filterCard = Comp.createCard(scroll, 210, 2)
+        filterCard.Name = "StockFilters"
+
         local searchBox = Comp.mk("TextBox", {
                 Name = "Search",
                 BackgroundTransparency = 0, BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 32),
-                PlaceholderText = "Search vehicle name, id, engine...",
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 36),
+                PlaceholderText = "Search by vehicle name, ID or engine",
                 Text = Pages.teleportFilter.query,
                 Font = Enum.Font.Gotham, TextColor3 = Comp.T.TEXT, PlaceholderColor3 = Comp.T.FAINT,
                 TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
         }, filterCard)
-        Comp.corner(12, searchBox)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, searchBox)
-        -- live-as-you-type filtering (trailing-edge debounce, never drops keystrokes)
+        Comp.corner(11, searchBox)
+        Comp.stroke(Comp.T.STROKE, 0.20, 1, searchBox)
+        Comp.mk("UIPadding", {
+                PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 8),
+        }, searchBox)
+
         local searchToken = 0
         searchBox:GetPropertyChangedSignal("Text"):Connect(function()
                 searchToken = searchToken + 1
@@ -3232,65 +3330,60 @@ function Pages.buildTeleport()
                 {{label = "All tiers", value = "all"}, {label = "Tier 1", value = "1"}, {label = "Tier 2", value = "2"},
                  {label = "Tier 3", value = "3"}, {label = "Tier 4", value = "4"}, {label = "Tier 5", value = "5"}},
                 "Tier")
-        tierDD.row.Position = UDim2.new(0, 0, 0, 42)
-        tierDD.row.Size = UDim2.new(0.32, -5, 0, 32)
-        tierDD.row.BackgroundTransparency = 1
+        tierDD.row.Position = UDim2.new(0, 0, 0, 46)
+        tierDD.row.Size = UDim2.new(0.32, -5, 0, 38)
+        tierDD.row.BackgroundTransparency = 0.05
 
         local locDD = Comp.createDropdown(filterCard, "teleLocation", function() return Pages.locationOptions() end, "Location")
-        locDD.row.Position = UDim2.new(0.34, 0, 0, 42)
-        locDD.row.Size = UDim2.new(0.32, -5, 0, 32)
-        locDD.row.BackgroundTransparency = 1
+        locDD.row.Position = UDim2.new(0.34, 0, 0, 46)
+        locDD.row.Size = UDim2.new(0.32, -5, 0, 38)
+        locDD.row.BackgroundTransparency = 0.05
 
         local sortDD = Comp.createDropdown(filterCard, "teleSort",
                 {{label = "Tier (T5 first)", value = "tier"}, {label = "Name A-Z", value = "name"},
                  {label = "Price (high first)", value = "price"}, {label = "Price (low first)", value = "pricelow"},
                  {label = "Distance (nearest)", value = "dist"}},
                 "Sort")
-        sortDD.row.Position = UDim2.new(0.68, 0, 0, 42)
-        sortDD.row.Size = UDim2.new(0.32, 0, 0, 32)
-        sortDD.row.BackgroundTransparency = 1
+        sortDD.row.Position = UDim2.new(0.68, 0, 0, 46)
+        sortDD.row.Size = UDim2.new(0.32, 0, 0, 38)
+        sortDD.row.BackgroundTransparency = 0.05
 
         local availBtn = Comp.mk("TextButton", {
-                Name = "AvailableOnly",
-                AutoButtonColor = false,
+                Name = "AvailableOnly", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0, 0, 0, 84), Size = UDim2.new(0.30, -5, 0, 32),
+                Position = UDim2.new(0, 0, 0, 92), Size = UDim2.new(0.31, -5, 0, 34),
                 Font = Enum.Font.GothamBold,
-                Text = CONFIG.teleAvailable == true and "AVAILABLE ONLY: ON" or "AVAILABLE ONLY: OFF",
+                Text = CONFIG.teleAvailable == true and "AVAILABLE ONLY  ·  ON" or "AVAILABLE ONLY  ·  OFF",
                 TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED, TextSize = 10,
         }, filterCard)
-        Comp.corner(8, availBtn)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, availBtn)
-        availBtn.MouseButton1Click:Connect(function()
+        Comp.corner(10, availBtn)
+        Comp.stroke(Comp.T.STROKE, 0.20, 1, availBtn)
+        availBtn.Activated:Connect(function()
                 Comp.set("teleAvailable", CONFIG.teleAvailable ~= true)
-                availBtn.Text = CONFIG.teleAvailable == true and "AVAILABLE ONLY: ON" or "AVAILABLE ONLY: OFF"
+                availBtn.Text = CONFIG.teleAvailable == true and "AVAILABLE ONLY  ·  ON" or "AVAILABLE ONLY  ·  OFF"
                 availBtn.TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED
                 Pages.applyTeleportFilters()
         end)
 
         local modeLiveBtn = Comp.mk("TextButton", {
-                Name = "ModeLive",
-                AutoButtonColor = false,
+                Name = "ModeLive", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0.34, 0, 0, 84), Size = UDim2.new(0.29, -5, 0, 32),
+                Position = UDim2.new(0.34, 0, 0, 92), Size = UDim2.new(0.29, -5, 0, 34),
                 Font = Enum.Font.GothamBold, Text = "LIVE STOCK",
                 TextColor3 = Comp.T.TEXT, TextSize = 10,
         }, filterCard)
-        Comp.corner(8, modeLiveBtn)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, modeLiveBtn)
-        Comp.hoverable(modeLiveBtn, Comp.T.CARD_H, Comp.T.CARD)
+        Comp.corner(10, modeLiveBtn)
+        Comp.stroke(Comp.T.STROKE, 0.20, 1, modeLiveBtn)
 
         local modeCatBtn = Comp.mk("TextButton", {
-                Name = "ModeCatalog",
-                AutoButtonColor = false,
+                Name = "ModeCatalog", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0.66, 0, 0, 84), Size = UDim2.new(0.34, 0, 0, 32),
+                Position = UDim2.new(0.66, 0, 0, 92), Size = UDim2.new(0.34, 0, 0, 34),
                 Font = Enum.Font.GothamBold, Text = "FULL CATALOG (" .. tostring(#Cat.LIST) .. ")",
                 TextColor3 = Comp.T.TEXT, TextSize = 10,
         }, filterCard)
-        Comp.corner(8, modeCatBtn)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, modeCatBtn)
-        Comp.hoverable(modeCatBtn, Comp.T.CARD_H, Comp.T.CARD)
+        Comp.corner(10, modeCatBtn)
+        Comp.stroke(Comp.T.STROKE, 0.20, 1, modeCatBtn)
 
         local function paintModeButtons()
                 local live = Pages.teleportMode() == "live"
@@ -3299,14 +3392,14 @@ function Pages.buildTeleport()
                 modeCatBtn.BackgroundColor3 = not live and Comp.accent() or Comp.T.CARD_H
                 modeCatBtn.TextColor3 = not live and Comp.T.WHITE or Comp.T.MUTED
         end
-        modeLiveBtn.MouseButton1Click:Connect(function()
+        modeLiveBtn.Activated:Connect(function()
                 if CONFIG.teleMode ~= "live" then
                         Comp.set("teleMode", "live")
                         paintModeButtons()
                         Pages.rebuildTeleportGrid()
                 end
         end)
-        modeCatBtn.MouseButton1Click:Connect(function()
+        modeCatBtn.Activated:Connect(function()
                 if CONFIG.teleMode ~= "catalog" then
                         Comp.set("teleMode", "catalog")
                         paintModeButtons()
@@ -3316,39 +3409,37 @@ function Pages.buildTeleport()
         paintModeButtons()
 
         local refreshBtn = Comp.mk("TextButton", {
-                Name = "Refresh",
-                AutoButtonColor = false,
+                Name = "Refresh", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0, 0, 0, 124), Size = UDim2.new(1, 0, 0, 28),
+                Position = UDim2.new(0, 0, 0, 134), Size = UDim2.new(1, 0, 0, 32),
                 Font = Enum.Font.GothamBold, Text = "REFRESH VEHICLE LIST",
                 TextColor3 = Comp.T.TEXT, TextSize = 11,
         }, filterCard)
-        Comp.corner(8, refreshBtn)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, refreshBtn)
-        Comp.hoverable(refreshBtn, Comp.T.CARD_H, Comp.T.CARD)
-        refreshBtn.MouseButton1Click:Connect(function()
+        Comp.corner(10, refreshBtn)
+        Comp.stroke(Comp.T.STROKE, 0.20, 1, refreshBtn)
+        refreshBtn.Activated:Connect(function()
                 LiveV.rescan()
                 Pages.rebuildTeleportGrid()
                 Main.toast("Vehicle list refreshed", "info")
         end)
 
         Pages.teleportStats = Comp.mk("TextLabel", {
-                Name = "Stats",
-                BackgroundTransparency = 1,
-                Position = UDim2.new(0, 0, 0, 156), Size = UDim2.new(1, 0, 0, 14),
+                Name = "Stats", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 172), Size = UDim2.new(1, 0, 0, 16),
                 Font = Enum.Font.Gotham, Text = "",
-                TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                TextColor3 = Comp.T.MUTED, TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
         }, filterCard)
 
-        -- vehicle grid
         local grid = Comp.mk("Frame", {
                 Name = "Grid", BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
                 LayoutOrder = 3,
         }, scroll)
         local gl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(1, -2, 0, 250),
-                CellPadding = UDim2.new(0, 0, 0, 10),
+                CellSize = UDim2.new(1, 0, 0, 250),
+                CellPadding = UDim2.new(0, 0, 0, 12),
                 SortOrder = Enum.SortOrder.LayoutOrder,
                 HorizontalAlignment = Enum.HorizontalAlignment.Center,
         }, grid)
@@ -3371,9 +3462,9 @@ function Pages.buildTeleport()
                 if not found then
                         Pages.teleportFilter.location = "all"
                         Comp.set("teleLocation", "all", false)
-                        locDD.updateOptions(function() return Pages.locationOptions() end)
                 end
         end
+        locDD.updateOptions(function() return Pages.locationOptions() end)
 end
 
 function Pages.locationOptions()
@@ -4035,61 +4126,142 @@ function Pages.buildNotifier()
         end
 
         Comp.createSectionHeader(scroll, "Live Spawn Alerts",
-                "Tiers 3-5 only — event-driven from the game's own spawn events", 1)
-        Comp.createToggle(scroll, "notifEnabled", "Notifications enabled", "Master switch for spawn alerts", 2)
-        Comp.createToggle(scroll, "notifSound", "Sound", "Uses the game's own T4/T5 spawn sound", 3)
-        Comp.createSlider(scroll, "notifDuration", 2, 20, 1, "Notification duration", function(v) return tostring(v) .. "s" end)
-                .row.LayoutOrder = 4
-        Comp.createSlider(scroll, "notifMax", 1, 10, 1, "Max on screen", function(v) return tostring(v) end)
-                .row.LayoutOrder = 5
-        Comp.createDropdown(scroll, "notifPosition",
-                {{label = "Right side", value = "Right"}, {label = "Left side", value = "Left"}},
-                "Position").row.LayoutOrder = 6
+                "A live feed of high-tier junkyard vehicles", 1)
 
+        local summary = Comp.createCard(scroll, 68, 2)
+        summary.Name = "AlertSummary"
+        Pages.alertSummary = summary
+        local enabled = CONFIG.notifEnabled ~= false
+        local statusDot = Comp.mk("Frame", {
+                Name = "StatusDot", BackgroundColor3 = enabled and Comp.T.GOOD or Comp.T.FAINT,
+                BorderSizePixel = 0, Position = UDim2.fromOffset(2, 8), Size = UDim2.fromOffset(8, 8),
+        }, summary)
+        Comp.corner(4, statusDot)
+        Comp.mk("TextLabel", {
+                Name = "StatusTitle", BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(18, 2), Size = UDim2.new(1, -20, 0, 20),
+                Font = Enum.Font.GothamBold, Text = enabled and "ALERT MONITOR ACTIVE" or "ALERT MONITOR PAUSED",
+                TextColor3 = enabled and Comp.T.GOOD or Comp.T.MUTED, TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, summary)
+        Comp.mk("TextLabel", {
+                Name = "StatusMeta", BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(18, 25), Size = UDim2.new(1, -20, 0, 18),
+                Font = Enum.Font.Gotham, Text = ("%d alerts stored this session  ·  Tier 3–5"):format(#Notif.HISTORY),
+                TextColor3 = Comp.T.MUTED, TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, summary)
+
+        Comp.createSectionHeader(scroll, "Delivery Preferences", "Choose when and where alerts appear", 3)
+        local enabledToggle = Comp.createToggle(scroll, "notifEnabled", "Notifications enabled",
+                "Show a card when a new Tier 3, 4 or 5 vehicle spawns")
+        enabledToggle.row.LayoutOrder = 4
+        local soundToggle = Comp.createToggle(scroll, "notifSound", "Spawn sound",
+                "Play the configured local alert sound")
+        soundToggle.row.LayoutOrder = 5
+
+        local deliveryGrid = Comp.mk("Frame", {
+                Name = "DeliveryControls", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                LayoutOrder = 6,
+        }, scroll)
+        Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.5, -6, 0, 76),
+                CellPadding = UDim2.new(0, 12, 0, 10),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, deliveryGrid)
+        local durationSlider = Comp.createSlider(deliveryGrid, "notifDuration", 2, 20, 1,
+                "Duration", function(v) return tostring(v) .. " sec" end)
+        durationSlider.row.LayoutOrder = 1
+        durationSlider.row.Size = UDim2.new(1, 0, 0, 76)
+        local maxSlider = Comp.createSlider(deliveryGrid, "notifMax", 1, 10, 1,
+                "Visible alerts", function(v) return tostring(v) end)
+        maxSlider.row.LayoutOrder = 2
+        maxSlider.row.Size = UDim2.new(1, 0, 0, 76)
+
+        local positionRow = Comp.createDropdown(scroll, "notifPosition",
+                {{label = "Right side", value = "Right"}, {label = "Left side", value = "Left"}},
+                "Notification position")
+        positionRow.row.LayoutOrder = 7
+        positionRow.row.Size = UDim2.new(1, 0, 0, 40)
+
+        Comp.createSectionHeader(scroll, "Tier Filters", "Select which vehicle tiers trigger alerts", 8)
         local tierGrid = Comp.mk("Frame", {
                 Name = "TierGrid", BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-                LayoutOrder = 7,
+                LayoutOrder = 9,
         }, scroll)
-        local tgl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(0.5, -6, 0, 50), CellPadding = UDim2.new(0, 12, 0, 12),
+        Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.5, -6, 0, 52),
+                CellPadding = UDim2.new(0, 12, 0, 10),
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, tierGrid)
-        tgl.Parent = tierGrid
-        local t3 = Comp.createToggle(tierGrid, "notifT3", "Tier 3 alerts", nil); t3.row.LayoutOrder = 1
-        local t4 = Comp.createToggle(tierGrid, "notifT4", "Tier 4 alerts", nil); t4.row.LayoutOrder = 2
-        local t5 = Comp.createToggle(tierGrid, "notifT5", "Tier 5 alerts", nil); t5.row.LayoutOrder = 3
+        local t3 = Comp.createToggle(tierGrid, "notifT3", "Tier 3 alerts", nil); t3.row.LayoutOrder = 1; t3.row.Size = UDim2.new(1, 0, 0, 52)
+        local t4 = Comp.createToggle(tierGrid, "notifT4", "Tier 4 alerts", nil); t4.row.LayoutOrder = 2; t4.row.Size = UDim2.new(1, 0, 0, 52)
+        local t5 = Comp.createToggle(tierGrid, "notifT5", "Tier 5 alerts", nil); t5.row.LayoutOrder = 3; t5.row.Size = UDim2.new(1, 0, 0, 52)
+
         if not Pages._notifierHooks then
                 Pages._notifierHooks = true
                 Comp.onConfigChanged("notifPosition", function() Shell.applyNotifPosition() end)
+                Comp.onConfigChanged("notifEnabled", function(v)
+                        local activeSummary = Pages.alertSummary
+                        if not activeSummary or not activeSummary.Parent then return end
+                        local dot = activeSummary:FindFirstChild("StatusDot")
+                        local title = activeSummary:FindFirstChild("StatusTitle")
+                        if dot then dot.BackgroundColor3 = v and Comp.T.GOOD or Comp.T.FAINT end
+                        if title then
+                                title.Text = v and "ALERT MONITOR ACTIVE" or "ALERT MONITOR PAUSED"
+                                title.TextColor3 = v and Comp.T.GOOD or Comp.T.MUTED
+                        end
+                end, "alerts-summary-status")
         end
 
-        Comp.createSectionHeader(scroll, "Notification History", "Last 50 alerts this session", 8)
-        local clearBtn = Comp.mk("TextButton", {
-                AutoButtonColor = false, BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 32), Text = "CLEAR HISTORY",
-                Font = Enum.Font.GothamBold, TextColor3 = Comp.T.TEXT, TextSize = 11,
-                LayoutOrder = 9,
+        local historyHeader = Comp.mk("Frame", {
+                Name = "HistoryHeader", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 10,
         }, scroll)
-        Comp.corner(8, clearBtn)
-        Comp.stroke(Comp.T.STROKE, 0.2, 1, clearBtn)
-        Comp.hoverable(clearBtn, Comp.T.CARD_H, Comp.T.CARD)
-        clearBtn.MouseButton1Click:Connect(function()
+        Comp.mk("TextLabel", {
+                BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 1),
+                Size = UDim2.new(1, -112, 1, -2),
+                Font = Enum.Font.GothamBold, Text = "NOTIFICATION HISTORY",
+                TextColor3 = Comp.T.TEXT, TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, historyHeader)
+        local clearBtn = Comp.mk("TextButton", {
+                Name = "ClearHistory", AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
+                Size = UDim2.fromOffset(104, 28), Text = "CLEAR HISTORY",
+                Font = Enum.Font.GothamBold, TextColor3 = Comp.T.MUTED, TextSize = 9,
+        }, historyHeader)
+        Comp.corner(10, clearBtn)
+        Comp.stroke(Comp.T.STROKE, 0.20, 1, clearBtn)
+        clearBtn.Activated:Connect(function()
                 Notif.HISTORY = {}
                 Pages.buildNotifier()
                 Main.toast("Notification history cleared", "info")
         end)
 
         if #Notif.HISTORY == 0 then
-                local empty = Comp.mk("TextLabel", {
-                        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 40),
-                        Text = "No alerts yet — T3/T4/T5 spawns will appear here.",
-                        Font = Enum.Font.Gotham, TextColor3 = Comp.T.FAINT, TextSize = 12,
-                        LayoutOrder = 10,
-                }, scroll)
+                local empty = Comp.createCard(scroll, 88, 11)
+                empty.Name = "HistoryEmpty"
+                Comp.mk("TextLabel", {
+                        Name = "HistoryIcon", BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 0, 0, 7), Size = UDim2.new(1, 0, 0, 24),
+                        Font = Enum.Font.GothamBold, Text = "◉",
+                        TextColor3 = Comp.T.FAINT, TextSize = 20,
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                }, empty)
+                Comp.mk("TextLabel", {
+                        Name = "HistoryEmptyText", BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 8, 0, 39), Size = UDim2.new(1, -16, 0, 22),
+                        Font = Enum.Font.Gotham, Text = "No alerts yet. New T3–T5 spawns will appear here.",
+                        TextColor3 = Comp.T.MUTED, TextSize = 11,
+                        TextXAlignment = Enum.TextXAlignment.Center,
+                }, empty)
         else
                 for i = 1, #Notif.HISTORY do
-                        Comp.createNotification(scroll, Notif.HISTORY[i]).LayoutOrder = 10 + i
+                        Comp.createNotification(scroll, Notif.HISTORY[i]).LayoutOrder = 11 + i
                 end
         end
 end
@@ -4117,7 +4289,7 @@ function Pages.buildSettings()
         local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.75, 1.0, 0.05, "Window scale",
                 function(v) return string.format("%.2fx", v) end)
         scaleSlider.row.LayoutOrder = 3
-        local innerScaleSlider = Comp.createSlider(scroll, "contentScale", 0.88, 1.0, 0.02, "Content scale",
+        local innerScaleSlider = Comp.createSlider(scroll, "contentScale", 0.92, 1.0, 0.02, "Content scale",
                 function(v) return string.format("%.2fx", v) end)
         innerScaleSlider.row.LayoutOrder = 4
         if not Pages._settingsHooks then
@@ -4257,11 +4429,13 @@ function Main.ensureTool()
                 -- re-use our own tool if it already exists
                 local existing = backpack:FindFirstChild("Car Tracker")
                 if existing and existing:IsA("Tool") and existing:GetAttribute("ZCT_Marker") == true then
+                        existing.TextureId = TOOL_TEXTURE_ID
                         Main.tool = existing
                         return
                 end
                 local charTool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Car Tracker")
                 if charTool and charTool:IsA("Tool") and charTool:GetAttribute("ZCT_Marker") == true then
+                        charTool.TextureId = TOOL_TEXTURE_ID
                         Main.tool = charTool
                         return
                 end
@@ -4271,7 +4445,7 @@ function Main.ensureTool()
                 tool.CanBeDropped = false
                 tool.ToolTip = "ZENX Car Tracker — tap to open the mobile hub"
                 tool:SetAttribute("ZCT_Marker", true)
-                tool.TextureId = ""
+                tool.TextureId = TOOL_TEXTURE_ID
                 tool.Activated:Connect(function()
                         Shell.toggle()
                 end)
@@ -4429,6 +4603,7 @@ function Main.rebuildUI()
         Comp.onChangeKeys = {}
         Comp._accentHooked = nil
         Pages._teleportHooks = nil
+        Pages._teleportScrollHook = nil
         Pages._notifierHooks = nil
         Pages._settingsHooks = nil
         Shell.gui = nil
