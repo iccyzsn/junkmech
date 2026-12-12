@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.6.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.7.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -48,6 +48,9 @@
        collection value, vehicle extremes, and session earned/spent dashboard stats.
  v2.6: expanded responsive overlay cap to 560px; moderately tightened spacing,
        card heights, and internal padding while preserving readable type and touch targets.
+ v2.7: refined panel gutters/radii, increased responsive width to 640px,
+       debounced touch toggles/navigation, added slider drag threshold, and
+       expanded ESP maximum distance to 10,000 studs.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -113,7 +116,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.6.0"
+local VERSION   = "2.7.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 
@@ -232,7 +235,7 @@ function Conf.load()
                                 CONFIG.uiThemeVersion = 2
                                 -- sanitize critical numeric ranges
                                 CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.0)
-                                CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 5000)
+                                CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 10000)
                                 CONFIG.espMaxLabels  = math.clamp(tonumber(CONFIG.espMaxLabels) or 30, 5, 100)
                                 CONFIG.notifDuration = math.clamp(tonumber(CONFIG.notifDuration) or 6, 2, 20)
                                 CONFIG.notifMax      = math.clamp(tonumber(CONFIG.notifMax) or 4, 1, 10)
@@ -1196,7 +1199,7 @@ function Comp.createCard(parent, height, order)
                 Size = UDim2.new(1, 0, 0, height),
                 LayoutOrder = order or 0,
         }, parent)
-        Comp.corner(17, card)
+        Comp.corner(14, card)
         Comp.stroke(Comp.T.STROKE, 0.12, 1, card)
         Comp.padding(11, card)
         return card
@@ -1255,7 +1258,7 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
                 LayoutOrder = order or 0,
                 ClipsDescendants = true,
         }, parent)
-        Comp.corner(17, card)
+        Comp.corner(14, card)
         Comp.stroke(Comp.T.STROKE, 0.12, 1, card)
         Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
 
@@ -1349,7 +1352,7 @@ function Comp.createToggle(parent, key, title, description)
                 Size = UDim2.new(1, 0, 0, description and 64 or 50),
                 LayoutOrder = 0,
         }, parent)
-        Comp.corner(12, row)
+        Comp.corner(14, row)
         Comp.stroke(Comp.T.STROKE, 0.10, 1, row)
         Comp.padding(11, row)
 
@@ -1407,7 +1410,11 @@ function Comp.createToggle(parent, key, title, description)
                 knob.BackgroundColor3 = on and Comp.T.WHITE or Comp.T.MUTED
                 knob.Position = UDim2.new(on and 1 or 0, on and -23 or 3, 0, 3)
         end
+        local lastToggleAt = 0
         local function toggle()
+                local now = os.clock()
+                if now - lastToggleAt < 0.22 then return end
+                lastToggleAt = now
                 local on = not (CONFIG[key] == true)
                 Comp.set(key, on)
                 render()
@@ -1435,7 +1442,7 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
                 BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, 78),
         }, parent)
-        Comp.corner(10, row)
+        Comp.corner(14, row)
         Comp.stroke(Comp.T.STROKE, 0.25, 1, row)
         Comp.padding(11, row)
 
@@ -1512,6 +1519,9 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
         handle.row = row
 
         local dragging = false
+        local touchStartX = nil
+        local touchDragging = false
+        local TOUCH_DRAG_THRESHOLD = 7
         local function setFromX(x)
                 local abs = track.AbsolutePosition.X
                 local size = math.max(1, track.AbsoluteSize.X)
@@ -1521,20 +1531,34 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
         track.InputBegan:Connect(function(io)
                 if io.UserInputType == Enum.UserInputType.MouseButton1
                         or io.UserInputType == Enum.UserInputType.Touch then
-                        dragging = true
-                        setFromX(io.Position.X)
+                        if io.UserInputType == Enum.UserInputType.Touch then
+                                -- Ignore tiny finger jitter; only begin changing after a deliberate drag.
+                                touchStartX = io.Position.X
+                                touchDragging = false
+                                dragging = true
+                        else
+                                dragging = true
+                                setFromX(io.Position.X)
+                        end
                 end
         end)
         bindShell(UserInputService.InputEnded:Connect(function(io)
                 if io.UserInputType == Enum.UserInputType.MouseButton1
                         or io.UserInputType == Enum.UserInputType.Touch then
                         dragging = false
+                        touchStartX = nil
+                        touchDragging = false
                 end
         end))
         bindShell(UserInputService.InputChanged:Connect(function(io)
-                if dragging and (io.UserInputType == Enum.UserInputType.MouseMovement
-                        or io.UserInputType == Enum.UserInputType.Touch) then
+                if not dragging then return end
+                if io.UserInputType == Enum.UserInputType.MouseMovement then
                         setFromX(io.Position.X)
+                elseif io.UserInputType == Enum.UserInputType.Touch and touchStartX then
+                        if not touchDragging and math.abs(io.Position.X - touchStartX) >= TOUCH_DRAG_THRESHOLD then
+                                touchDragging = true
+                        end
+                        if touchDragging then setFromX(io.Position.X) end
                 end
         end))
         Comp.onConfigChanged(key, function(v)
@@ -1709,7 +1733,13 @@ function Comp.createNavigationButton(parent, page, variant)
                 end,
                 setCollapsed = function() end,
         }
-        btn.MouseButton1Click:Connect(function() Shell.go(page.id) end)
+        local lastNavAt = 0
+        btn.MouseButton1Click:Connect(function()
+                local now = os.clock()
+                if now - lastNavAt < 0.18 then return end
+                lastNavAt = now
+                Shell.go(page.id)
+        end)
         return handle
 end
 
@@ -1906,18 +1936,18 @@ function Shell.pageScroll(parent)
                 Name = "Scroll",
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 9, 0, 9),
-                Size = UDim2.new(1, -18, 1, -18),
+                Position = UDim2.new(0, 14, 0, 12),
+                Size = UDim2.new(1, -28, 1, -24),
                 CanvasSize = UDim2.new(0, 0, 0, 0),
                 AutomaticCanvasSize = Enum.AutomaticSize.Y,
                 ScrollingDirection = Enum.ScrollingDirection.Y,
-                ScrollBarThickness = 4,
+                ScrollBarThickness = 3,
                 ScrollBarImageColor3 = Comp.T.FAINT,
                 ScrollBarImageTransparency = 0.35,
                 ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
         }, parent)
         local list = Comp.mk("UIListLayout", {
-                Padding = UDim.new(0, 10),
+                Padding = UDim.new(0, 12),
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, sf)
         list.Parent = sf
@@ -1982,7 +2012,7 @@ function Shell.build()
 
         local camera = Workspace.CurrentCamera
         local viewport = camera and camera.ViewportSize or Vector2.new(390, 844)
-        local rootWidth = math.min(560, math.max(260, viewport.X - 24))
+        local rootWidth = math.min(640, math.max(280, viewport.X - 32))
         local rootHeight = math.min(900, math.max(260, viewport.Y * 0.90))
         local root = Comp.mk("Frame", {
                 Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1992,7 +2022,7 @@ function Shell.build()
                 BorderSizePixel = 0, ClipsDescendants = true,
         }, gui)
         Shell.root = root
-        Comp.corner(28, root)
+        Comp.corner(24, root)
         Comp.stroke(Comp.T.STROKE, 0.10, 1, root)
         Comp.mk("UIScale", {Name = "Scale", Scale = math.min(1, tonumber(CONFIG.uiScale) or 1)}, root)
         Shell.scale = root:FindFirstChild("Scale")
@@ -2096,7 +2126,7 @@ function Shell.build()
                 Size = UDim2.new(1, 0, 0, 82),
         }, root)
         Shell.navDock = navDock
-        Comp.corner(20, navDock)
+        Comp.corner(18, navDock)
         Comp.stroke(Comp.T.STROKE, 0.10, 1, navDock)
         Comp.mk("Frame", {
                 Name = "DockDivider", BackgroundColor3 = Comp.T.STROKE,
@@ -2270,7 +2300,7 @@ function Shell.checkViewport()
         local cam = Workspace.CurrentCamera
         if not cam or not Shell.root or not Shell.root.Parent then return end
         local viewport = cam.ViewportSize
-        local width = math.min(560, math.max(260, viewport.X - 24))
+        local width = math.min(640, math.max(280, viewport.X - 32))
         local height = math.min(900, math.max(260, viewport.Y * 0.90))
         Shell.root.Size = UDim2.fromOffset(width, height)
         Shell.root.Position = UDim2.new(0.5, 0, 0.5, 0)
@@ -3258,7 +3288,7 @@ function Pages.buildTracker()
                 .row.LayoutOrder = 10
         Comp.createToggle(scroll, "espShowLoc", "Junkyard location", "Show the junkyard name on each billboard", 11)
                 .row.LayoutOrder = 11
-        Comp.createSlider(scroll, "espMaxDist", 200, 5000, 100, "Maximum tracking distance", function(v) return tostring(math.floor(v)) .. " studs" end)
+        Comp.createSlider(scroll, "espMaxDist", 200, 10000, 100, "Maximum tracking distance", function(v) return tostring(math.floor(v)) .. " studs" end)
                 .row.LayoutOrder = 12
         Comp.createSlider(scroll, "espMaxLabels", 5, 100, 1, "Maximum visible labels", function(v) return tostring(v) end)
                 .row.LayoutOrder = 13
