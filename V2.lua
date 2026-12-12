@@ -45,6 +45,31 @@
    * cancellable task registry; owned-reference cleanup (no workspace
      descendant scans); ESP instances live in one owned FX folder
    * accent live-repaint (no full UI rebuild on accent change)
+
+ v3.1 (THIS BUILD) — crash fix + Android-first + Glass direction:
+   * FIX (boot crash): "Unable to assign property Color. Color3 expected,
+     got nil" — Theme.bind resolved tokens from the wrong table; every
+     bound color was nil, the first UIStroke assignment aborted HUD.build
+     and the console never appeared. Tokens now resolve through a
+     type-checked guard with a hard fallback, and every bound property
+     write is pcall-guarded: a bad token warns, it can never crash a
+     build. Each boot step is also individually pcall-wrapped now.
+   * ANDROID-FIRST (primary target):
+     - the console canvas SHRINKS on small screens (480-820px wide) instead
+       of scaling a desktop window down to illegible text; render scale
+       never drops below 0.8 automatically; uiScale remains a user pref
+     - window dragging is clamped on-screen; rotation / resolution changes
+       re-fit the console live (ViewportSize signal, debounced)
+     - backdrop blur (BlurEffect = full-screen post pass) is auto-disabled
+       on touch devices; glass look comes from layered translucency instead
+     - 44px+ touch targets on toggles/sliders/dropdowns/chips/tabs, with
+       press feedback (MouseEnter never fires on Android)
+     - the on-screen keyboard lifts the console out of the way
+     - spawn alerts/ticker avoid the Roblox mobile thumb/jump zone
+     - compact topbar/footer when the canvas is narrow (portrait)
+   * VISUAL: "Glass" — deep black + charcoal layers, silver hairlines and
+     text, selective signal-orange accent, soft vertical gradients, larger
+     radii, faint glow edge, non-blocking scrim behind the console.
 ================================================================================
 ]=]
 
@@ -64,6 +89,15 @@ while LocalPlayer == nil do
   LocalPlayer = Players.LocalPlayer
 end
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
+
+-- Touch platform detection (Android phones/tablets via executor). Drives the
+-- blur guard, keyboard lift, notification offsets and hint texts. Sizing is
+-- driven by the live viewport, not by this flag, so touch-capable laptops only
+-- lose the (expensive) blur effect — nothing else.
+local IS_TOUCH = false
+pcall(function()
+  IS_TOUCH = UserInputService.TouchEnabled == true
+end)
 
 -- Environment guards ----------------------------------------------------------
 local genv = _G
@@ -114,7 +148,7 @@ local ESPSys, Notif = {}, {}
 -- Presentation layer rebuilt for v3.0:
 local Theme, Kit, HUD, Views, Main = {}, {}, {}, {}, {}
 
-local VERSION     = "3.0.0"
+local VERSION     = "3.1.0"
 local BUILD       = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"   -- same file as v2.x (settings migrate)
 
@@ -176,7 +210,7 @@ end
 local CONFIG_DEFAULT = {
   -- interface
   uiScale        = 1,
-  accent         = "amber",  -- amber | violet | blue | cyan | emerald | crimson
+  accent         = "orange",  -- orange | violet | blue | cyan | emerald | crimson
   blurEnabled    = true,
   animations     = true,
   -- esp / visual tracking
@@ -215,7 +249,7 @@ local CONFIG = {}
 -- Whitelist + type/range validation (fixes v2.x permissive merge).
 Conf.SCHEMA = {
   uiScale        = { t = "number", min = 0.75, max = 1.25 },
-  accent         = { t = "enum", list = { "amber", "violet", "blue", "cyan", "emerald", "crimson" } },
+  accent         = { t = "enum", list = { "orange", "violet", "blue", "cyan", "emerald", "crimson" } },
   blurEnabled    = { t = "boolean" },
   animations     = { t = "boolean" },
   espGlobal      = { t = "boolean" },
@@ -252,6 +286,9 @@ Conf.SCHEMA = {
 
 -- Returns the validated value, or nil when the value does not match the schema.
 function Conf.validate(key, value)
+  -- v3.1: legacy v3.0 saves stored the accent as "amber" — remap once so old
+  -- configs keep working with the retuned orange signal accent.
+  if key == "accent" and value == "amber" then value = "orange" end
   local spec = Conf.SCHEMA[key]
   if not spec then return nil end
   if spec.t == "boolean" then
@@ -421,7 +458,7 @@ function Utils.dim(c, f)
 end
 
 function Utils.tierBg(c)
-  return c:Lerp(Color3.fromRGB(17, 22, 28), 0.78)
+  return c:Lerp(Color3.fromRGB(16, 17, 20), 0.78)
 end
 
 --]] CATALOG: 74 vehicles of Junk Mechanics (mirrors Shared.Data.Vehicles.Data)
@@ -1374,8 +1411,8 @@ function ESPSys.ensure(model, info)
   local bb = Instance.new("BillboardGui")
   bb.Name = "ZENX_ESP"
   bb.Adornee = info.root
-  bb.Size = UDim2.fromOffset(280, 22)
-  bb.StudsOffset = Vector3.new(0, 4, 0)
+  bb.Size = UDim2.fromOffset(300, 24)
+  bb.StudsOffset = Vector3.new(0, 5, 0)
   bb.AlwaysOnTop = true
   bb.LightInfluence = 0
   bb.MaxDistance = CONFIG.espMaxDist or 2000
@@ -1383,17 +1420,17 @@ function ESPSys.ensure(model, info)
 
   local lbl = Instance.new("TextLabel")
   lbl.Size = UDim2.fromScale(1, 1)
-  lbl.BackgroundTransparency = 0.25
+  lbl.BackgroundTransparency = 0.15   -- v3.1: darker plate — readable over bright mobile scenes
   lbl.BackgroundColor3 = Theme.C.sunken
   lbl.RichText = true
   lbl.Font = Theme.F.mono
-  lbl.TextSize = 13
+  lbl.TextSize = 14                  -- v3.1: up from 13 for small screens
   lbl.TextColor3 = Theme.C.ink
-  lbl.TextStrokeTransparency = 0.4
+  lbl.TextStrokeTransparency = 0.55  -- softer outline, keeps contrast without glare
   lbl.TextTruncate = Enum.TextTruncate.AtEnd
   lbl.Parent = bb
   local corner = Instance.new("UICorner")
-  corner.CornerRadius = UDim.new(0, 4)
+  corner.CornerRadius = UDim.new(0, 6)
   corner.Parent = lbl
 
   bb.Parent = fx
@@ -1543,23 +1580,27 @@ function Notif.clear()
   Notif.HISTORY = {}
 end
 
---]] THEME — Yard Ops design tokens ------------------------------------------------
+--]] THEME — Glass design tokens (deep black / silver / signal orange) ----------------
+-- v3.1: palette retuned from the blue-tinted "Yard Ops" graphite to the glass
+-- direction — deep black foundation, charcoal layered surfaces, silver
+-- hairlines and text, and a selective signal-orange accent for interactive
+-- highlights only (nav indicator, active states, key buttons).
 Theme.C = {
-  bg       = Color3.fromRGB(12, 15, 19),
-  surface  = Color3.fromRGB(17, 22, 28),
-  raised   = Color3.fromRGB(24, 31, 39),
-  sunken   = Color3.fromRGB(9, 12, 15),
-  line     = Color3.fromRGB(41, 50, 62),
-  lineSoft = Color3.fromRGB(30, 38, 47),
-  ink      = Color3.fromRGB(233, 238, 244),
-  ink2     = Color3.fromRGB(150, 163, 178),
-  ink3     = Color3.fromRGB(94, 108, 123),
-  ok       = Color3.fromRGB(61, 214, 140),
-  warn     = Color3.fromRGB(245, 165, 36),
+  bg       = Color3.fromRGB(10, 11, 13),   -- deep black foundation
+  surface  = Color3.fromRGB(16, 17, 20),   -- charcoal glass panel
+  raised   = Color3.fromRGB(24, 25, 30),   -- raised glass element
+  sunken   = Color3.fromRGB(7, 8, 10),     -- inset well
+  line     = Color3.fromRGB(66, 70, 80),   -- silver hairline
+  lineSoft = Color3.fromRGB(47, 50, 58),   -- soft silver border
+  ink      = Color3.fromRGB(240, 243, 248),-- white text
+  ink2     = Color3.fromRGB(172, 180, 192),-- soft silver text
+  ink3     = Color3.fromRGB(114, 122, 136),-- muted gray text
+  ok       = Color3.fromRGB(66, 214, 148),
+  warn     = Color3.fromRGB(255, 170, 64),
   err      = Color3.fromRGB(255, 92, 92),
-  info     = Color3.fromRGB(76, 194, 255),
-  accent     = Color3.fromRGB(255, 176, 32),
-  accentSoft = Color3.fromRGB(255, 205, 108),
+  info     = Color3.fromRGB(122, 200, 255),
+  accent     = Color3.fromRGB(255, 122, 26),  -- signal orange
+  accentSoft = Color3.fromRGB(255, 170, 106),
 }
 
 Theme.F = {
@@ -1570,7 +1611,8 @@ Theme.F = {
 }
 
 Theme.ACCENTS = {
-  amber   = { Color3.fromRGB(255, 176, 32), Color3.fromRGB(255, 205, 108) },
+  orange  = { Color3.fromRGB(255, 122, 26), Color3.fromRGB(255, 170, 106) }, -- default
+  amber   = { Color3.fromRGB(255, 122, 26), Color3.fromRGB(255, 170, 106) }, -- legacy save alias -> orange
   violet  = { Color3.fromRGB(139, 92, 246), Color3.fromRGB(176, 148, 255) },
   blue    = { Color3.fromRGB(64, 132, 244), Color3.fromRGB(120, 170, 255) },
   cyan    = { Color3.fromRGB(34, 211, 238), Color3.fromRGB(110, 235, 255) },
@@ -1582,9 +1624,24 @@ Theme.ACCENTS = {
 -- rebuilding the whole UI (v2.x destroyed and rebuilt every GUI on accent swap).
 Theme.BOUND = {}   -- { {inst, prop, which} }
 
+-- v3.1 FIX (the reported crash): v3.0 resolved tokens from the Theme NAMESPACE
+-- table ("Theme.accent" -> nil) and assigned the nil straight into Color3
+-- properties, which threw "Unable to assign property Color. Color3 expected,
+-- got nil" at every bind site and killed the entire boot. The palette lives in
+-- Theme.C. The resolved value is now type-checked with a hard fallback and the
+-- assignment itself is pcall-guarded, so a missing token can only log a
+-- warning — it can never abort a build again.
 function Theme.bind(inst, prop, which)
-  table.insert(Theme.BOUND, {inst = inst, prop = prop, which = which or "accent"})
-  inst[prop] = Theme[which or "accent"]
+  which = which or "accent"
+  local v = Theme.C[which]
+  if typeof(v) ~= "Color3" then
+    v = Theme.C.accent
+    if typeof(v) ~= "Color3" then v = Color3.fromRGB(255, 122, 26) end
+    logErr("theme token missing", tostring(which) .. " (fallback applied)")
+  end
+  table.insert(Theme.BOUND, {inst = inst, prop = prop, which = which})
+  local ok, err = pcall(function() inst[prop] = v end)
+  if not ok then logErr("theme bind", tostring(prop) .. " -> " .. tostring(err)) end
   return inst
 end
 
@@ -1598,11 +1655,11 @@ end
 function Theme.accentName()
   local n = CONFIG.accent
   if Theme.ACCENTS[n] then return n end
-  return "amber"
+  return "orange"
 end
 
 function Theme.setAccent(name)
-  if not Theme.ACCENTS[name] then name = "amber" end
+  if not Theme.ACCENTS[name] then name = "orange" end
   local pair = Theme.ACCENTS[name]
   Theme.C.accent = pair[1]
   Theme.C.accentSoft = pair[2]
@@ -1645,6 +1702,15 @@ function Kit.stroke(color, transparency, thickness, parent)
     Transparency = transparency or 0,
     Thickness = thickness or 1,
     ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+  }, parent)
+end
+
+-- v3.1: soft vertical gradient (glass sheen). One cheap UIGradient per surface,
+-- no post-processing — Android renderer friendly.
+function Kit.grad(parent, c1, c2, rotation)
+  return Kit.mk("UIGradient", {
+    Color = ColorSequence.new(c1, c2),
+    Rotation = rotation or 90,
   }, parent)
 end
 
@@ -1691,6 +1757,28 @@ function Kit.hoverable(btn, base, hover)
       btn.BackgroundColor3 = base
     end
   end)
+  -- v3.1: touch press feedback — MouseEnter/MouseLeave never fire on Android,
+  -- so without this buttons gave zero tap feedback on the target platform.
+  btn.InputBegan:Connect(function(io)
+    if io.UserInputType == Enum.UserInputType.MouseButton1
+        or io.UserInputType == Enum.UserInputType.Touch then
+      if CONFIG.animations ~= false then
+        Kit.anim(btn, 0.08, {BackgroundColor3 = hover})
+      else
+        btn.BackgroundColor3 = hover
+      end
+    end
+  end)
+  btn.InputEnded:Connect(function(io)
+    if io.UserInputType == Enum.UserInputType.MouseButton1
+        or io.UserInputType == Enum.UserInputType.Touch then
+      if CONFIG.animations ~= false then
+        Kit.anim(btn, 0.14, {BackgroundColor3 = base})
+      else
+        btn.BackgroundColor3 = base
+      end
+    end
+  end)
 end
 
 -- Corner bracket motif (HUD reticle corners)
@@ -1714,20 +1802,22 @@ function Kit.brackets(parent, len, thick, inset)
     }, parent)
     -- horizontal arm along the corner's top/bottom edge
     local h = Kit.mk("Frame", {
-      BackgroundColor3 = Theme.C.accent,
+      BackgroundColor3 = Theme.C.line,   -- v3.1: silver hairline, orange stays interactive-only
+      BackgroundTransparency = 0.25,
       BorderSizePixel = 0,
       Position = (vAnchor == 0) and UDim2.new(0, 0, 0, 0) or UDim2.new(0, 0, 1, -thick),
       Size = UDim2.new(1, 0, 0, thick),
     }, corner)
     -- vertical arm along the corner's left/right edge
     local v = Kit.mk("Frame", {
-      BackgroundColor3 = Theme.C.accent,
+      BackgroundColor3 = Theme.C.line,
+      BackgroundTransparency = 0.25,
       BorderSizePixel = 0,
       Position = (hAnchor == 0) and UDim2.new(0, 0, 0, 0) or UDim2.new(1, -thick, 0, 0),
       Size = UDim2.new(0, thick, 1, 0),
     }, corner)
-    Theme.bind(h, "BackgroundColor3")
-    Theme.bind(v, "BackgroundColor3")
+    Kit.corner(1, h)
+    Kit.corner(1, v)
     table.insert(arms, h)
     table.insert(arms, v)
   end
@@ -1760,11 +1850,11 @@ function Kit.button(parent, opts, onClick)
     AutoButtonColor = false,
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Size = opts.size or UDim2.new(0, 120, 0, 30),
+    Size = opts.size or UDim2.new(0, 120, 0, 34),
     Position = opts.pos,
     Font = opts.mono and Theme.F.mono or Theme.F.head,
     Text = opts.text or "",
-    TextSize = opts.textSize or 11,
+    TextSize = opts.textSize or 12,
     TextColor3 = Theme.C.ink,
     LayoutOrder = opts.order or 0,
   }, parent)
@@ -1772,24 +1862,25 @@ function Kit.button(parent, opts, onClick)
   if kind == "solid" then
     Theme.bind(btn, "BackgroundColor3")
     btn.TextColor3 = Theme.C.sunken
-    Kit.corner(4, btn)
+    Kit.corner(8, btn)
+    Kit.grad(btn, Theme.C.accentSoft, Theme.C.accent)  -- gentle orange gradient
     Kit.hoverable(btn, Theme.C.accent, Theme.C.accentSoft)
   elseif kind == "line" then
     btn.BackgroundTransparency = 1
     btn.TextColor3 = Theme.C.accent
     Theme.bind(Kit.stroke(Theme.C.accent, 0, 1, btn), "Color")
-    Kit.corner(4, btn)
+    Kit.corner(8, btn)
     btn.MouseEnter:Connect(function() btn.TextColor3 = Theme.C.accentSoft end)
     btn.MouseLeave:Connect(function() btn.TextColor3 = Theme.C.accent end)
   elseif kind == "danger" then
     btn.BackgroundColor3 = Theme.C.raised
     btn.TextColor3 = Theme.C.err
     Kit.stroke(Theme.C.err, 0.4, 1, btn)
-    Kit.corner(4, btn)
+    Kit.corner(8, btn)
     Kit.hoverable(btn, Theme.C.raised, Utils.dim(Theme.C.err, 0.75))
   else -- ghost
-    Kit.stroke(Theme.C.lineSoft, 0, 1, btn)
-    Kit.corner(4, btn)
+    Kit.stroke(Theme.C.lineSoft, 0.2, 1, btn)
+    Kit.corner(8, btn)
     Kit.hoverable(btn, Theme.C.raised, Theme.C.line)
   end
   if onClick then
@@ -1807,16 +1898,16 @@ function Kit.iconBtn(parent, glyph, onClick, opts)
     AutoButtonColor = false,
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Size = UDim2.new(0, opts.size or 30, 0, opts.size or 30),
+    Size = UDim2.new(0, opts.size or 36, 0, opts.size or 36),
     Position = opts.pos,
     Font = opts.mono and Theme.F.mono or Theme.F.head,
     Text = glyph or "",
-    TextSize = opts.textSize or 12,
+    TextSize = opts.textSize or 13,
     TextColor3 = opts.color or Theme.C.ink2,
     LayoutOrder = opts.order or 0,
   }, parent)
-  Kit.corner(4, btn)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, btn)
+  Kit.corner(8, btn)
+  Kit.stroke(Theme.C.lineSoft, 0.2, 1, btn)
   Kit.hoverable(btn, Theme.C.raised, Theme.C.line)
   if onClick then
     btn.MouseButton1Click:Connect(function()
@@ -1855,14 +1946,14 @@ function Kit.tierTag(parent, tier)
   local tag = Kit.mk("TextLabel", {
     BackgroundColor3 = Utils.tierBg(c),
     BorderSizePixel = 0,
-    Size = UDim2.new(0, 34, 0, 18),
+    Size = UDim2.new(0, 36, 0, 20),
     Font = Theme.F.mono,
     Text = tier and tier > 0 and ("T" .. tostring(tier)) or "?",
-    TextSize = 11,
+    TextSize = 12,
     TextColor3 = c,
     LayoutOrder = 0,
   }, parent)
-  Kit.corner(4, tag)
+  Kit.corner(5, tag)
   Kit.stroke(c, 0.55, 1, tag)
   local handle = {}
   function handle.set(t)
@@ -1884,28 +1975,28 @@ function Kit.chip(parent, text, opts)
     BackgroundColor3 = Theme.C.surface,
     BorderSizePixel = 0,
     AutomaticSize = Enum.AutomaticSize.X,
-    Size = UDim2.new(0, 0, 0, opts.height or 24),
+    Size = UDim2.new(0, 0, 0, opts.height or 30),
     Font = Theme.F.mono,
     Text = text,
-    TextSize = opts.textSize or 11,
+    TextSize = opts.textSize or 12,
     TextColor3 = Theme.C.ink3,
     LayoutOrder = opts.order or 0,
   }, parent)
-  Kit.corner(4, chip)
-  Kit.paddingSides(10, chip)
-  local s = Kit.stroke(Theme.C.lineSoft, 0, 1, chip)
+  Kit.corner(6, chip)
+  Kit.paddingSides(12, chip)
+  local s = Kit.stroke(Theme.C.lineSoft, 0.2, 1, chip)
   local handle = {btn = chip}
   local function render(active)
     if active then
       chip.BackgroundColor3 = Utils.tierBg(c)
       chip.TextColor3 = c
       s.Color = c
-      s.Transparency = 0.35
+      s.Transparency = 0.3
     else
       chip.BackgroundColor3 = Theme.C.surface
       chip.TextColor3 = Theme.C.ink3
       s.Color = Theme.C.lineSoft
-      s.Transparency = 0
+      s.Transparency = 0.2
     end
   end
   render(opts.active == true)
@@ -1923,108 +2014,117 @@ function Kit.chip(parent, text, opts)
   return handle
 end
 
--- Conf-bound toggle switch row
+-- Conf-bound toggle switch row (v3.1: 44/54px rows, 46x26 pill rail, and the
+-- WHOLE ROW is the tap target — thumbs were missing the old 36x20 switch).
 function Kit.toggle(parent, key, title, hint, order)
-  local h = hint and 46 or 36
+  local h = hint and 54 or 44
   local row = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
     Size = UDim2.new(1, 0, 0, h),
     LayoutOrder = order or 0,
   }, parent)
-  Kit.corner(4, row)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, row)
+  Kit.corner(10, row)
+  Kit.stroke(Theme.C.lineSoft, 0.2, 1, row)
   Kit.label(row, title, {
-    pos = UDim2.new(0, 10, 0, hint and 5 or 0),
-    size = UDim2.new(1, -66, 0, 16),
+    pos = UDim2.new(0, 12, 0, hint and 7 or 0),
+    size = UDim2.new(1, -72, 0, 16),
     head = true, textSize = 12, color = Theme.C.ink,
   })
   if hint then
     Kit.label(row, hint, {
-      pos = UDim2.new(0, 10, 0, 24),
-      size = UDim2.new(1, -66, 0, 16),
+      pos = UDim2.new(0, 12, 0, 29),
+      size = UDim2.new(1, -72, 0, 18),
       textSize = 10, color = Theme.C.ink3, wrap = true,
     })
   end
-  local rail = Kit.mk("TextButton", {
-    AutoButtonColor = false,
+  local rail = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.lineSoft,
     BorderSizePixel = 0,
-    Position = UDim2.new(1, -46, 0.5, -10),
-    Size = UDim2.new(0, 36, 0, 20),
-    Text = "",
+    Position = UDim2.new(1, -58, 0.5, -13),
+    Size = UDim2.new(0, 46, 0, 26),
   }, row)
-  Kit.corner(3, rail)
+  Kit.corner(13, rail)
   local knob = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.ink3,
     BorderSizePixel = 0,
-    Size = UDim2.new(0, 14, 0, 14),
-    Position = UDim2.new(0, 3, 0.5, -7),
+    Size = UDim2.new(0, 20, 0, 20),
+    Position = UDim2.new(0, 3, 0.5, -10),
   }, rail)
-  Kit.corner(2, knob)
+  Kit.corner(10, knob)
 
   local handle = {row = row}
   local function render()
     local on = CONFIG[key] == true
     rail.BackgroundColor3 = on and Theme.C.accent or Theme.C.lineSoft
-    knob.Position = UDim2.new(0, on and 19 or 3, 0.5, -7)
-    knob.BackgroundColor3 = on and Theme.C.sunken or Theme.C.ink3
+    knob.Position = UDim2.new(0, on and 23 or 3, 0.5, -10)
+    knob.BackgroundColor3 = on and Theme.C.ink or Theme.C.ink3
   end
   render()
   handle.render = render
-  rail.MouseButton1Click:Connect(function()
+  local hit = Kit.mk("TextButton", {
+    BackgroundTransparency = 1,
+    Size = UDim2.new(1, 0, 1, 0),
+    Text = "",
+    AutoButtonColor = false,
+    ZIndex = 3,
+  }, row)
+  hit.MouseButton1Click:Connect(function()
     Conf.set(key, CONFIG[key] ~= true)
   end)
   Conf.listen(key, function(v)
     if CONFIG.animations ~= false then
-      Kit.anim(knob, 0.12, {Position = UDim2.new(0, v == true and 19 or 3, 0.5, -7)})
+      Kit.anim(knob, 0.12, {Position = UDim2.new(0, v == true and 23 or 3, 0.5, -10)})
     end
     render()
   end)
   return handle
 end
 
--- Conf-bound slider row
+-- Conf-bound slider row (v3.1: 64px row, 6px track with a 28px invisible touch
+-- zone so thumbs can grab it, 16px nub; drag listeners self-disconnect with
+-- the row so rebuilds no longer leak zombie connections).
 function Kit.slider(parent, key, min, max, step, title, fmt, order)
   local row = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Size = UDim2.new(1, 0, 0, 56),
+    Size = UDim2.new(1, 0, 0, 64),
     LayoutOrder = order or 0,
   }, parent)
-  Kit.corner(4, row)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, row)
+  Kit.corner(10, row)
+  Kit.stroke(Theme.C.lineSoft, 0.2, 1, row)
   Kit.label(row, title, {
-    pos = UDim2.new(0, 10, 0, 8),
-    size = UDim2.new(1, -96, 0, 16),
+    pos = UDim2.new(0, 12, 0, 8),
+    size = UDim2.new(1, -106, 0, 16),
     head = true, textSize = 12, color = Theme.C.ink, truncate = true,
   })
   local valueLabel = Kit.label(row, "", {
-    pos = UDim2.new(1, -86, 0, 8),
-    size = UDim2.new(0, 76, 0, 16),
+    pos = UDim2.new(1, -96, 0, 8),
+    size = UDim2.new(0, 84, 0, 16),
     mono = true, textSize = 12, color = Theme.C.ink2, align = Enum.TextXAlignment.Right,
   })
   local track = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.sunken,
     BorderSizePixel = 0,
-    Position = UDim2.new(0, 10, 0, 34),
-    Size = UDim2.new(1, -20, 0, 4),
+    Position = UDim2.new(0, 12, 0, 42),
+    Size = UDim2.new(1, -24, 0, 6),
   }, row)
-  Kit.corner(2, track)
+  Kit.corner(3, track)
   local fill = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.accent,
     BorderSizePixel = 0,
     Size = UDim2.new(0.5, 0, 1, 0),
   }, track)
-  Kit.corner(2, fill)
+  Kit.corner(3, fill)
   Theme.bind(fill, "BackgroundColor3")
   local nub = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.ink,
     BorderSizePixel = 0,
-    Size = UDim2.new(0, 12, 0, 12),
-    Position = UDim2.new(0.5, -6, 0.5, -6),
+    Size = UDim2.new(0, 16, 0, 16),
+    Position = UDim2.new(0.5, -8, 0.5, -8),
   }, track)
-  Kit.corner(2, nub)
+  Kit.corner(8, nub)
+  Kit.stroke(Theme.C.bg, 0,  1, nub)
 
   local value = tonumber(CONFIG[key]) or min
   if value < min then value = min end
@@ -2034,7 +2134,7 @@ function Kit.slider(parent, key, min, max, step, title, fmt, order)
     local rel = (value - min) / math.max(1e-6, max - min)
     rel = math.clamp(rel, 0, 1)
     fill.Size = UDim2.new(rel, 0, 1, 0)
-    nub.Position = UDim2.new(rel, -6, 0.5, -6)
+    nub.Position = UDim2.new(rel, -8, 0.5, -8)
     valueLabel.Text = fmt and fmt(value) or tostring(math.floor(value))
   end
   local function setValue(v, notify)
@@ -2057,25 +2157,42 @@ function Kit.slider(parent, key, min, max, step, title, fmt, order)
     local rel = math.clamp((x - abs) / size, 0, 1)
     setValue(min + rel * (max - min), true)
   end
-  track.InputBegan:Connect(function(io)
+  local function onBegin(io)
     if io.UserInputType == Enum.UserInputType.MouseButton1
         or io.UserInputType == Enum.UserInputType.Touch then
       dragging = true
       setFromX(io.Position.X)
     end
-  end)
-  bind(UserInputService.InputEnded:Connect(function(io)
+  end
+  -- invisible 28px grab zone over the thin track (Android fingers can't hit 6px)
+  local zone = Kit.mk("Frame", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 2, 0, 32),
+    Size = UDim2.new(1, -4, 0, 28),
+    ZIndex = 2,
+  }, row)
+  zone.InputBegan:Connect(onBegin)
+  track.InputBegan:Connect(onBegin)
+  local endConn, moveConn
+  endConn = UserInputService.InputEnded:Connect(function(io)
     if io.UserInputType == Enum.UserInputType.MouseButton1
         or io.UserInputType == Enum.UserInputType.Touch then
       dragging = false
     end
-  end))
-  bind(UserInputService.InputChanged:Connect(function(io)
+  end)
+  moveConn = UserInputService.InputChanged:Connect(function(io)
     if dragging and (io.UserInputType == Enum.UserInputType.MouseMovement
         or io.UserInputType == Enum.UserInputType.Touch) then
       setFromX(io.Position.X)
     end
-  end))
+  end)
+  bind(endConn)
+  bind(moveConn)
+  row.Destroying:Connect(function()
+    dragging = false
+    pcall(function() endConn:Disconnect() end)
+    pcall(function() moveConn:Disconnect() end)
+  end)
   Conf.listen(key, function(v)
     v = tonumber(v) or value
     if v ~= value then
@@ -2086,16 +2203,18 @@ function Kit.slider(parent, key, min, max, step, title, fmt, order)
   return handle
 end
 
--- Conf-bound inline-expanding dropdown
+-- Conf-bound inline-expanding dropdown (v3.1: 44px trigger, 34px option rows —
+-- touch-friendly; the closed height now respects the caller's own row height
+-- instead of snapping back to a hardcoded value).
 function Kit.dropdown(parent, key, options, title, onChanged, order)
   local holder = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Size = UDim2.new(1, 0, 0, 34),
+    Size = UDim2.new(1, 0, 0, 44),
     LayoutOrder = order or 0,
   }, parent)
-  Kit.corner(4, holder)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, holder)
+  Kit.corner(10, holder)
+  Kit.stroke(Theme.C.lineSoft, 0.2, 1, holder)
 
   local current = tostring(CONFIG[key] or "")
   local currentLabel = options[1] and options[1].label or current
@@ -2109,41 +2228,47 @@ function Kit.dropdown(parent, key, options, title, onChanged, order)
     Font = Theme.F.mono,
     Text = (title and (title .. " // ") or "") .. currentLabel,
     TextColor3 = Theme.C.ink,
-    TextSize = 11,
+    TextSize = 12,
     TextXAlignment = Enum.TextXAlignment.Left,
     AutoButtonColor = false,
   }, holder)
-  Kit.paddingSides(10, button)
+  Kit.paddingSides(12, button)
 
   local panel = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
     Position = UDim2.new(0, 0, 1, 4),
-    Size = UDim2.new(1, 0, 0, #options * 26 + 6),
+    Size = UDim2.new(1, 0, 0, #options * 34 + 10),
     Visible = false,
     ZIndex = 6,
   }, holder)
-  Kit.corner(4, panel)
-  Kit.stroke(Theme.C.line, 0, 1, panel)
+  Kit.corner(10, panel)
+  Kit.stroke(Theme.C.line, 0.1, 1, panel)
   Kit.mk("UIListLayout", {
     Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder,
   }, panel)
 
   local handle = {row = holder}
   local open = false
-  local function setHeight(h)
+  local baseH = holder.Size.Y.Offset
+  local function setHeight(hx)
     local w = holder.Size
-    holder.Size = UDim2.new(w.Scale, w.Offset, 0, h)
+    holder.Size = UDim2.new(w.Scale, w.Offset, 0, hx)
   end
   local function close()
     open = false
     panel.Visible = false
-    setHeight(34)
+    setHeight(baseH)
   end
   local function toggle()
     open = not open
     panel.Visible = open
-    setHeight(open and (38 + #options * 26 + 6) or 34)
+    if open then
+      baseH = holder.Size.Y.Offset
+      setHeight(baseH + 4 + #options * 34 + 10)
+    else
+      setHeight(baseH)
+    end
   end
   button.MouseButton1Click:Connect(toggle)
 
@@ -2157,22 +2282,38 @@ function Kit.dropdown(parent, key, options, title, onChanged, order)
   for i = 1, #options do
     local opt = options[i]
     local btn = Kit.mk("TextButton", {
-      BackgroundTransparency = 1,
       BackgroundColor3 = Theme.C.raised,
-      Size = UDim2.new(1, 0, 0, 24),
+      BackgroundTransparency = 1,
+      Size = UDim2.new(1, 0, 0, 34),
       Font = Theme.F.mono,
       Text = opt.label,
       TextColor3 = Theme.C.ink3,
-      TextSize = 11,
+      TextSize = 12,
       TextXAlignment = Enum.TextXAlignment.Left,
       LayoutOrder = i,
       AutoButtonColor = false,
       ZIndex = 6,
     }, panel)
-    Kit.paddingSides(8, btn)
-    Kit.corner(3, btn)
+    Kit.paddingSides(10, btn)
+    Kit.corner(6, btn)
     btn.MouseEnter:Connect(function() btn.TextColor3 = Theme.C.accent end)
     btn.MouseLeave:Connect(function() btn.TextColor3 = Theme.C.ink3 end)
+    -- touch press feedback: highlight the row while the finger is down
+    btn.InputBegan:Connect(function(io)
+      if io.UserInputType == Enum.UserInputType.MouseButton1
+          or io.UserInputType == Enum.UserInputType.Touch then
+        btn.BackgroundColor3 = Theme.C.sunken
+        btn.BackgroundTransparency = 0
+        btn.TextColor3 = Theme.C.accent
+      end
+    end)
+    btn.InputEnded:Connect(function(io)
+      if io.UserInputType == Enum.UserInputType.MouseButton1
+          or io.UserInputType == Enum.UserInputType.Touch then
+        btn.BackgroundTransparency = 1
+        btn.TextColor3 = Theme.C.ink3
+      end
+    end)
     btn.MouseButton1Click:Connect(function() select(opt) end)
   end
   handle.close = close
@@ -2184,11 +2325,11 @@ function Kit.segment(parent, key, options, title, onChanged, order)
   local row = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Size = UDim2.new(1, 0, 0, 34),
+    Size = UDim2.new(1, 0, 0, 44),
     LayoutOrder = order or 0,
   }, parent)
-  Kit.corner(4, row)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, row)
+  Kit.corner(10, row)
+  Kit.stroke(Theme.C.lineSoft, 0.2, 1, row)
   local leftPad = 10
   if title then
     Kit.label(row, title, {
@@ -2230,11 +2371,11 @@ function Kit.segment(parent, key, options, title, onChanged, order)
       Size = UDim2.new(1 / #options, -6, 1, 0),
       Font = Theme.F.mono,
       Text = opt.label,
-      TextSize = 10,
+      TextSize = 11,
       TextColor3 = Theme.C.ink3,
       LayoutOrder = i,
     }, segHolder)
-    Kit.corner(3, btn)
+    Kit.corner(8, btn)
     local indicator = Kit.mk("Frame", {
       BackgroundColor3 = Theme.C.accentSoft,
       BorderSizePixel = 0,
@@ -2268,8 +2409,9 @@ function Kit.panel(parent, title, order, height)
     LayoutOrder = order or 0,
     ClipsDescendants = true,
   }, parent)
-  Kit.corner(6, frame)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, frame)
+  Kit.corner(12, frame)
+  Kit.stroke(Theme.C.lineSoft, 0.15, 1, frame)
+  Kit.grad(frame, Theme.C.raised, Theme.C.surface)  -- v3.1: gentle glass sheen
   local slash = Kit.label(frame, "//", {
     pos = UDim2.new(0, 10, 0, 5),
     size = UDim2.new(0, 14, 0, 14),
@@ -2337,26 +2479,26 @@ function Kit.search(parent, placeholder, onChanged, order)
   local box = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.sunken,
     BorderSizePixel = 0,
-    Size = UDim2.new(1, 0, 0, 32),
+    Size = UDim2.new(1, 0, 0, 40),
     LayoutOrder = order or 0,
   }, parent)
-  Kit.corner(4, box)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, box)
+  Kit.corner(8, box)
+  Kit.stroke(Theme.C.lineSoft, 0.2, 1, box)
   local hint = Kit.label(box, "SEARCH", {
     pos = UDim2.new(0, 8, 0, 0),
-    size = UDim2.new(0, 50, 1, 0),
+    size = UDim2.new(0, 52, 1, 0),
     mono = true, textSize = 10, color = Theme.C.ink3,
   })
   local input = Kit.mk("TextBox", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(0, 60, 0, 0),
-    Size = UDim2.new(1, -66, 1, 0),
+    Position = UDim2.new(0, 64, 0, 0),
+    Size = UDim2.new(1, -70, 1, 0),
     Font = Theme.F.body,
     PlaceholderText = placeholder or "name...",
     Text = "",
     TextColor3 = Theme.C.ink,
     PlaceholderColor3 = Theme.C.ink3,
-    TextSize = 12,
+    TextSize = 13,
     TextXAlignment = Enum.TextXAlignment.Left,
     ClearTextOnFocus = false,
   }, box)
@@ -2389,8 +2531,8 @@ function Kit.imagePanel(parent, imageId, fallbackText)
     BorderSizePixel = 0,
     Size = UDim2.new(1, 0, 1, 0),
   }, parent)
-  Kit.corner(4, frame)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, frame)
+  Kit.corner(8, frame)
+  Kit.stroke(Theme.C.lineSoft, 0.2, 1, frame)
   local img = Kit.mk("ImageLabel", {
     BackgroundTransparency = 1,
     Size = UDim2.new(1, -8, 1, -8),
@@ -2431,8 +2573,9 @@ function Kit.statTile(parent, order)
     LayoutOrder = order or 0,
     ClipsDescendants = true,
   }, parent)
-  Kit.corner(6, tile)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, tile)
+  Kit.corner(10, tile)
+  Kit.stroke(Theme.C.lineSoft, 0.15, 1, tile)
+  Kit.grad(tile, Theme.C.raised, Theme.C.surface)
   local tick = Kit.mk("Frame", {  -- accent tick, top-left
     BackgroundColor3 = Theme.C.accent,
     BorderSizePixel = 0,
@@ -2486,12 +2629,12 @@ function Kit.specRow(parent, title, order)
   }, parent)
   Kit.label(row, title, {
     size = UDim2.new(0.55, 0, 1, 0),
-    body = true, textSize = 11, color = Theme.C.ink2, truncate = true,
+    body = true, textSize = 12, color = Theme.C.ink2, truncate = true,
   })
   local value = Kit.label(row, "--", {
     pos = UDim2.new(0.55, 0, 0, 0),
     size = UDim2.new(0.45, 0, 1, 0),
-    mono = true, textSize = 11, color = Theme.C.ink,
+    mono = true, textSize = 12, color = Theme.C.ink,
     align = Enum.TextXAlignment.Right, truncate = true,
   })
   local handle = {frame = row, value = value}
@@ -2542,13 +2685,20 @@ function Kit.modal(parent, cfg)
     Position = UDim2.new(0.5, 0, 0.5, 0),
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Size = UDim2.new(0, 400, 0, 0),
+    Size = UDim2.new(0.88, 0, 0, 0),
     AutomaticSize = Enum.AutomaticSize.Y,
     ZIndex = 51,
   }, overlay)
-  Kit.corner(6, panel)
-  Theme.bind(Kit.stroke(Theme.C.accent, 0.35, 1, panel), "Color")
-  Kit.brackets(panel, 12, 2, 5)
+  -- v3.1: responsive — 88% of the console canvas, capped at 430px (desktop) and
+  -- floored at 260px so narrow phone canvases never clip the dialog
+  Kit.mk("UISizeConstraint", {
+    MaxSize = Vector2.new(430, math.huge),
+    MinSize = Vector2.new(260, 0),
+  }, panel)
+  Kit.corner(14, panel)
+  Kit.grad(panel, Color3.fromRGB(27, 28, 34), Theme.C.raised)
+  Theme.bind(Kit.stroke(Theme.C.accent, 0.45, 1, panel), "Color")
+  Kit.brackets(panel, 10, 1, 5)
   Kit.padding(16, panel)
 
   Kit.label(panel, cfg.title or "", {
@@ -2562,7 +2712,7 @@ function Kit.modal(parent, cfg)
   if cfg.body then
     Kit.label(panel, cfg.body, {
       size = UDim2.new(1, 0, 0, 34),
-      textSize = 11, color = Theme.C.ink2, wrap = true, order = 2,
+      textSize = 12, color = Theme.C.ink2, wrap = true, order = 2,
     })
   end
   if cfg.rows then
@@ -2571,20 +2721,20 @@ function Kit.modal(parent, cfg)
       local rowFrame = Kit.mk("Frame", {
         BackgroundColor3 = Theme.C.sunken,
         BorderSizePixel = 0,
-        Size = UDim2.new(1, 0, 0, 26),
+        Size = UDim2.new(1, 0, 0, 34),
         LayoutOrder = 2 + i,
         ZIndex = 51,
       }, panel)
-      Kit.corner(3, rowFrame)
-      Kit.paddingSides(8, rowFrame)
+      Kit.corner(6, rowFrame)
+      Kit.paddingSides(10, rowFrame)
       Kit.label(rowFrame, r.label or "", {
         size = UDim2.new(0.58, 0, 1, 0),
-        body = true, textSize = 11, color = Theme.C.ink2,
+        body = true, textSize = 12, color = Theme.C.ink2,
       })
       Kit.label(rowFrame, r.value or "", {
         pos = UDim2.new(0.58, 0, 0, 0),
         size = UDim2.new(0.42, 0, 1, 0),
-        mono = true, textSize = 11, color = r.color or Theme.C.ink,
+        mono = true, textSize = 12, color = r.color or Theme.C.ink,
         align = Enum.TextXAlignment.Right, truncate = true,
       })
     end
@@ -2592,7 +2742,7 @@ function Kit.modal(parent, cfg)
 
   local btnRow = Kit.mk("Frame", {
     BackgroundTransparency = 1,
-    Size = UDim2.new(1, 0, 0, 32),
+    Size = UDim2.new(1, 0, 0, 40),
     LayoutOrder = 100,
     ZIndex = 51,
   }, panel)
@@ -2607,11 +2757,12 @@ function Kit.modal(parent, cfg)
   for i = 1, #buttons do
     local b = buttons[i]
     Kit.button(btnRow, {text = b.label, kind = b.kind or "ghost", mono = true,
-      size = UDim2.new(0, 118, 1, 0), order = i}, function()
+      size = UDim2.new(0, 112, 1, 0), order = i}, function()
       overlay:Destroy()
       if b.callback then pcall(b.callback) end
     end)
   end
+  -- touch support: tap the scrim to dismiss (MouseButton1Click covers touch)
   overlay.MouseButton1Click:Connect(function()
     if cfg.dismiss ~= false then overlay:Destroy() end
   end)
@@ -2638,7 +2789,6 @@ HUD.tabBtns = {}      -- [pageId] = {btn, underline}
 HUD.pages = {}        -- registered page defs
 HUD.activePage = nil
 HUD.open = false
-HUD.fit = 1
 HUD.blur = nil
 HUD.refs = {}
 HUD.feedGui = nil
@@ -2647,6 +2797,10 @@ HUD.alertStack = nil
 HUD.tickerLayer = nil
 HUD.miniGui = nil
 HUD.miniBadge = nil
+HUD.backdrop = nil     -- v3.1: non-blocking glass scrim behind the console
+HUD.canvasW, HUD.canvasH = 820, 560  -- v3.1: live logical canvas (shrinks on phones)
+HUD.compact = false    -- v3.1: narrow-canvas mode (portrait phones)
+HUD.kbPrevY = nil      -- v3.1: window Y before the on-screen keyboard lifted it
 
 function HUD.isOpen()
   return HUD.open == true and HUD.root and HUD.root.Parent ~= nil
@@ -2661,12 +2815,103 @@ local function viewportSize()
   return cam and cam.ViewportSize or Vector2.new(1280, 720)
 end
 
+-- v3.1: keep the whole console inside the visible screen at all times — the
+-- window can never be dragged (or rotated) half off-screen on Android.
+function HUD.clampRoot()
+  if not HUD.root then return end
+  local scale = (HUD.scale and HUD.scale.Scale) or 1
+  local vp = viewportSize()
+  local rw = (HUD.canvasW or 820) * scale
+  local rh = (HUD.canvasH or 560) * scale
+  local minX = math.min(rw / 2 + 4, vp.X / 2)
+  local maxX = math.max(vp.X - rw / 2 - 4, vp.X / 2)
+  local minY = math.min(rh / 2 + 4, vp.Y / 2)
+  local maxY = math.max(vp.Y - rh / 2 - 4, vp.Y / 2)
+  local pos = HUD.root.Position
+  local ox = math.clamp(pos.X.Offset, minX - vp.X / 2, maxX - vp.X / 2)
+  local oy = math.clamp(pos.Y.Offset, minY - vp.Y / 2, maxY - vp.Y / 2)
+  if ox ~= pos.X.Offset or oy ~= pos.Y.Offset then
+    HUD.root.Position = UDim2.new(0.5, ox, 0.5, oy)
+  end
+end
+
+-- v3.1: narrow-canvas mode — on portrait phones the topbar sheds its live
+-- readouts (they live in the pages anyway) so nothing ever overlaps.
+function HUD.applyCompact()
+  local r = HUD.refs
+  if not (r and r.compactHide) then return end
+  local hide = HUD.compact == true
+  for i = 1, #r.compactHide do
+    r.compactHide[i].Visible = not hide
+  end
+end
+
+-- v3.1: ANDROID-FIRST SIZING. v3.0 rendered a fixed 820x560 desktop window
+-- scaled by min(vw/880, vh/620) — on a 915x412 landscape phone that was a
+-- 0.66 scale, turning every 12px label into 8px type. Now the canvas itself
+-- shrinks (480-820px wide) so the layout reflows at full size, and the render
+-- scale never drops below 0.8 automatically (the uiScale setting stays a user
+-- preference above that floor).
 function HUD.applyScale(v)
-  HUD.fit = math.min(1, viewportSize().X / 880, viewportSize().Y / 620)
-  if HUD.scale then HUD.scale.Scale = (tonumber(v) or 1) * HUD.fit end
+  local vp = viewportSize()
+  local user = tonumber(v) or tonumber(CONFIG.uiScale) or 1
+  local fit = math.min(1, vp.X / 900, vp.Y / 640)
+  local autoFit = math.clamp(fit, 0.8, 1)   -- auto shrink floor: readable text
+  local scale = math.clamp(user * autoFit, 0.6, 1.25)
+  local w = math.clamp(math.min(820, (vp.X * 0.96) / scale), 480, 820)
+  local h = math.clamp(math.min(560, (vp.Y * 0.92) / scale), 430, 560)
+  HUD.canvasW, HUD.canvasH = w, h
+  HUD.compact = w < 640
+  if HUD.root then
+    HUD.root.Size = UDim2.new(0, w, 0, h)
+  end
+  if HUD.scale then HUD.scale.Scale = scale end
+  HUD.clampRoot()
+  HUD.applyCompact()
+end
+
+-- v3.1: the on-screen keyboard covers the lower ~45% of an Android screen.
+-- While it is up, lift the console to the top of the screen and remember the
+-- previous position; restore when it hides. All access is pcall-guarded from
+-- the caller (the property does not exist on desktop platforms).
+function HUD.onKeyboard(visible)
+  if not (HUD.root and HUD.root.Visible) then return end
+  local scale = (HUD.scale and HUD.scale.Scale) or 1
+  local vp = viewportSize()
+  local rh = (HUD.canvasH or 560) * scale
+  if visible then
+    if HUD.kbPrevY == nil then
+      local curY = HUD.root.Position.Y.Offset
+      local off = (10 + rh / 2) - vp.Y / 2   -- window top pinned 10px from edge
+      if off >= curY then return end         -- already high enough; nothing to do
+      HUD.kbPrevY = curY
+      if CONFIG.animations ~= false then
+        Kit.anim(HUD.root, 0.18, {Position = UDim2.new(0.5, HUD.root.Position.X.Offset, 0.5, off)})
+      else
+        HUD.root.Position = UDim2.new(0.5, HUD.root.Position.X.Offset, 0.5, off)
+      end
+    end
+  else
+    if HUD.kbPrevY ~= nil then
+      local py = HUD.kbPrevY
+      HUD.kbPrevY = nil
+      if CONFIG.animations ~= false then
+        Kit.anim(HUD.root, 0.18, {Position = UDim2.new(0.5, HUD.root.Position.X.Offset, 0.5, py)})
+      else
+        HUD.root.Position = UDim2.new(0.5, HUD.root.Position.X.Offset, 0.5, py)
+      end
+    end
+  end
 end
 
 function HUD.applyBlur(on)
+  -- v3.1 ANDROID GUARD: BlurEffect is a full-screen post-process pass. On the
+  -- mobile renderer it is both expensive and unreliable, so touch devices
+  -- never get one — the glass look comes from the scrim + layered surfaces.
+  if IS_TOUCH then
+    if HUD.blur then HUD.blur.Enabled = false end
+    return
+  end
   if on then
     if not (HUD.blur and HUD.blur.Parent) then
       local ok = pcall(function()
@@ -2686,12 +2931,15 @@ end
 
 function HUD.applyNotifPosition()
   if not HUD.alertStack then return end
+  -- v3.1: on touch devices keep spawn cards clear of Roblox's mobile jump
+  -- button / thumbstick zone at the bottom-right of the screen.
+  local bottom = IS_TOUCH and -118 or -16
   if CONFIG.notifPosition == "Left" then
     HUD.alertStack.AnchorPoint = Vector2.new(0, 1)
-    HUD.alertStack.Position = UDim2.new(0, 16, 1, -16)
+    HUD.alertStack.Position = UDim2.new(0, 16, 1, bottom)
   else
     HUD.alertStack.AnchorPoint = Vector2.new(1, 1)
-    HUD.alertStack.Position = UDim2.new(1, -16, 1, -16)
+    HUD.alertStack.Position = UDim2.new(1, -16, 1, bottom)
   end
 end
 
@@ -2706,22 +2954,22 @@ function HUD.toast(msg, kind)
     Name = "Ticker",
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Size = UDim2.new(0, 360, 0, 30),
+    Size = UDim2.new(0, math.min(360, math.max(200, viewportSize().X - 24)), 0, 34),
     LayoutOrder = math.floor(-os.clock() * 1000),
   }, HUD.tickerLayer)
-  Kit.corner(6, card)
-  Kit.stroke(Theme.C.line, 0, 1, card)
+  Kit.corner(10, card)
+  Kit.stroke(Theme.C.line, 0.2, 1, card)
   local led = Kit.mk("Frame", {
     BackgroundColor3 = color,
     BorderSizePixel = 0,
-    Position = UDim2.new(0, 9, 0.5, -3),
+    Position = UDim2.new(0, 10, 0.5, -3),
     Size = UDim2.new(0, 6, 0, 6),
   }, card)
   Kit.corner(3, led)
   Kit.label(card, tostring(msg), {
-    pos = UDim2.new(0, 24, 0, 0),
-    size = UDim2.new(1, -32, 1, 0),
-    mono = true, textSize = 11, color = Theme.C.ink,
+    pos = UDim2.new(0, 26, 0, 0),
+    size = UDim2.new(1, -34, 1, 0),
+    mono = true, textSize = 12, color = Theme.C.ink,
     truncate = true,
   })
   if CONFIG.animations ~= false then
@@ -2750,12 +2998,14 @@ function HUD.alertCard(rec)
   local card = Kit.mk("Frame", {
     Name = "AlertCard",
     BackgroundColor3 = Theme.C.raised,
+    BackgroundTransparency = 0.06,
     BorderSizePixel = 0,
-    Size = UDim2.new(0, 320, 0, 84),
+    Size = UDim2.new(0, math.min(320, math.max(220, viewportSize().X - 24)), 0, 84),
     LayoutOrder = rec.order or 0,
     ClipsDescendants = true,
   }, HUD.alertStack)
-  Kit.corner(6, card)
+  Kit.corner(12, card)
+  Kit.grad(card, Theme.C.raised, Theme.C.surface)
   Kit.stroke(tierColor, 0.5, 1, card)
 
   Kit.mk("Frame", {  -- tier edge
@@ -2812,7 +3062,7 @@ function HUD.alertCard(rec)
     mono = true, textSize = 9, color = Theme.C.ink3,
   })
   local closeBtn = Kit.iconBtn(card, "x", function() card:Destroy() end,
-    {pos = UDim2.new(1, -26, 0, 8), size = 18, textSize = 10, mono = true})
+    {pos = UDim2.new(1, -34, 0, 8), size = 26, textSize = 12, mono = true})
   closeBtn.BackgroundTransparency = 1
   closeBtn.TextColor3 = Theme.C.ink3
 
@@ -2933,7 +3183,17 @@ function HUD.show()
   if not HUD.root then return end
   HUD.root.Visible = true
   HUD.open = true
+  HUD.kbPrevY = nil
   if HUD.miniBadge then HUD.miniBadge.Visible = false end
+  if HUD.backdrop then
+    HUD.backdrop.Visible = true
+    if CONFIG.animations ~= false then
+      HUD.backdrop.BackgroundTransparency = 1
+      Kit.anim(HUD.backdrop, 0.16, {BackgroundTransparency = 0.45})
+    else
+      HUD.backdrop.BackgroundTransparency = 0.45
+    end
+  end
   HUD.applyBlur(CONFIG.blurEnabled == true)
   if CONFIG.animations ~= false then
     HUD.root.Position = UDim2.new(0.5, 0, 0.5, 10)
@@ -2949,6 +3209,8 @@ function HUD.hide()
   if not HUD.root then return end
   HUD.root.Visible = false
   HUD.open = false
+  HUD.kbPrevY = nil
+  if HUD.backdrop then HUD.backdrop.Visible = false end
   HUD.applyBlur(false)
 end
 
@@ -2957,6 +3219,8 @@ function HUD.minimize()
   if not HUD.root then return end
   HUD.root.Visible = false
   HUD.open = false
+  HUD.kbPrevY = nil
+  if HUD.backdrop then HUD.backdrop.Visible = false end
   HUD.applyBlur(false)
   if HUD.miniBadge then HUD.miniBadge.Visible = true end
   HUD.refreshTopbar()
@@ -3002,7 +3266,7 @@ function HUD.build()
   HUD.tickerLayer = Kit.mk("Frame", {
     Name = "TickerLayer",
     AnchorPoint = Vector2.new(0.5, 1),
-    Position = UDim2.new(0.5, 0, 1, -52),
+    Position = UDim2.new(0.5, 0, 1, IS_TOUCH and -84 or -52),
     Size = UDim2.new(0, 380, 0, 0),
     AutomaticSize = Enum.AutomaticSize.Y,
     BackgroundTransparency = 1,
@@ -3029,23 +3293,24 @@ function HUD.build()
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
     Position = UDim2.new(0, 16, 1, -64),
-    Size = UDim2.new(0, 150, 0, 42),
+    Size = UDim2.new(0, 158, 0, 46),
     Text = "",
     Visible = false,
   }, miniGui)
   HUD.miniBadge = badge
-  Kit.corner(6, badge)
+  Kit.corner(12, badge)
+  Kit.grad(badge, Theme.C.raised, Theme.C.surface)
   Theme.bind(Kit.stroke(Theme.C.accent, 0.4, 1, badge), "Color")
-  Kit.brackets(badge, 9, 2, 2)
+  Kit.brackets(badge, 8, 1, 2)
   local bled = Kit.led(badge, Theme.C.accent, 6)
   bled.frame.Position = UDim2.new(0, 12, 0.5, -3)
   Kit.label(badge, "ZENX", {
-    pos = UDim2.new(0, 26, 0, 5),
+    pos = UDim2.new(0, 26, 0, 6),
     size = UDim2.new(1, -32, 0, 15),
-    head = true, textSize = 12, color = Theme.C.ink,
+    head = true, textSize = 13, color = Theme.C.ink,
   })
   HUD.miniLive = Kit.label(badge, "0 LIVE", {
-    pos = UDim2.new(0, 26, 0, 21),
+    pos = UDim2.new(0, 26, 0, 24),
     size = UDim2.new(1, -32, 0, 12),
     mono = true, textSize = 10, color = Theme.C.accentSoft,
   })
@@ -3054,7 +3319,7 @@ function HUD.build()
   local grip = Kit.mk("Frame", {
     BackgroundTransparency = 1,
     AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -7, 0.5, 0),
+    Position = UDim2.new(1, -8, 0.5, 0),
     Size = UDim2.new(0, 5, 0, 18),
   }, badge)
   for gy = 1, 3 do
@@ -3062,7 +3327,7 @@ function HUD.build()
       Kit.mk("Frame", {
         BackgroundColor3 = Theme.C.ink3,
         BorderSizePixel = 0,
-        Position = UDim2.new(0, (gx - 1) * 6, 0, (gy - 1) * 7 + 2),
+        Position = UDim2.new(0, (gx - 1) * 6, 0, (gy - 1) * 7 + 3),
         Size = UDim2.new(0, 3, 0, 3),
       }, grip)
     end
@@ -3070,7 +3335,7 @@ function HUD.build()
 
   -- badge drag (mouse + touch, click vs drag threshold, position persisted)
   local bd = {active = false, moved = 0, start = nil, origin = nil, suppressClick = false}
-  local BADGE_W, BADGE_H = 150, 42
+  local BADGE_W, BADGE_H = 158, 46
   local function clampBadge(v2)
     local vp = viewportSize()
     return Vector2.new(
@@ -3137,19 +3402,45 @@ function HUD.build()
   }, PlayerGui)
   HUD.gui = gui
 
+  -- v3.1: non-blocking glass scrim — subtle background separation while the
+  -- console is open. Active=false, so the Roblox mobile thumbstick and jump
+  -- button keep working underneath; removed on minimize.
+  HUD.backdrop = Kit.mk("Frame", {
+    Name = "Scrim",
+    BackgroundColor3 = Color3.fromRGB(4, 5, 6),
+    BackgroundTransparency = 0.45,
+    BorderSizePixel = 0,
+    Size = UDim2.new(1, 0, 1, 0),
+    Visible = false,
+    ZIndex = 1,
+  }, gui)
+
   local root = Kit.mk("Frame", {
     Name = "Root",
     AnchorPoint = Vector2.new(0.5, 0.5),
     Position = UDim2.new(0.5, 0, 0.5, 0),
     Size = UDim2.new(0, 820, 0, 560),
     BackgroundColor3 = Theme.C.bg,
+    BackgroundTransparency = 0.06,   -- glass: the scene ghosts through, just barely
     BorderSizePixel = 0,
     ClipsDescendants = true,
+    ZIndex = 2,
   }, gui)
   HUD.root = root
-  Kit.corner(8, root)
-  Kit.stroke(Theme.C.line, 0, 1, root)
-  Kit.brackets(root, 16, 2, 6)
+  Kit.corner(16, root)
+  Kit.stroke(Theme.C.line, 0.25, 1, root)          -- silver hairline
+  Kit.stroke(Theme.C.accent, 0.88, 1, root)         -- faint orange glow edge
+  Kit.grad(root, Color3.fromRGB(17, 18, 22), Color3.fromRGB(9, 10, 12))
+  Kit.mk("Frame", {                                  -- top sheen highlight
+    Name = "Sheen",
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 0.88,
+    BorderSizePixel = 0,
+    Position = UDim2.new(0, 16, 0, 1),
+    Size = UDim2.new(1, -32, 0, 1),
+    ZIndex = 2,
+  }, root)
+  Kit.brackets(root, 14, 1, 6)
   HUD.scale = Kit.mk("UIScale", {Scale = CONFIG.uiScale or 1}, root)
 
   -- ===== command bar (topbar) =====
@@ -3170,13 +3461,13 @@ function HUD.build()
     head = true, textSize = 20,
   })
   Theme.bind(zenx, "TextColor3")
-  local yardops = Kit.label(topbar, "// YARD OPS", {
+  local yardops = Kit.label(topbar, "// GLASS", {
     pos = UDim2.new(0, 80, 0, 14),
-    size = UDim2.new(0, 100, 0, 14),
+    size = UDim2.new(0, 90, 0, 14),
     mono = true, textSize = 10, color = Theme.C.ink3,
   })
   local vchip = Kit.label(topbar, "v" .. VERSION, {
-    pos = UDim2.new(0, 190, 0, 14),
+    pos = UDim2.new(0, 150, 0, 14),
     size = UDim2.new(0, 50, 0, 14),
     mono = true, textSize = 10, color = Theme.C.ink3,
   })
@@ -3186,43 +3477,45 @@ function HUD.build()
     mono = true, textSize = 10, color = Theme.C.ink3, truncate = true,
   })
 
-  -- live readouts (right side of the command bar)
+  -- live readouts (right side of the command bar; hidden in compact mode —
+  -- v3.1 also fixes the v3.0 desktop overlap between CASH and SYNC)
   local r = HUD.refs
   r.led = Kit.led(topbar, Theme.C.ink3, 7)
-  r.led.frame.Position = UDim2.new(1, -268, 0.5, -4)
+  r.led.frame.Position = UDim2.new(1, -424, 0.5, -4)
   r.topLive = Kit.label(topbar, "LIVE 0", {
-    pos = UDim2.new(1, -254, 0.5, -8),
-    size = UDim2.new(0, 60, 0, 16),
+    pos = UDim2.new(1, -406, 0.5, -8),
+    size = UDim2.new(0, 64, 0, 16),
     mono = true, textSize = 12, color = Theme.C.ink,
   })
   r.topAvail = Kit.label(topbar, "FREE 0", {
-    pos = UDim2.new(1, -254, 0.5, 8),
-    size = UDim2.new(0, 60, 0, 12),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    pos = UDim2.new(1, -406, 0.5, 8),
+    size = UDim2.new(0, 64, 0, 12),
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
   r.topCash = Kit.label(topbar, "CASH --", {
-    pos = UDim2.new(1, -176, 0.5, -8),
-    size = UDim2.new(0, 96, 0, 16),
+    pos = UDim2.new(1, -322, 0.5, -8),
+    size = UDim2.new(0, 120, 0, 16),
     mono = true, textSize = 12, color = Theme.C.accentSoft,
     align = Enum.TextXAlignment.Right,
   })
   Theme.bind(r.topCash, "TextColor3", "accentSoft")
   local session = Kit.label(topbar, "SESSION LIVE", {
-    pos = UDim2.new(1, -176, 0.5, 8),
-    size = UDim2.new(0, 96, 0, 12),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    pos = UDim2.new(1, -322, 0.5, 8),
+    size = UDim2.new(0, 120, 0, 12),
+    mono = true, textSize = 10, color = Theme.C.ink3,
     align = Enum.TextXAlignment.Right,
   })
+  r.compactHide = {r.led.frame, r.topLive, r.topAvail, r.topCash, session, vchip}
 
   local syncBtn = Kit.button(topbar, {text = "SYNC", kind = "line", mono = true,
-    size = UDim2.new(0, 48, 0, 28), pos = UDim2.new(1, -136, 0.5, -14)}, function()
+    size = UDim2.new(0, 52, 0, 34), pos = UDim2.new(1, -142, 0.5, -17)}, function()
     Main.refreshData(true)
     HUD.toast("Game data re-synced", "info")
   end)
   local miniBtn = Kit.iconBtn(topbar, "_", function() HUD.minimize() end,
-    {pos = UDim2.new(1, -78, 0.5, -15), size = 30, mono = true, textSize = 12})
+    {pos = UDim2.new(1, -86, 0.5, -18), size = 36, mono = true, textSize = 14})
   local closeBtn = Kit.iconBtn(topbar, "X", function() HUD.hide() end,
-    {pos = UDim2.new(1, -44, 0.5, -15), size = 30, mono = true, textSize = 11,
+    {pos = UDim2.new(1, -44, 0.5, -18), size = 36, mono = true, textSize = 12,
      color = Theme.C.err})
 
   -- command bar drag (ignore interactive children)
@@ -3259,6 +3552,7 @@ function HUD.build()
         or io.UserInputType == Enum.UserInputType.Touch) then
       local d = io.Position - dragStart
       root.Position = dragOrigin + UDim2.new(0, d.X, 0, d.Y)
+      HUD.clampRoot()   -- v3.1: window can never leave the visible screen
     end
   end))
 
@@ -3268,7 +3562,7 @@ function HUD.build()
     BackgroundColor3 = Theme.C.surface,
     BorderSizePixel = 0,
     Position = UDim2.new(0, 0, 0, 52),
-    Size = UDim2.new(1, 0, 0, 42),
+    Size = UDim2.new(1, 0, 0, 48),
   }, root)
   HUD.strip = strip
   Kit.mk("Frame", {  -- hairline under the command bar
@@ -3278,8 +3572,8 @@ function HUD.build()
   }, strip)
   local tabHolder = Kit.mk("Frame", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(0, 16, 0, 0),
-    Size = UDim2.new(1, -32, 1, 0),
+    Position = UDim2.new(0, 14, 0, 0),
+    Size = UDim2.new(1, -28, 1, 0),
   }, strip)
   Kit.mk("UIListLayout", {
     FillDirection = Enum.FillDirection.Horizontal,
@@ -3294,20 +3588,20 @@ function HUD.build()
       AutoButtonColor = false,
       BackgroundTransparency = 1,
       AutomaticSize = Enum.AutomaticSize.X,
-      Size = UDim2.new(0, 0, 0, 26),
+      Size = UDim2.new(0, 0, 0, 34),
       Font = Theme.F.mono,
       Text = def.label or def.id,
-      TextSize = 12,
+      TextSize = 13,
       TextColor3 = Theme.C.ink3,
       LayoutOrder = i,
     }, tabHolder)
-    Kit.paddingSides(10, btn)
+    Kit.paddingSides(12, btn)
     local underline = Kit.mk("Frame", {
       BackgroundColor3 = Theme.C.accent,
       BorderSizePixel = 0,
       AnchorPoint = Vector2.new(0.5, 1),
-      Position = UDim2.new(0.5, 0, 1, -3),
-      Size = UDim2.new(0, 22, 0, 3),
+      Position = UDim2.new(0.5, 0, 1, -4),
+      Size = UDim2.new(0, 26, 0, 3),
       BackgroundTransparency = 1,
     }, btn)
     Theme.bind(underline, "BackgroundColor3")
@@ -3318,7 +3612,7 @@ function HUD.build()
     Name = "Indicator",
     BackgroundColor3 = Theme.C.accent,
     BorderSizePixel = 0,
-    Position = UDim2.new(0, 16, 1, -3),
+    Position = UDim2.new(0, 16, 1, -4),
     Size = UDim2.new(0, 22, 0, 3),
     ZIndex = 2,
   }, strip)
@@ -3335,8 +3629,8 @@ function HUD.build()
   local stage = Kit.mk("Frame", {
     Name = "Stage",
     BackgroundTransparency = 1,
-    Position = UDim2.new(0, 0, 0, 94),
-    Size = UDim2.new(1, 0, 1, -120),
+    Position = UDim2.new(0, 0, 0, 100),
+    Size = UDim2.new(1, 0, 1, -128),
     ClipsDescendants = true,
   }, root)
   HUD.stage = stage
@@ -3357,33 +3651,36 @@ function HUD.build()
     Name = "Footer",
     BackgroundColor3 = Theme.C.surface,
     BorderSizePixel = 0,
-    Position = UDim2.new(0, 0, 1, -26),
-    Size = UDim2.new(1, 0, 0, 26),
+    Position = UDim2.new(0, 0, 1, -28),
+    Size = UDim2.new(1, 0, 0, 28),
   }, root)
   Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.lineSoft,
     BorderSizePixel = 0,
     Size = UDim2.new(1, 0, 0, 1),
   }, footer)
-  r.footerKeys = Kit.label(footer, "[P] TOGGLE   [ESC] HIDE   TOOL: CAR TRACKER", {
-    pos = UDim2.new(0, 14, 0, 0),
-    size = UDim2.new(0, 320, 1, 0),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+  -- v3.1: platform-aware hint — there is no P/Escape on an Android keyboard
+  r.footerKeys = Kit.label(footer,
+    IS_TOUCH and "DRAG TOP BAR TO MOVE  ·  MINI BADGE REOPENS"
+    or "[P] TOGGLE   [ESC] HIDE   TOOL: CAR TRACKER", {
+    pos = UDim2.new(0, 12, 0, 0),
+    size = UDim2.new(0.38, 0, 1, 0),
+    mono = true, textSize = 10, color = Theme.C.ink3, truncate = true,
   })
   r.footerCfg = Kit.label(footer, "CFG // " .. Conf.persistStatus(), {
-    pos = UDim2.new(0.45, 0, 0, 0),
-    size = UDim2.new(0, 170, 1, 0),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    pos = UDim2.new(0.42, 0, 0, 0),
+    size = UDim2.new(0.16, 0, 1, 0),
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
   r.footerData = Kit.label(footer, "DATA // " .. (Profile.isConnected() and "REPLICA LIVE" or "CONNECTING"), {
-    pos = UDim2.new(0.45, 0, 0, 0),
-    size = UDim2.new(0, 190, 1, 0),
+    pos = UDim2.new(0.60, 0, 0, 0),
+    size = UDim2.new(0.22, 0, 1, 0),
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
-  r.footerData.Position = UDim2.new(0.62, 0, 0, 0)
   r.footerClock = Kit.label(footer, "--:--:--", {
     pos = UDim2.new(1, -86, 0, 0),
     size = UDim2.new(0, 74, 1, 0),
-    mono = true, textSize = 9, color = Theme.C.ink2,
+    mono = true, textSize = 10, color = Theme.C.ink2,
     align = Enum.TextXAlignment.Right,
   })
 
@@ -3417,6 +3714,8 @@ function HUD.rebuild()
   HUD.miniGui = nil
   HUD.miniBadge = nil
   HUD.miniLive = nil
+  HUD.backdrop = nil
+  HUD.kbPrevY = nil
   HUD.activePage = nil
   HUD.open = false
   HUD.refs = {}
@@ -3565,41 +3864,46 @@ function Views.buildOverview(frame)
     HUD.modal({title = "Asset Breakdown (game's own Networth module)", rows = rows})
   end)
 
-  -- row B: junk world strip ------------------------------------------------------
+  -- row B: junk world strip (v3.1: two-line layout — the tier chip row no
+  -- longer shares a line with the LIVE numbers, so it fits every canvas width)
   local strip = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.surface,
     BorderSizePixel = 0,
-    Size = UDim2.new(1, 0, 0, 60),
+    Size = UDim2.new(1, 0, 0, 86),
     LayoutOrder = nextOrder(),
   }, scroll)
-  Kit.corner(6, strip)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, strip)
+  Kit.corner(12, strip)
+  Kit.grad(strip, Theme.C.raised, Theme.C.surface)
+  Kit.stroke(Theme.C.lineSoft, 0.15, 1, strip)
   Kit.label(strip, "JUNK WORLD //", {
     pos = UDim2.new(0, 12, 0, 8),
     size = UDim2.new(0, 110, 0, 12),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
   local liveBig = Kit.label(strip, "0", {
-    pos = UDim2.new(0, 12, 0, 22),
+    pos = UDim2.new(0, 12, 0, 20),
     size = UDim2.new(0, 40, 0, 26),
     head = true, textSize = 22,
   })
   Theme.bind(liveBig, "TextColor3")
   Kit.label(strip, "LIVE", {
-    pos = UDim2.new(0, 54, 0, 34),
+    pos = UDim2.new(0, 56, 0, 36),
     size = UDim2.new(0, 40, 0, 12),
     mono = true, textSize = 10, color = Theme.C.ink3,
   })
   S.liveFree = Kit.label(strip, "-- FREE", {
-    pos = UDim2.new(0, 120, 0, 26),
+    pos = UDim2.new(0, 120, 0, 46),
     size = UDim2.new(0, 100, 0, 18),
     mono = true, textSize = 11, color = Theme.C.ink2,
   })
+  Kit.button(strip, {text = "OPEN LIVE BOARD", kind = "line", mono = true,
+    size = UDim2.new(0, 150, 0, 32), pos = UDim2.new(1, -162, 0, 16)},
+    function() HUD.go("live") end)
   -- per-tier live chips (click opens the live board)
   local tierRow = Kit.mk("Frame", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(0, 230, 0, 16),
-    Size = UDim2.new(1, -410, 0, 26),
+    Position = UDim2.new(0, 12, 0, 54),
+    Size = UDim2.new(1, -24, 0, 30),
   }, strip)
   Kit.mk("UIListLayout", {
     FillDirection = Enum.FillDirection.Horizontal,
@@ -3615,9 +3919,6 @@ function Views.buildOverview(frame)
     })
     S.tierChips[tier] = chip
   end
-  Kit.button(strip, {text = "OPEN LIVE BOARD", kind = "line", mono = true,
-    size = UDim2.new(0, 150, 0, 26), pos = UDim2.new(1, -162, 0, 16)},
-    function() HUD.go("live") end)
   S.liveBig = liveBig
 
   -- row C: operator + garage panels ------------------------------------------------
@@ -3708,7 +4009,7 @@ function Views.buildOverview(frame)
     S.fleet[i] = {row = row, img = img, name = nameLabel, val = val}
   end
   Kit.button(gar.content, {text = "GARAGE INFO", kind = "line", mono = true,
-    size = UDim2.new(0, 110, 0, 22), pos = UDim2.new(0, 10, 1, -28)}, function()
+    size = UDim2.new(0, 120, 0, 32), pos = UDim2.new(0, 10, 1, -40)}, function()
     local owned = Profile.ownedGarages()
     local rows = {}
     if owned == nil then
@@ -3730,7 +4031,7 @@ function Views.buildOverview(frame)
   -- row D: recent spawns -------------------------------------------------------------
   local alertsPanel = Kit.panel(scroll, "RECENT SPAWNS", nextOrder(), 118)
   Kit.button(alertsPanel.frame, {text = "OPEN ALERTS", kind = "line", mono = true,
-    size = UDim2.new(0, 100, 0, 20), pos = UDim2.new(1, -112, 0, 4)},
+    size = UDim2.new(0, 110, 0, 30), pos = UDim2.new(1, -122, 0, 3)},
     function() HUD.go("alerts") end)
   S.alertRows = {}
   for i = 1, 3 do
@@ -3895,11 +4196,12 @@ function Views.buildLive(frame)
     BackgroundColor3 = Theme.C.surface,
     BorderSizePixel = 0,
     Position = UDim2.new(0, 0, 0, 0),
-    Size = UDim2.new(1, 0, 0, 74),
+    Size = UDim2.new(1, 0, 0, 84),
     ZIndex = 5,  -- its expanding dropdown must float above the drawer/list
   }, inner)
-  Kit.corner(6, strip)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, strip)
+  Kit.corner(12, strip)
+  Kit.grad(strip, Theme.C.raised, Theme.C.surface)
+  Kit.stroke(Theme.C.lineSoft, 0.15, 1, strip)
 
   local function onSearch(text)
     S.searchText = text
@@ -3907,7 +4209,7 @@ function Views.buildLive(frame)
   end
   local search = Kit.search(strip, "vehicle name...", onSearch)
   search.frame.Position = UDim2.new(0, 10, 0, 8)
-  search.frame.Size = UDim2.new(0.40, -10, 0, 28)
+  search.frame.Size = UDim2.new(0.38, -10, 0, 40)
 
   local sortDD = Kit.dropdown(strip, "liveSort", {
     {label = "SORT // TIER", value = "tier"},
@@ -3916,22 +4218,22 @@ function Views.buildLive(frame)
     {label = "SORT // PRICE LO", value = "pricelow"},
     {label = "SORT // NEAREST", value = "dist"},
   }, nil, nil)
-  sortDD.row.Position = UDim2.new(0.40, 10, 0, 8)
-  sortDD.row.Size = UDim2.new(0.26, -10, 0, 28)
+  sortDD.row.Position = UDim2.new(0.38, 10, 0, 8)
+  sortDD.row.Size = UDim2.new(0.24, -10, 0, 40)
 
   local espChip = Views.configChip(strip, "espGlobal", "ESP ON", {color = Theme.C.accent})
-  espChip.btn.Position = UDim2.new(0.67, 6, 0, 10)
+  espChip.btn.Position = UDim2.new(0.64, 6, 0, 12)
 
   S.setupBtn = Kit.button(strip, {text = "ESP SETUP", kind = "line", mono = true,
-    size = UDim2.new(0, 100, 0, 26), pos = UDim2.new(1, -112, 0, 9)}, function()
+    size = UDim2.new(0, 96, 0, 32), pos = UDim2.new(1, -108, 0, 10)}, function()
     Views.setEspDrawer(not S.drawerOpen)
   end)
 
   -- tier filter chips + counts
   local tierRow = Kit.mk("Frame", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(0, 10, 0, 42),
-    Size = UDim2.new(1, -20, 0, 24),
+    Position = UDim2.new(0, 10, 0, 46),
+    Size = UDim2.new(1, -240, 0, 30),
   }, strip)
   Kit.mk("UIListLayout", {
     FillDirection = Enum.FillDirection.Horizontal,
@@ -3942,8 +4244,8 @@ function Views.buildLive(frame)
     Views.configChip(tierRow, "liveT" .. tier, "T" .. tier, {color = Cat.TIER_COLOR[tier], order = tier})
   end
   S.counts = Kit.label(strip, "--", {
-    pos = UDim2.new(1, -230, 0, 42),
-    size = UDim2.new(0, 220, 0, 24),
+    pos = UDim2.new(1, -228, 0, 46),
+    size = UDim2.new(0, 218, 0, 30),
     mono = true, textSize = 10, color = Theme.C.ink3,
     align = Enum.TextXAlignment.Right,
   })
@@ -3952,25 +4254,26 @@ function Views.buildLive(frame)
   local drawer = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.surface,
     BorderSizePixel = 0,
-    Position = UDim2.new(0, 0, 0, 82),
-    Size = UDim2.new(1, 0, 0, 224),
+    Position = UDim2.new(0, 0, 0, 92),
+    Size = UDim2.new(1, 0, 0, 256),
     Visible = false,
     ZIndex = 4,
   }, inner)
-  Kit.corner(6, drawer)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, drawer)
+  Kit.corner(12, drawer)
+  Kit.grad(drawer, Theme.C.raised, Theme.C.surface)
+  Kit.stroke(Theme.C.lineSoft, 0.15, 1, drawer)
   S.drawer = drawer
 
   Kit.label(drawer, "// VISUAL TRACKING SETUP", {
     pos = UDim2.new(0, 12, 0, 6),
     size = UDim2.new(1, -24, 0, 12),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
 
   local bbRow = Kit.mk("Frame", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(0, 12, 0, 24),
-    Size = UDim2.new(1, -24, 0, 24),
+    Position = UDim2.new(0, 12, 0, 26),
+    Size = UDim2.new(1, -24, 0, 30),
   }, drawer)
   Kit.mk("UIListLayout", {
     FillDirection = Enum.FillDirection.Horizontal,
@@ -3979,7 +4282,7 @@ function Views.buildLive(frame)
   }, bbRow)
   Kit.label(bbRow, "BILLBOARD", {
     size = UDim2.new(0, 70, 1, 0),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
   local bbDefs = {
     {key = "espShowName",  label = "NAME"},
@@ -3995,8 +4298,8 @@ function Views.buildLive(frame)
 
   local tierEspRow = Kit.mk("Frame", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(0, 12, 0, 56),
-    Size = UDim2.new(1, -24, 0, 24),
+    Position = UDim2.new(0, 12, 0, 64),
+    Size = UDim2.new(1, -24, 0, 30),
   }, drawer)
   Kit.mk("UIListLayout", {
     FillDirection = Enum.FillDirection.Horizontal,
@@ -4005,7 +4308,7 @@ function Views.buildLive(frame)
   }, tierEspRow)
   Kit.label(tierEspRow, "TIERS", {
     size = UDim2.new(0, 70, 1, 0),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
   for tier = 1, 5 do
     Views.configChip(tierEspRow, "espT" .. tier, "T" .. tier, {color = Cat.TIER_COLOR[tier], order = tier})
@@ -4016,18 +4319,18 @@ function Views.buildLive(frame)
     {label = "TIER COLORS", value = "tier"},
     {label = "CUSTOM TINT", value = "custom"},
   }, nil, nil)
-  colorSeg.row.Position = UDim2.new(0, 12, 0, 90)
-  colorSeg.row.Size = UDim2.new(1, -24, 0, 28)
+  colorSeg.row.Position = UDim2.new(0, 12, 0, 102)
+  colorSeg.row.Size = UDim2.new(1, -24, 0, 36)
 
   local tintLabel = Kit.label(drawer, "TINT", {
-    pos = UDim2.new(0, 12, 0, 126),
-    size = UDim2.new(0, 70, 0, 24),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    pos = UDim2.new(0, 12, 0, 146),
+    size = UDim2.new(0, 70, 0, 30),
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
   local tintRow = Kit.mk("Frame", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(0, 86, 0, 124),
-    Size = UDim2.new(1, -98, 0, 26),
+    Position = UDim2.new(0, 86, 0, 144),
+    Size = UDim2.new(1, -98, 0, 30),
   }, drawer)
   Kit.mk("UIListLayout", {
     FillDirection = Enum.FillDirection.Horizontal,
@@ -4052,37 +4355,38 @@ function Views.buildLive(frame)
 
   local distSlider = Kit.slider(drawer, "espMaxDist", 200, 5000, 100, "Max tracking distance",
     function(v) return tostring(math.floor(v)) .. " studs" end)
-  distSlider.row.Position = UDim2.new(0, 12, 0, 156)
-  distSlider.row.Size = UDim2.new(0.5, -14, 0, 56)
+  distSlider.row.Position = UDim2.new(0, 12, 0, 182)
+  distSlider.row.Size = UDim2.new(0.5, -14, 0, 64)
   local labelsSlider = Kit.slider(drawer, "espMaxLabels", 5, 100, 1, "Max visible labels",
     function(v) return tostring(math.floor(v)) end)
-  labelsSlider.row.Position = UDim2.new(0.5, 8, 0, 156)
-  labelsSlider.row.Size = UDim2.new(0.5, -12, 0, 56)
+  labelsSlider.row.Position = UDim2.new(0.5, 8, 0, 182)
+  labelsSlider.row.Size = UDim2.new(0.5, -12, 0, 64)
 
   -- ===== list panel =====
   local list = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.surface,
     BorderSizePixel = 0,
-    Position = UDim2.new(0, 0, 0, 82),
-    Size = UDim2.new(1, 0, 1, -82),
+    Position = UDim2.new(0, 0, 0, 84),
+    Size = UDim2.new(1, 0, 1, -84),
   }, inner)
-  Kit.corner(6, list)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, list)
+  Kit.corner(12, list)
+  Kit.grad(list, Theme.C.raised, Theme.C.surface)
+  Kit.stroke(Theme.C.lineSoft, 0.15, 1, list)
   S.list = list
   S.sheetTitle = Kit.label(list, "// HOTSHEET", {
-    pos = UDim2.new(0, 12, 0, 6),
+    pos = UDim2.new(0, 12, 0, 7),
     size = UDim2.new(0, 200, 0, 12),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
   S.sheetCount = Kit.label(list, "--", {
-    pos = UDim2.new(1, -190, 0, 6),
+    pos = UDim2.new(1, -190, 0, 7),
     size = UDim2.new(0, 178, 0, 12),
-    mono = true, textSize = 9, color = Theme.C.accentSoft,
+    mono = true, textSize = 10, color = Theme.C.accentSoft,
     align = Enum.TextXAlignment.Right,
   })
   S.rowScroll = Kit.scroll(list, {
-    pos = UDim2.new(0, 10, 0, 24),
-    size = UDim2.new(1, -20, 1, -32),
+    pos = UDim2.new(0, 10, 0, 26),
+    size = UDim2.new(1, -20, 1, -34),
     padding = 6,
   })
   S.empty = Kit.emptyState(S.rowScroll, "No junk vehicles in the world right now - spawns appear here instantly.")
@@ -4102,8 +4406,8 @@ function Views.setEspDrawer(open)
   if not (S and S.frame and S.frame.Parent) then return end
   S.drawerOpen = open
   S.drawer.Visible = open
-  S.list.Position = open and UDim2.new(0, 0, 0, 316) or UDim2.new(0, 0, 0, 82)
-  S.list.Size = open and UDim2.new(1, 0, 1, -316) or UDim2.new(1, 0, 1, -82)
+  S.list.Position = open and UDim2.new(0, 0, 0, 356) or UDim2.new(0, 0, 0, 84)
+  S.list.Size = open and UDim2.new(1, 0, 1, -356) or UDim2.new(1, 0, 1, -84)
   S.setupBtn.Text = open and "CLOSE SETUP" or "ESP SETUP"
 end
 
@@ -4112,10 +4416,10 @@ local function makeLiveRow(S, model)
     Name = "LiveRow",
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Size = UDim2.new(1, 0, 0, 44),
+    Size = UDim2.new(1, 0, 0, 52),
   }, S.rowScroll)
-  Kit.corner(4, row)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, row)
+  Kit.corner(10, row)
+  Kit.stroke(Theme.C.lineSoft, 0.2, 1, row)
   local bar = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.ink3,
     BorderSizePixel = 0,
@@ -4124,27 +4428,27 @@ local function makeLiveRow(S, model)
   }, row)
   Kit.corner(2, bar)
   local tag = Kit.tierTag(row, 0)
-  tag.frame.Position = UDim2.new(0, 10, 0, 13)
+  tag.frame.Position = UDim2.new(0, 10, 0, 16)
   local name = Kit.label(row, "--", {
-    pos = UDim2.new(0, 50, 0, 8),
-    size = UDim2.new(1, -250, 0, 16),
+    pos = UDim2.new(0, 54, 0, 10),
+    size = UDim2.new(1, -258, 0, 16),
     head = true, textSize = 12, color = Theme.C.ink, truncate = true,
   })
   local sub = Kit.label(row, "--", {
-    pos = UDim2.new(0, 50, 0, 26),
-    size = UDim2.new(1, -250, 0, 13),
+    pos = UDim2.new(0, 54, 0, 30),
+    size = UDim2.new(1, -258, 0, 13),
     mono = true, textSize = 10, color = Theme.C.ink3, truncate = true,
   })
   local dist = Kit.label(row, "--", {
-    pos = UDim2.new(1, -184, 0, 0),
-    size = UDim2.new(0, 70, 1, 0),
-    mono = true, textSize = 11, color = Theme.C.ink2,
+    pos = UDim2.new(1, -192, 0, 0),
+    size = UDim2.new(0, 76, 1, 0),
+    mono = true, textSize = 12, color = Theme.C.ink2,
     align = Enum.TextXAlignment.Right,
   })
   local led = Kit.led(row, Theme.C.ok, 7)
-  led.frame.Position = UDim2.new(1, -104, 0.5, -3)
+  led.frame.Position = UDim2.new(1, -112, 0.5, -3)
   local go = Kit.button(row, {text = "GO", kind = "line", mono = true,
-    size = UDim2.new(0, 44, 0, 24), pos = UDim2.new(1, -56, 0.5, -12)}, function()
+    size = UDim2.new(0, 48, 0, 32), pos = UDim2.new(1, -58, 0.5, -16)}, function()
     local rec = LiveV.tracked[model]
     if rec then LiveV.teleportTo(rec.entry) end
   end)
@@ -4226,8 +4530,8 @@ function Views.rebuildLocDD(S)
     table.insert(opts, {label = names[i]:upper(), value = names[i]})
   end
   local dd = Kit.dropdown(S.strip, "teleLocation", opts, nil, nil)
-  dd.row.Position = UDim2.new(0.63, 8, 0, 46)
-  dd.row.Size = UDim2.new(0.24, -10, 0, 28)
+  dd.row.Position = UDim2.new(0.63, 8, 0, 54)
+  dd.row.Size = UDim2.new(0.24, -10, 0, 40)
   S.locDD = dd
   S.locSig = table.concat(names, "|")
 end
@@ -4248,19 +4552,20 @@ function Views.buildJump(frame)
     BackgroundColor3 = Theme.C.surface,
     BorderSizePixel = 0,
     Position = UDim2.new(0, 0, 0, 0),
-    Size = UDim2.new(1, 0, 0, 102),
+    Size = UDim2.new(1, 0, 0, 112),
     ZIndex = 3,
   }, inner)
   S.strip = strip
-  Kit.corner(6, strip)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, strip)
+  Kit.corner(12, strip)
+  Kit.grad(strip, Theme.C.raised, Theme.C.surface)
+  Kit.stroke(Theme.C.lineSoft, 0.15, 1, strip)
 
   local modeSeg = Kit.segment(strip, "teleMode", {
     {label = "LIVE STOCK", value = "live"},
     {label = "FULL CATALOG", value = "catalog"},
   }, nil, nil)
   modeSeg.row.Position = UDim2.new(0.56, 10, 0, 8)
-  modeSeg.row.Size = UDim2.new(0.44, -20, 0, 28)
+  modeSeg.row.Size = UDim2.new(0.44, -20, 0, 36)
 
   local function onSearch(text)
     S.searchText = text
@@ -4268,7 +4573,7 @@ function Views.buildJump(frame)
   end
   local search = Kit.search(strip, "name / engine...", onSearch)
   search.frame.Position = UDim2.new(0, 10, 0, 8)
-  search.frame.Size = UDim2.new(0.55, -10, 0, 28)
+  search.frame.Size = UDim2.new(0.55, -10, 0, 40)
 
   local tierDD = Kit.dropdown(strip, "teleTier", {
     {label = "ALL TIERS", value = "all"},
@@ -4276,8 +4581,8 @@ function Views.buildJump(frame)
     {label = "TIER 3", value = "3"}, {label = "TIER 4", value = "4"},
     {label = "TIER 5", value = "5"},
   }, nil, nil)
-  tierDD.row.Position = UDim2.new(0, 10, 0, 44)
-  tierDD.row.Size = UDim2.new(0.15, -10, 0, 28)
+  tierDD.row.Position = UDim2.new(0, 10, 0, 54)
+  tierDD.row.Size = UDim2.new(0.15, -10, 0, 40)
 
   S.tierDD = tierDD
 
@@ -4288,19 +4593,19 @@ function Views.buildJump(frame)
     {label = "PRICE LO", value = "pricelow"},
     {label = "NEAREST", value = "dist"},
   }, nil, nil)
-  sortDD.row.Position = UDim2.new(0.21, 6, 0, 44)
-  sortDD.row.Size = UDim2.new(0.16, -8, 0, 28)
+  sortDD.row.Position = UDim2.new(0.21, 6, 0, 54)
+  sortDD.row.Size = UDim2.new(0.16, -8, 0, 40)
 
   local availChip = Views.configChip(strip, "teleAvailable", "AVAILABLE ONLY", {color = Theme.C.ok})
-  availChip.btn.Position = UDim2.new(0.40, 8, 0, 46)
+  availChip.btn.Position = UDim2.new(0.40, 8, 0, 58)
 
   S.stats = Kit.label(strip, "--", {
-    pos = UDim2.new(0, 10, 0, 80),
+    pos = UDim2.new(0, 10, 0, 98),
     size = UDim2.new(0.75, -10, 0, 14),
     mono = true, textSize = 10, color = Theme.C.ink3,
   })
   Kit.button(strip, {text = "RESCAN", kind = "ghost", mono = true,
-    size = UDim2.new(0, 96, 0, 24), pos = UDim2.new(1, -106, 0, 80)}, function()
+    size = UDim2.new(0, 96, 0, 30), pos = UDim2.new(1, -106, 0, 90)}, function()
     LiveV.rescan()
     Views.refreshJump()
     HUD.toast("World re-scanned", "info")
@@ -4313,55 +4618,57 @@ function Views.buildJump(frame)
   local spot = Kit.mk("Frame", {
     BackgroundColor3 = Theme.C.raised,
     BorderSizePixel = 0,
-    Position = UDim2.new(0, 0, 0, 110),
-    Size = UDim2.new(1, 0, 0, 92),
+    Position = UDim2.new(0, 0, 0, 116),
+    Size = UDim2.new(1, 0, 0, 104),
     Visible = false,
   }, inner)
-  Kit.corner(6, spot)
-  Kit.brackets(spot, 12, 2, 3)
+  Kit.corner(12, spot)
+  Kit.grad(spot, Theme.C.raised, Theme.C.surface)
+  Kit.stroke(Theme.C.accent, 0.35, 1, spot)
+  Kit.brackets(spot, 10, 1, 3)
   S.spot = spot
   local spotImg = Kit.imagePanel(spot, nil, "?")
   spotImg.frame.Position = UDim2.new(0, 8, 0, 8)
-  spotImg.frame.Size = UDim2.new(0, 76, 0, 76)
+  spotImg.frame.Size = UDim2.new(0, 84, 0, 88)
   S.spotImg = spotImg
   S.spotTag = Kit.tierTag(spot, 5)
-  S.spotTag.frame.Position = UDim2.new(0, 96, 0, 10)
+  S.spotTag.frame.Position = UDim2.new(0, 104, 0, 10)
   S.spotName = Kit.label(spot, "--", {
-    pos = UDim2.new(0, 136, 0, 10),
-    size = UDim2.new(1, -380, 0, 16),
+    pos = UDim2.new(0, 148, 0, 10),
+    size = UDim2.new(1, -400, 0, 16),
     head = true, textSize = 13, color = Theme.C.ink, truncate = true,
   })
   S.spotStatus = Kit.label(spot, "--", {
-    pos = UDim2.new(0, 136, 0, 28),
-    size = UDim2.new(1, -380, 0, 13),
+    pos = UDim2.new(0, 148, 0, 28),
+    size = UDim2.new(1, -400, 0, 13),
     mono = true, textSize = 10, color = Theme.C.ink3, truncate = true,
   })
   S.spotPrice = Kit.label(spot, "--", {
-    pos = UDim2.new(0, 136, 0, 44),
+    pos = UDim2.new(0, 148, 0, 46),
     size = UDim2.new(0, 200, 0, 14),
     mono = true, textSize = 11, color = Theme.C.ok, truncate = true,
   })
   S.spotDist = Kit.label(spot, "--", {
-    pos = UDim2.new(1, -190, 0, 10),
-    size = UDim2.new(0, 90, 0, 14),
+    pos = UDim2.new(1, -206, 0, 10),
+    size = UDim2.new(0, 96, 0, 14),
     mono = true, textSize = 11, color = Theme.C.ink2,
     align = Enum.TextXAlignment.Right,
   })
   S.spotGo = Kit.button(spot, {text = "JUMP", kind = "solid", mono = true,
-    size = UDim2.new(0, 96, 0, 30), pos = UDim2.new(1, -106, 1, -40)}, function()
+    size = UDim2.new(0, 100, 0, 36), pos = UDim2.new(1, -112, 1, -46)}, function()
     if S.selected then LiveV.teleportTo(S.selected) end
   end)
   Kit.iconBtn(spot, "x", function()
     S.selected = nil
     Views.setSpotlight(S, nil)
-  end, {pos = UDim2.new(1, -30, 0, 8), size = 18, textSize = 10, mono = true})
+  end, {pos = UDim2.new(1, -38, 0, 8), size = 28, textSize = 12, mono = true})
 
   -- ===== card grid =====
   local gridScroll = Kit.mk("ScrollingFrame", {
     BackgroundTransparency = 1,
     BorderSizePixel = 0,
-    Position = UDim2.new(0, 0, 0, 106),
-    Size = UDim2.new(1, 0, 1, -106),
+    Position = UDim2.new(0, 0, 0, 116),
+    Size = UDim2.new(1, 0, 1, -116),
     CanvasSize = UDim2.new(0, 0, 0, 0),
     AutomaticCanvasSize = Enum.AutomaticSize.Y,
     ScrollingDirection = Enum.ScrollingDirection.Y,
@@ -4409,8 +4716,9 @@ function Views.makeJumpCard(S, entry)
     BorderSizePixel = 0,
     ClipsDescendants = true,
   }, S.grid)
-  Kit.corner(6, card)
-  Kit.stroke(Theme.C.lineSoft, 0, 1, card)
+  Kit.corner(12, card)
+  Kit.grad(card, Theme.C.raised, Theme.C.surface)
+  Kit.stroke(Theme.C.lineSoft, 0.15, 1, card)
   local img = Kit.imagePanel(card, entry.image, entry.name:sub(1, 2):upper())
   img.frame.Position = UDim2.new(0, 6, 0, 6)
   img.frame.Size = UDim2.new(1, -12, 0, 74)
@@ -4444,7 +4752,7 @@ function Views.makeJumpCard(S, entry)
     align = Enum.TextXAlignment.Right, truncate = true,
   })
   local go = Kit.button(card, {text = "GO", kind = "line", mono = true,
-    size = UDim2.new(1, -16, 0, 24), pos = UDim2.new(0, 8, 1, -30)}, function()
+    size = UDim2.new(1, -16, 0, 32), pos = UDim2.new(0, 8, 1, -38)}, function()
     LiveV.teleportTo(entry)
   end)
   -- click anywhere on the card (except the GO button) selects it in the spotlight
@@ -4472,8 +4780,8 @@ function Views.setSpotlight(S, entry)
   if not (S.spot and S.spot.Parent) then return end
   S.spot.Visible = open
   if S.gridScroll then
-    S.gridScroll.Position = open and UDim2.new(0, 0, 0, 210) or UDim2.new(0, 0, 0, 106)
-    S.gridScroll.Size = open and UDim2.new(1, 0, 1, -210) or UDim2.new(1, 0, 1, -106)
+    S.gridScroll.Position = open and UDim2.new(0, 0, 0, 228) or UDim2.new(0, 0, 0, 116)
+    S.gridScroll.Size = open and UDim2.new(1, 0, 1, -228) or UDim2.new(1, 0, 1, -116)
   end
   if not open then return end
   S.spotImg.setImage(entry.image, entry.name:sub(1, 2):upper())
@@ -4600,19 +4908,16 @@ function Views.buildAlerts(frame)
     Size = UDim2.new(1, -20, 1, -20),
   }, frame)
 
-  -- left: rules
+  -- left: rules (v3.1: the rule list SCROLLS inside its panel — on short
+  -- mobile stages the rows no longer clip behind the footer)
   local rules = Kit.panel(inner, "ALERT RULES // T3-T5", 1, 420)
   rules.frame.Position = UDim2.new(0, 0, 0, 0)
   rules.frame.Size = UDim2.new(0.38, -4, 1, 0)
-  local rc = Kit.mk("Frame", {
-    BackgroundTransparency = 1,
-    Position = UDim2.new(0, 10, 0, 4),
-    Size = UDim2.new(1, -20, 1, -8),
-  }, rules.content)
-  Kit.mk("UIListLayout", {
-    Padding = UDim.new(0, 6),
-    SortOrder = Enum.SortOrder.LayoutOrder,
-  }, rc)
+  local rc = Kit.scroll(rules.content, {
+    pos = UDim2.new(0, 10, 0, 4),
+    size = UDim2.new(1, -20, 1, -8),
+    padding = 6,
+  })
 
   Kit.toggle(rc, "notifEnabled", "Spawn alerts", "Master switch for tier 3-5 spawn events", 1)
   Kit.toggle(rc, "notifSound", "Spawn sound", "The game's own T4/T5 spawn jingle", 2)
@@ -4621,7 +4926,7 @@ function Views.buildAlerts(frame)
   local t5 = Kit.toggle(rc, "notifT5", "Tier 5 alerts", nil, 5)
   for _, t in ipairs({{t3, 3}, {t4, 4}, {t5, 5}}) do
     local tag = Kit.tierTag(t.row, t[2])
-    tag.frame.Position = UDim2.new(1, -44, 0.5, -9)
+    tag.frame.Position = UDim2.new(1, -108, 0.5, -10)
   end
   local dur = Kit.slider(rc, "notifDuration", 2, 20, 1, "Card duration",
     function(v) return tostring(math.floor(v)) .. "s" end, 6)
@@ -4681,11 +4986,11 @@ function Views.refreshAlerts()
       Name = "FeedRow",
       BackgroundColor3 = Theme.C.raised,
       BorderSizePixel = 0,
-      Size = UDim2.new(1, 0, 0, 40),
+      Size = UDim2.new(1, 0, 0, 46),
       LayoutOrder = -i,  -- newest first
     }, S.feedScroll)
-    Kit.corner(4, row)
-    Kit.stroke(Theme.C.lineSoft, 0, 1, row)
+    Kit.corner(10, row)
+    Kit.stroke(Theme.C.lineSoft, 0.2, 1, row)
     local bar = Kit.mk("Frame", {
       BackgroundColor3 = Cat.TIER_COLOR[rec.tier] or Theme.C.ink3,
       BorderSizePixel = 0,
@@ -4693,21 +4998,21 @@ function Views.refreshAlerts()
     }, row)
     Kit.corner(2, bar)
     local tag = Kit.tierTag(row, rec.tier)
-    tag.frame.Position = UDim2.new(0, 10, 0.5, -9)
+    tag.frame.Position = UDim2.new(0, 10, 0.5, -10)
     Kit.label(row, rec.name or "?", {
-      pos = UDim2.new(0, 50, 0, 5),
-      size = UDim2.new(1, -210, 0, 15),
+      pos = UDim2.new(0, 54, 0, 7),
+      size = UDim2.new(1, -214, 0, 15),
       head = true, textSize = 12, color = Theme.C.ink, truncate = true,
     })
     Kit.label(row, ((rec.price and rec.price > 0) and (Utils.fmtMoney(rec.price) .. "  ·  ") or "")
       .. (rec.location or "?"), {
-      pos = UDim2.new(0, 50, 0, 21),
-      size = UDim2.new(1, -210, 0, 13),
+      pos = UDim2.new(0, 54, 0, 25),
+      size = UDim2.new(1, -214, 0, 13),
       mono = true, textSize = 10, color = Theme.C.ink2, truncate = true,
     })
     Kit.label(row, rec.time or "", {
-      pos = UDim2.new(1, -96, 0, 0),
-      size = UDim2.new(0, 86, 1, 0),
+      pos = UDim2.new(1, -100, 0, 0),
+      size = UDim2.new(0, 90, 1, 0),
       mono = true, textSize = 10, color = Theme.C.ink3,
       align = Enum.TextXAlignment.Right,
     })
@@ -4733,16 +5038,16 @@ function Views.buildSystem(frame)
   end
 
   -- appearance
-  local look = Kit.panel(scroll, "APPEARANCE", nextOrder(), 150)
-  Kit.label(look.content, "SIGNAL TINT", {
-    pos = UDim2.new(0, 10, 0, 6),
+  local look = Kit.panel(scroll, "APPEARANCE", nextOrder(), 186)
+  Kit.label(look.content, "ACCENT", {
+    pos = UDim2.new(0, 10, 0, 8),
     size = UDim2.new(0, 80, 0, 24),
-    mono = true, textSize = 9, color = Theme.C.ink3,
+    mono = true, textSize = 10, color = Theme.C.ink3,
   })
   local tintRow = Kit.mk("Frame", {
     BackgroundTransparency = 1,
     Position = UDim2.new(0, 96, 0, 4),
-    Size = UDim2.new(1, -106, 0, 26),
+    Size = UDim2.new(1, -106, 0, 32),
   }, look.content)
   Kit.mk("UIListLayout", {
     FillDirection = Enum.FillDirection.Horizontal,
@@ -4750,23 +5055,26 @@ function Views.buildSystem(frame)
     SortOrder = Enum.SortOrder.LayoutOrder,
   }, tintRow)
   Views.enumChips(tintRow, "accent", {
-    {label = "AMBER",   value = "amber",   color = Theme.ACCENTS.amber[1]},
+    {label = "ORANGE",  value = "orange",  color = Theme.ACCENTS.orange[1]},
     {label = "VIOLET",  value = "violet",  color = Theme.ACCENTS.violet[1]},
     {label = "BLUE",    value = "blue",    color = Theme.ACCENTS.blue[1]},
     {label = "CYAN",    value = "cyan",    color = Theme.ACCENTS.cyan[1]},
     {label = "EMERALD", value = "emerald", color = Theme.ACCENTS.emerald[1]},
     {label = "CRIMSON", value = "crimson", color = Theme.ACCENTS.crimson[1]},
   })
-  local blurT = Kit.toggle(look.content, "blurEnabled", "Backdrop blur", nil)
-  blurT.row.Position = UDim2.new(0, 10, 0, 34)
-  blurT.row.Size = UDim2.new(0.5, -12, 0, 34)
-  local animT = Kit.toggle(look.content, "animations", "Animations", nil)
-  animT.row.Position = UDim2.new(0.5, 2, 0, 34)
-  animT.row.Size = UDim2.new(0.5, -12, 0, 34)
+  local blurT = Kit.toggle(look.content, "blurEnabled", "Backdrop blur",
+    IS_TOUCH and "Auto-disabled on touch devices (mobile performance)"
+      or "Frosted glass backdrop behind the console", nil)
+  blurT.row.Position = UDim2.new(0, 10, 0, 44)
+  blurT.row.Size = UDim2.new(0.5, -12, 0, 54)
+  local animT = Kit.toggle(look.content, "animations", "Animations",
+    "Micro-interactions and panel transitions", nil)
+  animT.row.Position = UDim2.new(0.5, 2, 0, 44)
+  animT.row.Size = UDim2.new(0.5, -12, 0, 54)
   local scaleSlider = Kit.slider(look.content, "uiScale", 0.75, 1.25, 0.05, "Console scale",
     function(v) return string.format("%.2fx", v) end)
-  scaleSlider.row.Position = UDim2.new(0, 10, 0, 78)
-  scaleSlider.row.Size = UDim2.new(1, -20, 0, 56)
+  scaleSlider.row.Position = UDim2.new(0, 10, 0, 108)
+  scaleSlider.row.Size = UDim2.new(1, -20, 0, 64)
 
   -- storage
   local storage = Kit.panel(scroll, "STORAGE // " .. CONFIG_FILE, nextOrder(), 92)
@@ -4777,7 +5085,7 @@ function Views.buildSystem(frame)
     mono = true, textSize = 10, color = Theme.C.ink2, wrap = true,
   })
   Kit.button(storage.content, {text = "SAVE NOW", kind = "ghost", mono = true,
-    size = UDim2.new(0, 110, 0, 26), pos = UDim2.new(0, 10, 1, -34)}, function()
+    size = UDim2.new(0, 120, 0, 32), pos = UDim2.new(0, 10, 1, -38)}, function()
     if Conf.saveNow() then
       HUD.toast("Configuration saved to " .. CONFIG_FILE, "success")
     else
@@ -4785,7 +5093,7 @@ function Views.buildSystem(frame)
     end
   end)
   Kit.button(storage.content, {text = "RESTORE DEFAULTS", kind = "danger", mono = true,
-    size = UDim2.new(0, 140, 0, 26), pos = UDim2.new(0, 130, 1, -34)}, function()
+    size = UDim2.new(0, 150, 0, 32), pos = UDim2.new(0, 140, 1, -38)}, function()
     HUD.modal({
       title = "Restore all defaults?",
       body = "Every setting returns to factory values and the console rebuilds itself.",
@@ -4815,14 +5123,14 @@ function Views.buildSystem(frame)
   }
   for i = 1, #srcDefs do
     local row = Kit.specRow(sources.content, srcDefs[i], i)
-    row.frame.Position = UDim2.new(0, 10, 0, 2 + (i - 1) * 22)
-    row.frame.Size = UDim2.new(1, -20, 0, 22)
+    row.frame.Position = UDim2.new(0, 10, 0, 2 + (i - 1) * 24)
+    row.frame.Size = UDim2.new(1, -20, 0, 24)
     S.srcRows[i] = row
   end
 
   -- session / about + danger zone
-  local about = Kit.panel(scroll, "SESSION", nextOrder(), 150)
-  Kit.label(about.content, "ZENX YARD OPS v" .. VERSION, {
+  local about = Kit.panel(scroll, "SESSION", nextOrder(), 160)
+  Kit.label(about.content, "ZENX GLASS v" .. VERSION, {
     pos = UDim2.new(0, 10, 0, 4),
     size = UDim2.new(1, -20, 0, 13),
     head = true, textSize = 12, color = Theme.C.ink,
@@ -4832,18 +5140,25 @@ function Views.buildSystem(frame)
     size = UDim2.new(1, -20, 0, 12),
     mono = true, textSize = 10, color = Theme.C.ink3,
   })
-  Kit.label(about.content, "P / RIGHT-SHIFT toggle console  ·  ESC hide  ·  tool \"Car Tracker\" click toggles", {
-    pos = UDim2.new(0, 10, 0, 33),
+  Kit.label(about.content,
+    IS_TOUCH and "TOUCH: drag the top bar to move  ·  tap the mini badge to reopen  ·  the Car Tracker tool tap-toggles"
+    or "P / RIGHT-SHIFT toggle console  ·  ESC hide  ·  tool \"Car Tracker\" click toggles", {
+    pos = UDim2.new(0, 10, 0, 35),
     size = UDim2.new(1, -20, 0, 12),
     mono = true, textSize = 10, color = Theme.C.ink3, wrap = true,
   })
   Kit.label(about.content, "Honesty note: lifetime money earned/spent and lifetime cars purchased are server-side analytics - shown as UNAVAILABLE, never faked.", {
-    pos = UDim2.new(0, 10, 0, 50),
+    pos = UDim2.new(0, 10, 0, 54),
     size = UDim2.new(1, -20, 0, 24),
     body = true, textSize = 10, color = Theme.C.ink2, wrap = true,
   })
+  Kit.label(about.content, "Visual direction: black + charcoal glass, silver hairlines, selective orange accent.", {
+    pos = UDim2.new(0, 10, 0, 82),
+    size = UDim2.new(1, -20, 0, 22),
+    body = true, textSize = 10, color = Theme.C.ink3, wrap = true,
+  })
   Kit.button(about.content, {text = "UNLOAD ZENX", kind = "danger", mono = true,
-    size = UDim2.new(0, 130, 0, 26), pos = UDim2.new(0, 10, 1, -32)}, function()
+    size = UDim2.new(0, 140, 0, 32), pos = UDim2.new(0, 10, 1, -38)}, function()
     HUD.modal({
       title = "Unload ZENX?",
       body = "Stops every loop, removes ESP, alerts, the tool and all GUI instances. Re-execute the script to restart.",
@@ -5007,7 +5322,9 @@ function Main.ensureTool()
     tool.Name = "Car Tracker"
     tool.RequiresHandle = false
     tool.CanBeDropped = false
-    tool.ToolTip = "ZENX Yard Ops - click to toggle the console (or press P)"
+    tool.ToolTip = IS_TOUCH
+      and "ZENX Glass - tap while equipped to toggle the console"
+      or "ZENX Glass - click to toggle the console (or press P)"
     tool:SetAttribute("ZCT_Marker", true)
     tool.TextureId = ""
     tool.Activated:Connect(function()
@@ -5016,6 +5333,29 @@ function Main.ensureTool()
     tool.Parent = backpack
     Main.tool = tool
   end)
+end
+
+--]] VIEWPORT REFIT ---------------------------------------------------------------------
+-- v3.1: re-fit the console whenever the SCREEN changes (rotation, resolution,
+-- executor viewport). The old build only listened for the camera being REPLACED,
+-- so rotating an Android device left a stale, possibly clipped window.
+Main.vpConn = nil
+Main.vpDebounce = nil
+function Main.bindViewport()
+  if Main.vpConn then
+    pcall(function() Main.vpConn:Disconnect() end)
+    Main.vpConn = nil
+  end
+  local cam = Workspace.CurrentCamera
+  if not cam then return end
+  Main.vpConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+    if Main.vpDebounce then Tasks.cancel(Main.vpDebounce) end
+    Main.vpDebounce = Tasks.delay(0.2, function()
+      Main.vpDebounce = nil
+      HUD.checkViewport()
+    end)
+  end)
+  bind(Main.vpConn)
 end
 
 --]] EVENT WIRING (all tracked, event-driven) --------------------------------------------
@@ -5037,7 +5377,8 @@ function Main.bindEvents()
     end)
   end))
 
-  -- keybinds (same as v2.x)
+  -- keybinds (same as v2.x; harmless on Android where there is no keyboard —
+  -- the mini badge and the Car Tracker tool are the mobile toggle paths)
   bind(UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if gameProcessed then return end
     if input.KeyCode == Enum.KeyCode.P or input.KeyCode == Enum.KeyCode.RightShift then
@@ -5047,10 +5388,22 @@ function Main.bindEvents()
     end
   end))
 
-  -- responsiveness / camera changes
+  -- responsiveness / camera changes (rebind the ViewportSize listener too,
+  -- because a camera swap orphans the old connection)
   bind(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
     HUD.checkViewport()
+    Main.bindViewport()
   end))
+  Main.bindViewport()
+
+  -- v3.1: Android on-screen keyboard — lift the console out of the keyboard's
+  -- way while typing, restore afterwards. Property is mobile-only; the whole
+  -- hook is pcall-guarded so desktops skip it silently.
+  pcall(function()
+    bind(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardVisible"):Connect(function()
+      pcall(HUD.onKeyboard, UserInputService.OnScreenKeyboardVisible == true)
+    end))
+  end)
 end
 
 --]] CLEANUP ------------------------------------------------------------------------------
@@ -5100,9 +5453,24 @@ Main.unload = cleanup
 genv.__ZENX_CAR_TRACKER_CLEANUP = cleanup
 
 --]] BOOT ---------------------------------------------------------------------------------
+-- v3.1: every boot step is individually pcall-wrapped. In v3.0 a single
+-- throwing step (the Theme.bind crash) aborted the WHOLE boot chain, which is
+-- why the console never appeared at all; now a failed step logs and the rest
+-- of the boot continues.
+local function step(name, fn)
+  local ok, err = pcall(fn)
+  if not ok then logErr("boot " .. tostring(name), err) end
+  return ok
+end
+
 local function boot()
-  Conf.load()
-  Theme.setAccent(CONFIG.accent)  -- persisted tint applied before any UI exists
+  step("config", Conf.load)
+  step("accent", function() Theme.setAccent(CONFIG.accent) end)
+  if IS_TOUCH and CONFIG.blurEnabled == true then
+    -- Android: BlurEffect is a full-screen post pass — turn it off once and
+    -- persist the choice so the toggle in SYSTEM reflects reality.
+    step("mobile blur off", function() Conf.set("blurEnabled", false) end)
+  end
 
   -- module registry (lazy build on first visit, in-place refresh afterwards)
   HUD.registerPage({id = "overview", label = "OVERVIEW", build = Views.buildOverview,   refresh = Views.refreshOverview})
@@ -5112,27 +5480,33 @@ local function boot()
   HUD.registerPage({id = "system",   label = "SYSTEM",   build = Views.buildSystem,     refresh = Views.refreshSystem})
 
   -- data layer first: replica hooks fire immediately when already loaded
-  Profile.connect()
+  step("profile", Profile.connect)
 
   -- baseline scan BEFORE the UI build so the live board has the real world set
   -- on first paint (existing stock never triggers spawn alerts)
-  LiveV.rescan()
+  step("scan", LiveV.rescan)
 
-  HUD.build()
-  HUD.checkViewport()
-  Main.bindEvents()
-  Main.ensureTool()
+  step("hud", HUD.build)
+  step("viewport", function() HUD.checkViewport() end)
+  step("events", Main.bindEvents)
+  step("tool", Main.ensureTool)
+  step("heartbeat", function()
+    bind(RunService.Heartbeat:Connect(function(dt)
+      Main.tick(dt)
+    end))
+  end)
 
-  bind(RunService.Heartbeat:Connect(function(dt)
-    Main.tick(dt)
-  end))
-
-  HUD.show()
+  if HUD.root then
+    step("show", HUD.show)
+  else
+    warn("[ZENX] console could not be built — check the boot errors above")
+  end
   Tasks.delay(0.6, function()
     if alive then
       local n = 0
       for _ in pairs(LiveV.tracked) do n = n + 1 end
-      HUD.toast(("ZENX ready // %d junk vehicles live // [P] toggle"):format(n), "success")
+      HUD.toast(("ZENX Glass ready // %d junk vehicles live // %s"):format(n,
+        IS_TOUCH and "mini badge reopens the console" or "[P] toggles"), "success")
     end
   end)
 end
