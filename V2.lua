@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.9.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.10.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -56,11 +56,15 @@
        key resolution, richer profile stats, resilient replica binding/retry,
        top-three owned cars by tier, separate content scale, minimize-to-pill,
        overlay dropdowns, unified surface radii, and 620px responsive width.
- v2.9: true shared radius tiers and stronger continuous surface strokes; fixed
+ v2.9: true shared radius tiers and continuous surface strokes; fixed
        viewport-compensated content scale; right-anchored minimize control;
-       logo asset support and backpack texture; redesigned Stock filters and
-       Alerts controls/history; responsive popup boundaries and rebuild-safe
-       Stock scroll lifecycle.
+       direct logo asset support and backpack texture; redesigned Stock and Alerts.
+ v2.10: Unslop design pass: deliberate 4px spacing rhythm, graphite surfaces,
+        quiet hairlines, nested radius tokens, restrained type and sentence-case
+        labels; vehicle imagery is no longer overlaid with gradients; logo and
+        Car Tracker use the supplied Roblox image asset ID.
+ UI design principles adapted from Unslop by Damir Sokolovsky, CC BY 4.0:
+ https://github.com/heydamir/unslop
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -126,13 +130,11 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.9.1"
+local VERSION   = "2.10.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
--- Set this after uploading the supplied ZENX logo to Roblox as an image/decal.
--- Example: "rbxassetid://123456789012345"
--- Empty value uses the built-in ZENX text/monogram fallback; no local asset loader is used.
-local LOGO_IMAGE_ID = ""
+-- User-provided Roblox image asset used for both the ZENX brand mark and tool icon.
+local LOGO_IMAGE_ID = "rbxassetid://79574630624088"
 local TOOL_TEXTURE_ID = "rbxassetid://79574630624088"
 
 local function hasUsableLogoImageId(value)
@@ -184,9 +186,9 @@ end
 local CONFIG_DEFAULT = {
         -- interface
         uiScale         = 1,
-        contentScale    = 0.96, -- scales page contents independently of the outer window
+        contentScale    = 1.0, -- independent inner scale; default fills the page canvas
         accent          = "orange",   -- fixed Signal Orange theme accent
-        uiThemeVersion  = 2,
+        uiThemeVersion  = 3,
         blurEnabled     = true, -- native Roblox BlurEffect used as the glass backdrop
         animations      = true,
         sidebarCollapsed= false,
@@ -251,13 +253,16 @@ function Conf.load()
                         local raw = readfile(CONFIG_FILE)
                         local decoded = HttpService:JSONDecode(raw)
                         if type(decoded) == "table" then
-                                local legacyGlassTheme = (tonumber(decoded.uiThemeVersion) or 0) < 2
+                                local savedThemeVersion = tonumber(decoded.uiThemeVersion) or 0
+                                local legacyGlassTheme = savedThemeVersion < 2
+                                local legacyContentLayout = savedThemeVersion < 3
                                 Conf.merge(CONFIG, decoded)
                                 if legacyGlassTheme then CONFIG.blurEnabled = true end
-                                CONFIG.uiThemeVersion = 2
+                                if legacyContentLayout then CONFIG.contentScale = 1.0 end
+                                CONFIG.uiThemeVersion = 3
                                 -- sanitize critical numeric ranges
                                 CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.0)
-                                CONFIG.contentScale  = math.clamp(tonumber(CONFIG.contentScale) or 0.96, 0.92, 1.0)
+                                CONFIG.contentScale  = math.clamp(tonumber(CONFIG.contentScale) or 1.0, 0.96, 1.0)
                                 CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 10000)
                                 CONFIG.espMaxLabels  = math.clamp(tonumber(CONFIG.espMaxLabels) or 30, 5, 100)
                                 CONFIG.notifDuration = math.clamp(tonumber(CONFIG.notifDuration) or 6, 2, 20)
@@ -1225,24 +1230,32 @@ function LiveV.teleportTo(entry)
 end
 --]] THEME -----------------------------------------------------------------------
 Comp.T = {
-        -- Strict dark-glass palette: black / charcoal / silver / white / signal orange.
-        BG        = Color3.fromRGB(10, 10, 10),
-        BG2       = Color3.fromRGB(14, 14, 14),
-        SURFACE   = Color3.fromRGB(20, 20, 20),
-        CARD      = Color3.fromRGB(25, 25, 25),
-        CARD_H    = Color3.fromRGB(34, 34, 34),
-        STROKE    = Color3.fromRGB(255, 255, 255),
-        SHOWCASE  = Color3.fromRGB(29, 29, 29),
-        TEXT      = Color3.fromRGB(255, 255, 255),
-        MUTED     = Color3.fromRGB(209, 213, 219),
-        FAINT     = Color3.fromRGB(156, 163, 175),
-        GOOD      = Color3.fromRGB(74, 222, 128),
-        BAD       = Color3.fromRGB(248, 113, 113),
-        WARN      = Color3.fromRGB(251, 146, 60),
+        -- Graphite surfaces stay quiet; signal orange marks selection and action only.
+        BG        = Color3.fromRGB(9, 9, 10),
+        BG2       = Color3.fromRGB(15, 15, 16),
+        SURFACE   = Color3.fromRGB(20, 20, 21),
+        CARD      = Color3.fromRGB(26, 26, 27),
+        CARD_H    = Color3.fromRGB(36, 36, 38),
+        STROKE    = Color3.fromRGB(237, 237, 239),
+        SHOWCASE  = Color3.fromRGB(22, 22, 23),
+        TEXT      = Color3.fromRGB(242, 242, 243),
+        MUTED     = Color3.fromRGB(185, 186, 190),
+        FAINT     = Color3.fromRGB(132, 134, 139),
+        GOOD      = Color3.fromRGB(86, 174, 128),
+        BAD       = Color3.fromRGB(211, 106, 110),
+        WARN      = Color3.fromRGB(211, 153, 94),
         WHITE     = Color3.fromRGB(255, 255, 255),
         ACCENTS = {
-                orange = {Color3.fromRGB(255, 123, 0), Color3.fromRGB(255, 147, 45)},
+                orange = {Color3.fromRGB(255, 123, 0), Color3.fromRGB(255, 123, 0)},
         },
+}
+Comp.R = {
+        SHELL = 20,
+        PANEL = 16,
+        CARD = 14,
+        CONTROL = 9,
+        SMALL = 6,
+        MICRO = 4,
 }
 function Comp.accent()
         return Comp.T.ACCENTS.orange[1], Comp.T.ACCENTS.orange[2]
@@ -1263,31 +1276,41 @@ function Comp.corner(r, parent)
         if not parent then return nil end
         local name = tostring(parent.Name or "")
         local radius
-        -- Shared radius tokens: shell 24, large surfaces 16, controls 11, chips 8.
-        -- Small geometric accents keep their explicitly requested 0-6px radius.
         if name == "Root" then
-                radius = 24
+                radius = Comp.R.SHELL
+        elseif name == "NavigationDock" or name == "NavigationRail" then
+                radius = Comp.R.PANEL
         elseif name == "Card" or name == "QuickStats" or name == "Panel"
                 or name == "FeaturedSurface" or name == "EmptyState"
                 or name == "AlertSummary" or name == "StockFilters"
                 or name == "HistoryEmpty" or name == "NotifCard"
                 or name:match("Card$") or name:match("Panel$") then
-                radius = 16
+                radius = Comp.R.CARD
         elseif name == "Pill" then
-                radius = 13
-        elseif name:match("^Dropdown_") then
-                radius = 11
-        elseif name:match("^Slider_") then
+                radius = 12 -- switch track
+        elseif name == "Knob" then
+                radius = 9
+        elseif name == "Track" or name == "Fill" or name == "ActiveDot" then
+                radius = 3
+        elseif name == "StatusDot" or name == "Dot" then
+                radius = Comp.R.MICRO
+        elseif name:match("^DropdownPopup_") then
                 radius = 12
+        elseif name:match("^Dropdown_") or name:match("^Slider_") then
+                radius = Comp.R.CONTROL
         elseif name == "TierChip" or name:find("Badge", 1, true)
                 or name:find("Chip", 1, true) then
-                radius = 8
+                radius = Comp.R.SMALL
         elseif parent:IsA("TextButton") or parent:IsA("TextBox") or parent:IsA("ImageButton") then
-                radius = 11
+                radius = Comp.R.CONTROL
         elseif parent:IsA("ImageLabel") then
-                radius = tonumber(r) or 12
+                radius = 8
+        elseif tonumber(r) and tonumber(r) <= 5 then
+                -- Thin dividers, dots and slider tracks keep a small geometric radius.
+                radius = 3
         else
-                radius = math.clamp(tonumber(r) or 12, 0, 32)
+                -- One shared control radius replaces ad-hoc 8/10/11/12/14/16px values.
+                radius = Comp.R.CONTROL
         end
         local existing = parent:FindFirstChildOfClass("UICorner")
         if existing then
@@ -1300,27 +1323,36 @@ end
 function Comp.normalizeCorners(root)
         if not root then return end
         local largeSurfaces = {
-                Root = 24, Card = 16, QuickStats = 16, Panel = 16,
-                FeaturedSurface = 16, EmptyState = 16, AlertSummary = 16,
-                StockFilters = 16, HistoryEmpty = 16, NotifCard = 14,
+                QuickStats = Comp.R.CARD, Panel = Comp.R.CARD,
+                FeaturedSurface = Comp.R.CARD, EmptyState = Comp.R.CARD,
+                AlertSummary = Comp.R.CARD, StockFilters = Comp.R.CARD,
+                HistoryEmpty = Comp.R.CARD, NotifCard = Comp.R.CARD,
+        }
+        local structural = {
+                Header = true, HeaderDivider = true, DockDivider = true,
+                RailDivider = true, Content = true, PopupLayer = true,
+                Nav = true, NavItems = true, RailItems = true,
         }
         for _, inst in ipairs(root:GetDescendants()) do
                 local radius = largeSurfaces[inst.Name]
                 if not radius and (inst.Name:match("Card$") or inst.Name:match("Panel$")) then
-                        radius = 16
+                        radius = Comp.R.CARD
                 end
                 if radius then
                         Comp.corner(radius, inst)
                 elseif inst:IsA("TextButton") or inst:IsA("TextBox") or inst:IsA("ImageButton") then
-                        Comp.corner(11, inst)
+                        Comp.corner(Comp.R.CONTROL, inst)
                 elseif inst:IsA("ImageLabel") and inst.Name ~= "BrandLogo" and inst.Image ~= "" then
-                        Comp.corner(12, inst)
+                        Comp.corner(8, inst)
+                elseif inst:IsA("Frame") and not structural[inst.Name]
+                        and inst.BackgroundTransparency < 1 then
+                        Comp.corner(Comp.R.CONTROL, inst)
                 end
         end
 end
 function Comp.stroke(color, opacity, thickness, parent)
-        -- Keep hairlines visible over moving game backgrounds; no surface drops below 16% opacity.
-        local alpha = math.clamp(math.max(tonumber(opacity) or 0.12, 0.16), 0, 1)
+        -- Hairlines are deliberately quiet: depth comes from surface steps, not bright outlines.
+        local alpha = math.clamp(tonumber(opacity) or 0.08, 0.06, 0.10)
         return Comp.mk("UIStroke", {
                 Color = color or Comp.T.STROKE,
                 Transparency = 1 - alpha,
@@ -1329,14 +1361,10 @@ function Comp.stroke(color, opacity, thickness, parent)
         }, parent)
 end
 function Comp.padding(px, parent)
+        px = math.floor((tonumber(px) or 8) / 4 + 0.5) * 4
         return Comp.mk("UIPadding", {
                 PaddingTop = UDim.new(0, px), PaddingBottom = UDim.new(0, px),
                 PaddingLeft = UDim.new(0, px), PaddingRight = UDim.new(0, px),
-        }, parent)
-end
-function Comp.gradient(c1, c2, rot, parent)
-        return Comp.mk("UIGradient", {
-                Color = ColorSequence.new(c1, c2), Rotation = rot or 90,
         }, parent)
 end
 function Comp.hoverable(frame, normalColor, hoverColor)
@@ -1391,15 +1419,15 @@ function Comp.createCard(parent, height, order)
         local card = Comp.mk("Frame", {
                 Name = "Card",
                 BackgroundColor3 = Comp.T.CARD,
-                BackgroundTransparency = 0.04,
+                BackgroundTransparency = 0.02,
                 BorderSizePixel = 0,
                 ClipsDescendants = true,
                 Size = UDim2.new(1, 0, 0, height),
                 LayoutOrder = order or 0,
         }, parent)
-        Comp.corner(16, card)
-        Comp.stroke(Comp.T.STROKE, 0.18, 1, card)
-        Comp.padding(11, card)
+        Comp.corner(Comp.R.CARD, card)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, card)
+        Comp.padding(12, card)
         return card
 end
 
@@ -1422,9 +1450,9 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
         Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 14, 0, 0),
-                Size = UDim2.new(1, -14, 0, subtitle and 20 or 18),
-                Font = Enum.Font.GothamBold,
+                Position = UDim2.new(0, 12, 0, 0),
+                Size = UDim2.new(1, -12, 0, subtitle and 20 or 18),
+                Font = Enum.Font.GothamMedium,
                 Text = title,
                 TextColor3 = Comp.T.TEXT,
                 TextSize = 15,
@@ -1434,7 +1462,7 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
                 Comp.mk("TextLabel", {
                         Name = "Subtitle",
                         BackgroundTransparency = 1,
-                        Position = UDim2.new(0, 14, 0, 20),
+                        Position = UDim2.new(0, 12, 0, 20),
                         Size = UDim2.new(1, -14, 0, 16),
                         Font = Enum.Font.Gotham,
                         Text = subtitle,
@@ -1451,62 +1479,43 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
         local card = Comp.mk("Frame", {
                 Name = "StatCard",
                 BackgroundColor3 = Comp.T.CARD,
+                BackgroundTransparency = 0.02,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 98),
+                Size = UDim2.new(1, 0, 0, 88),
                 LayoutOrder = order or 0,
                 ClipsDescendants = true,
         }, parent)
-        Comp.corner(14, card)
-        Comp.stroke(Comp.T.STROKE, 0.12, 1, card)
-        Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
-
-        local iconBox = Comp.mk("Frame", {
-                Name = "Icon",
-                BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0, 13, 0, 26),
-                Size = UDim2.new(0, 46, 0, 46),
-                BorderSizePixel = 0,
-        }, card)
-        Comp.corner(12, iconBox)
-        Comp.stroke(Comp.T.STROKE, 0.08, 1, iconBox)
-        Comp.mk("TextLabel", {
-                Name = "IconGlyph",
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 1, 0),
-                Font = Enum.Font.GothamBold,
-                Text = icon or "*",
-                TextColor3 = Comp.T.MUTED,
-                TextSize = 20,
-        }, iconBox)
+        Comp.corner(Comp.R.CARD, card)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, card)
 
         Comp.mk("TextLabel", {
                 Name = "Label",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 70, 0, 14),
-                Size = UDim2.new(1, -82, 0, 14),
+                Position = UDim2.new(0, 12, 0, 10),
+                Size = UDim2.new(1, -24, 0, 16),
                 Font = Enum.Font.Gotham,
-                Text = (label or "STAT"):upper(),
+                Text = label or "Stat",
                 TextColor3 = Comp.T.MUTED,
-                TextSize = 11,
+                TextSize = 12,
                 TextXAlignment = Enum.TextXAlignment.Left,
         }, card)
         local valueLabel = Comp.mk("TextLabel", {
                 Name = "Value",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 70, 0, 30),
-                Size = UDim2.new(1, -82, 0, 25),
-                Font = Enum.Font.GothamBold,
-                Text = value or "UNAVAILABLE",
+                Position = UDim2.new(0, 12, 0, 28),
+                Size = UDim2.new(1, -24, 0, 28),
+                Font = Enum.Font.GothamMedium,
+                Text = value or "Unavailable",
                 TextColor3 = Comp.T.TEXT,
-                TextSize = 22,
+                TextSize = 21,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, card)
         Comp.mk("TextLabel", {
                 Name = "Description",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 70, 0, 62),
-                Size = UDim2.new(1, -82, 0, 14),
+                Position = UDim2.new(0, 12, 0, 60),
+                Size = UDim2.new(1, -24, 0, 16),
                 Font = Enum.Font.Gotham,
                 Text = description or "",
                 TextColor3 = Comp.T.FAINT,
@@ -1522,7 +1531,8 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
                         valueLabel.TextColor3 = color or Comp.T.TEXT
                 end,
                 setDescription = function(d)
-                        card.Description.Text = d
+                        local desc = card:FindFirstChild("Description")
+                        if desc then desc.Text = d end
                 end,
                 setClick = function(fn)
                         card.InputBegan:Connect(function(io)
@@ -1545,20 +1555,20 @@ function Comp.createToggle(parent, key, title, description)
                 AutoButtonColor = false,
                 Text = "",
                 BackgroundColor3 = Comp.T.CARD,
-                BackgroundTransparency = 0.04,
+                BackgroundTransparency = 0.02,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, description and 64 or 50),
+                Size = UDim2.new(1, 0, 0, description and 60 or 44),
                 LayoutOrder = 0,
         }, parent)
-        Comp.corner(14, row)
-        Comp.stroke(Comp.T.STROKE, 0.10, 1, row)
-        Comp.padding(11, row)
+        Comp.corner(12, row)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, row)
+        Comp.padding(12, row)
 
         local titleLabel = Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, -82, 0, 19),
-                Position = UDim2.new(0, 0, 0, description and 7 or 4),
+                Position = UDim2.new(0, 0, 0, description and 4 or 0),
                 Font = Enum.Font.GothamMedium,
                 Text = title,
                 TextColor3 = Comp.T.TEXT,
@@ -1569,12 +1579,12 @@ function Comp.createToggle(parent, key, title, description)
                 Comp.mk("TextLabel", {
                         Name = "Description",
                         BackgroundTransparency = 1,
-                        Position = UDim2.new(0, 0, 0, 29),
-                        Size = UDim2.new(1, -82, 0, 24),
+                Position = UDim2.new(0, 0, 0, 26),
+                Size = UDim2.new(1, -76, 0, 24),
                         Font = Enum.Font.Gotham,
                         Text = description,
                         TextColor3 = Comp.T.MUTED,
-                        TextSize = 11,
+                        TextSize = 12,
                         TextXAlignment = Enum.TextXAlignment.Left,
                         TextWrapped = true,
                         TextYAlignment = Enum.TextYAlignment.Top,
@@ -1588,25 +1598,25 @@ function Comp.createToggle(parent, key, title, description)
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
                 Position = UDim2.new(1, -1, 0.5, 0),
-                Size = UDim2.new(0, 48, 0, 26),
+                Size = UDim2.new(0, 44, 0, 24),
         }, row)
-        Comp.corner(13, pill)
-        Comp.stroke(Comp.T.STROKE, 0.12, 1, pill)
+        Comp.corner(12, pill)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, pill)
         local knob = Comp.mk("Frame", {
                 Name = "Knob",
                 BackgroundColor3 = Comp.T.MUTED,
                 BorderSizePixel = 0,
-                Size = UDim2.new(0, 20, 0, 20),
+                Size = UDim2.new(0, 18, 0, 18),
                 Position = UDim2.new(0, 3, 0, 3),
         }, pill)
-        Comp.corner(10, knob)
+        Comp.corner(9, knob)
 
         local handle = {}
         local function render()
                 local on = CONFIG[key] == true
                 pill.BackgroundColor3 = on and Comp.accent() or Comp.T.CARD_H
                 knob.BackgroundColor3 = on and Comp.T.WHITE or Comp.T.MUTED
-                knob.Position = UDim2.new(on and 1 or 0, on and -23 or 3, 0, 3)
+                knob.Position = UDim2.new(on and 1 or 0, on and -21 or 3, 0, 3)
         end
         local lastToggleAt = 0
         local function toggle()
@@ -1638,11 +1648,11 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
                 Name = "Slider_" .. key,
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 78),
+                Size = UDim2.new(1, 0, 0, 72),
         }, parent)
-        Comp.corner(14, row)
-        Comp.stroke(Comp.T.STROKE, 0.25, 1, row)
-        Comp.padding(11, row)
+        Comp.corner(12, row)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, row)
+        Comp.padding(12, row)
 
         local value = tonumber(CONFIG[key]) or minimum
         if value < minimum then value = minimum end
@@ -1653,7 +1663,7 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
                 BackgroundTransparency = 1,
                 Size = UDim2.new(0, 90, 0, 16),
                 Position = UDim2.new(1, -90, 0, 0),
-                Font = Enum.Font.GothamBold,
+                Font = Enum.Font.GothamMedium,
                 Text = "",
                 TextColor3 = Comp.T.TEXT,
                 TextSize = 13,
@@ -1674,7 +1684,7 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
                 Name = "Track",
                 BackgroundColor3 = Comp.T.CARD_H,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 38),
+                Position = UDim2.new(0, 0, 0, 36),
                 Size = UDim2.new(1, 0, 0, 6),
         }, row)
         Comp.corner(3, track)
@@ -1779,11 +1789,11 @@ end
 function Comp.createDropdown(parent, key, options, title, callback)
         local holder = Comp.mk("Frame", {
                 Name = "Dropdown_" .. key, BackgroundColor3 = Comp.T.CARD,
-                BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 42), ClipsDescendants = false,
+                BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 40), ClipsDescendants = false,
         }, parent)
-        Comp.corner(11, holder)
-        Comp.stroke(Comp.T.STROKE, 0.22, 1, holder)
-        Comp.padding(9, holder)
+        Comp.corner(Comp.R.CONTROL, holder)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, holder)
+        Comp.padding(8, holder)
 
         local current = tostring(CONFIG[key] or "")
         local currentLabel = current
@@ -1803,19 +1813,19 @@ function Comp.createDropdown(parent, key, options, title, callback)
                 Name = "Button", BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 1, 0), Font = Enum.Font.GothamMedium,
                 Text = (title and (title .. ": ") or "") .. currentLabel .. "  ▾",
-                TextColor3 = Comp.T.TEXT, TextSize = 12,
+                TextColor3 = Comp.T.TEXT, TextSize = 13,
                 TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
                 AutoButtonColor = false,
         }, holder)
 
         local panel = Comp.mk("Frame", {
                 Name = "DropdownPopup_" .. key, BackgroundColor3 = Comp.T.CARD_H,
-                BackgroundTransparency = 0.02, BorderSizePixel = 0, Visible = false,
+                BackgroundTransparency = 0, BorderSizePixel = 0, Visible = false,
                 Size = UDim2.fromOffset(180, 160), ZIndex = 500,
                 ClipsDescendants = true,
         }, Shell.popupLayer or Shell.root)
-        Comp.corner(14, panel)
-        Comp.stroke(Comp.T.STROKE, 0.12, 1, panel)
+        Comp.corner(12, panel)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, panel)
         local optionScroll = Comp.mk("ScrollingFrame", {
                 Name = "Options", BackgroundTransparency = 1, BorderSizePixel = 0,
                 Position = UDim2.fromOffset(5, 5), Size = UDim2.new(1, -10, 1, -10),
@@ -1931,7 +1941,7 @@ function Comp.createNavigationButton(parent, page, variant)
                 Text = "",
         }, parent)
         Comp.corner(12, btn)
-        local border = Comp.stroke(Comp.accent(), 0.40, 1, btn)
+        local border = Comp.stroke(Comp.T.STROKE, 0.08, 1, btn)
         border.Enabled = false
 
         local iconLabel = Comp.mk("TextLabel", {
@@ -1940,10 +1950,10 @@ function Comp.createNavigationButton(parent, page, variant)
                 AnchorPoint = Vector2.new(0.5, 0),
                 Position = UDim2.new(0.5, 0, 0, isRail and 4 or 4),
                 Size = UDim2.new(1, -8, 0, isRail and 22 or 22),
-                Font = Enum.Font.GothamBold,
+                Font = Enum.Font.GothamMedium,
                 Text = page.icon or "•",
                 TextColor3 = Comp.T.MUTED,
-                TextSize = isRail and 21 or 19,
+                TextSize = 18,
                 TextXAlignment = Enum.TextXAlignment.Center,
         }, btn)
         local label = Comp.mk("TextLabel", {
@@ -1953,9 +1963,9 @@ function Comp.createNavigationButton(parent, page, variant)
                 Position = UDim2.new(0.5, 0, 0, isRail and 27 or 26),
                 Size = UDim2.new(1, -4, 0, 14),
                 Font = Enum.Font.GothamMedium,
-                Text = string.upper(page.title or page.id),
+                Text = page.title or page.id,
                 TextColor3 = Comp.T.MUTED,
-                TextSize = isRail and 8 or 9,
+                TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Center,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, btn)
@@ -1973,8 +1983,9 @@ function Comp.createNavigationButton(parent, page, variant)
         local handle = {
                 button = btn,
                 setActive = function(active)
-                        btn.BackgroundTransparency = active and (isRail and 0.84 or 1) or 1
-                        border.Enabled = active and isRail
+                        btn.BackgroundColor3 = active and Comp.T.CARD_H or Comp.T.CARD
+                        btn.BackgroundTransparency = active and 0.28 or 1
+                        border.Enabled = false
                         iconLabel.TextColor3 = active and Comp.accent() or Comp.T.MUTED
                         label.TextColor3 = active and Comp.accent() or Comp.T.MUTED
                         indicator.BackgroundTransparency = active and 0 or 1
@@ -2029,7 +2040,7 @@ function Comp.createToast(message, toastType)
 
         if CONFIG.animations then
                 local scale = Comp.mk("UIScale", {Scale = 0.85}, card)
-                TweenService:Create(scale, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+                TweenService:Create(scale, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 1}):Play()
                 schedule(2.4, function()
                         if card.Parent then
                                 TweenService:Create(card, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
@@ -2047,7 +2058,7 @@ function Comp.createModal(parent, config)
         local overlay = Comp.mk("TextButton", {
                 Name = "ModalOverlay",
                 AutoButtonColor = false,
-                BackgroundColor3 = Color3.fromRGB(5, 3, 10),
+                BackgroundColor3 = Comp.T.BG,
                 BackgroundTransparency = 0.35,
                 BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 1, 0),
@@ -2066,14 +2077,14 @@ function Comp.createModal(parent, config)
                 ZIndex = 51,
         }, overlay)
         Comp.corner(14, panel)
-        Comp.stroke(Comp.accent(), 0.55, 1, panel)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, panel)
         Comp.padding(16, panel)
 
         Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 24),
-                Font = Enum.Font.GothamBold,
+                Font = Enum.Font.GothamMedium,
                 Text = config.title or "",
                 TextColor3 = Comp.T.TEXT,
                 TextSize = 17,
@@ -2111,7 +2122,7 @@ function Comp.createModal(parent, config)
                                 BackgroundTransparency = 1,
                                 Position = UDim2.new(0.55, 0, 0, 0),
                                 Size = UDim2.new(0.45, 0, 1, 0),
-                                Font = Enum.Font.GothamBold,
+                                Font = Enum.Font.GothamMedium,
                                 Text = r.value or "",
                                 TextColor3 = r.color or Comp.T.MUTED,
                                 TextSize = 13,
@@ -2143,7 +2154,7 @@ function Comp.createModal(parent, config)
                         BackgroundColor3 = b.primary and Comp.accent() or Comp.T.CARD_H,
                         BorderSizePixel = 0,
                         Size = UDim2.new(0, 130, 1, 0),
-                        Font = Enum.Font.GothamBold,
+                        Font = Enum.Font.GothamMedium,
                         Text = b.label,
                         TextColor3 = Comp.T.WHITE,
                         TextSize = 13,
@@ -2184,15 +2195,15 @@ function Shell.pageScroll(parent)
                 Name = "Scroll",
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 14, 0, 12),
-                Size = UDim2.new(1, -28, 1, -24),
+                Position = UDim2.new(0, 16, 0, 12),
+                Size = UDim2.new(1, -32, 1, -24),
                 ClipsDescendants = true,
                 CanvasSize = UDim2.new(0, 0, 0, 0),
                 AutomaticCanvasSize = Enum.AutomaticSize.Y,
                 ScrollingDirection = Enum.ScrollingDirection.Y,
-                ScrollBarThickness = 3,
+                ScrollBarThickness = 4,
                 ScrollBarImageColor3 = Comp.T.FAINT,
-                ScrollBarImageTransparency = 0.35,
+                ScrollBarImageTransparency = 0.45,
                 ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
         }, parent)
         local list = Comp.mk("UIListLayout", {
@@ -2225,7 +2236,7 @@ function Shell.build()
         Shell.toastGui = toastGui
         Shell.toastLayer = Comp.mk("Frame", {
                 Name = "Stack", AnchorPoint = Vector2.new(0.5, 0),
-                Position = UDim2.new(0.5, 0, 0, 60), Size = UDim2.new(0, 280, 0, 0),
+                Position = UDim2.new(0.5, 0, 0, 56), Size = UDim2.new(0, 280, 0, 0),
                 AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
         }, toastGui)
         Comp.mk("UIListLayout", {
@@ -2267,68 +2278,67 @@ function Shell.build()
                 Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5),
                 Position = UDim2.new(0.5, 0, 0.5, 0),
                 Size = UDim2.fromOffset(rootWidth, rootHeight),
-                BackgroundColor3 = Comp.T.SURFACE, BackgroundTransparency = 0.14,
+                BackgroundColor3 = Comp.T.SURFACE, BackgroundTransparency = 0.06,
                 BorderSizePixel = 0, ClipsDescendants = true,
         }, gui)
         Shell.root = root
-        Comp.corner(24, root)
-        Comp.stroke(Comp.T.STROKE, 0.10, 1, root)
+        Comp.corner(Comp.R.SHELL, root)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, root)
         Comp.mk("UIScale", {Name = "Scale", Scale = math.min(1, tonumber(CONFIG.uiScale) or 1)}, root)
         Shell.scale = root:FindFirstChild("Scale")
 
         -- Header: identity/status on the left; current cash and XP on the right.
         local header = Comp.mk("Frame", {
                 Name = "Header", BackgroundColor3 = Comp.T.BG2,
-                BackgroundTransparency = 0.12, BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 78),
+                BackgroundTransparency = 0.04, BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 80),
         }, root)
         Shell.header = header
         Comp.mk("Frame", {
                 Name = "HeaderDivider", BackgroundColor3 = Comp.T.STROKE,
                 BackgroundTransparency = 0.88, BorderSizePixel = 0,
-                Position = UDim2.new(0, 14, 1, -1), Size = UDim2.new(1, -28, 0, 1),
+                Position = UDim2.new(0, 16, 1, -1), Size = UDim2.new(1, -32, 0, 1),
         }, header)
         local logoReady = hasUsableLogoImageId(LOGO_IMAGE_ID)
-        local mark = Comp.mk("ImageLabel", {
-                Name = "BrandLogo", BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0.5, -34), Size = UDim2.fromOffset(128, 68),
-                Image = logoReady and LOGO_IMAGE_ID or "", ScaleType = Enum.ScaleType.Fit,
-                ImageTransparency = logoReady and 0 or 1,
-                Visible = logoReady,
-        }, header)
-        if not logoReady then
-                mark:Destroy()
+        if logoReady then
+                Comp.mk("ImageLabel", {
+                        Name = "BrandLogo", BackgroundTransparency = 1,
+                        Position = UDim2.new(0, 12, 0.5, -22), Size = UDim2.fromOffset(44, 44),
+                        Image = LOGO_IMAGE_ID, ScaleType = Enum.ScaleType.Fit,
+                        ImageTransparency = 0,
+                }, header)
+        else
                 local fallback = Comp.mk("Frame", {
-                        Name = "BrandMark", BackgroundColor3 = Comp.accent(), BorderSizePixel = 0,
-                        Position = UDim2.new(0, 12, 0.5, -18), Size = UDim2.fromOffset(36, 36),
+                        Name = "BrandMark", BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                        Position = UDim2.new(0, 12, 0.5, -20), Size = UDim2.fromOffset(40, 40),
                 }, header)
                 Comp.corner(10, fallback)
                 Comp.mk("TextLabel", {
                         Name = "Monogram", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
-                        Font = Enum.Font.GothamBlack, Text = "Z", TextColor3 = Comp.T.WHITE, TextSize = 21,
+                        Font = Enum.Font.GothamMedium, Text = "Z", TextColor3 = Comp.T.TEXT, TextSize = 20,
                 }, fallback)
         end
         Comp.mk("TextLabel", {
                 Name = "Brand", BackgroundTransparency = 1,
-                Position = UDim2.new(0, 58, 0, 14), Size = UDim2.new(0, 104, 0, 24),
-                Font = Enum.Font.GothamBold, Text = "ZENX", TextColor3 = Comp.T.TEXT,
-                TextSize = 20, TextXAlignment = Enum.TextXAlignment.Left,
-                Visible = not logoReady,
+                Position = UDim2.new(0, 64, 0, 15), Size = UDim2.new(0, 104, 0, 24),
+                Font = Enum.Font.GothamMedium, Text = "ZENX", TextColor3 = Comp.T.TEXT,
+                TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left,
+                Visible = true,
         }, header)
         local status = Comp.mk("TextLabel", {
                 Name = "ProfileStatus", BackgroundTransparency = 1,
-                Position = UDim2.new(0, logoReady and 140 or 59, 0, 41), Size = UDim2.new(0, logoReady and 150 or 142, 0, 18),
-                Font = Enum.Font.GothamMedium,
-                Text = Profile.isConnected() and "● PROFILE CONNECTED" or "● CONNECTING PROFILE",
+                Position = UDim2.new(0, 64, 0, 42), Size = UDim2.new(0, 132, 0, 18),
+                Font = Enum.Font.Gotham,
+                Text = Profile.isConnected() and "Connected" or "Connecting",
                 TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN,
-                TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+                TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         }, header)
         Shell.footerLive = status
 
         local stats = Comp.mk("Frame", {
                 Name = "HeaderStats", BackgroundTransparency = 1,
-                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -48, 0.5, 0),
-                Size = UDim2.new(0, 166, 0, 48),
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -52, 0.5, 0),
+                Size = UDim2.new(0, 176, 0, 48),
         }, header)
         local function makeHeaderStat(name, title, value, xScale, width)
                 local block = Comp.mk("Frame", {
@@ -2338,51 +2348,51 @@ function Shell.build()
                 Comp.mk("TextLabel", {
                         Name = "Label", BackgroundTransparency = 1,
                         Position = UDim2.new(0, 0, 0, 2), Size = UDim2.new(1, 0, 0, 14),
-                        Font = Enum.Font.GothamBold, Text = title,
-                        TextColor3 = Comp.T.FAINT, TextSize = 9,
+                        Font = Enum.Font.GothamMedium, Text = title,
+                        TextColor3 = Comp.T.FAINT, TextSize = 11,
                         TextXAlignment = Enum.TextXAlignment.Right,
                 }, block)
                 local valueLabel = Comp.mk("TextLabel", {
                         Name = "Value", BackgroundTransparency = 1,
                         Position = UDim2.new(0, 0, 0, 19), Size = UDim2.new(1, 0, 0, 24),
-                        Font = Enum.Font.GothamBold, Text = value,
-                        TextColor3 = Comp.T.TEXT, TextSize = 12,
+                        Font = Enum.Font.GothamMedium, Text = value,
+                        TextColor3 = Comp.T.TEXT, TextSize = 13,
                         TextXAlignment = Enum.TextXAlignment.Right,
                         TextTruncate = Enum.TextTruncate.AtEnd,
                 }, block)
                 return valueLabel
         end
-        Shell.moneyChip = makeHeaderStat("CashStat", "CASH", "UNAVAILABLE", 0, 82)
-        Shell.xpChip = makeHeaderStat("XPStat", "EXPERIENCE", "UNAVAILABLE", 0, 0)
+        Shell.moneyChip = makeHeaderStat("CashStat", "Cash", "Unavailable", 0, 84)
+        Shell.xpChip = makeHeaderStat("XPStat", "XP", "Unavailable", 0, 0)
         -- Place the XP stat in the right half of the stats group.
         local xpBlock = stats:FindFirstChild("XPStat")
         if xpBlock then
-                xpBlock.Position = UDim2.new(0, 88, 0, 0)
-                xpBlock.Size = UDim2.new(0, 78, 1, 0)
+                xpBlock.Position = UDim2.new(0, 92, 0, 0)
+                xpBlock.Size = UDim2.new(0, 84, 1, 0)
         end
         local minimizeButton = Comp.mk("TextButton", {
                 Name = "MinimizeButton", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H, BackgroundTransparency = 0.08,
                 BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
                 Size = UDim2.fromOffset(30, 30),
-                Position = UDim2.new(1, -9, 0.5, 0),
-                Font = Enum.Font.GothamBold, Text = "−", TextSize = 23,
+                Position = UDim2.new(1, -12, 0.5, 0),
+                Font = Enum.Font.GothamMedium, Text = "−", TextSize = 22,
                 TextColor3 = Comp.T.MUTED,
         }, header)
-        Comp.corner(12, minimizeButton)
-        Comp.stroke(Comp.T.STROKE, 0.14, 1, minimizeButton)
+        Comp.corner(Comp.R.CONTROL, minimizeButton)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, minimizeButton)
         minimizeButton.Activated:Connect(function() Shell.minimize() end)
         Shell.minimizeButton = minimizeButton
 
         -- Scrollable pages are built once; page selection only switches visibility.
         local content = Comp.mk("Frame", {
                 Name = "Content", BackgroundTransparency = 1,
-                Position = UDim2.new(0, 0, 0, 78), Size = UDim2.new(1, 0, 1, -160),
+                Position = UDim2.new(0, 0, 0, 80), Size = UDim2.new(1, 0, 1, -160),
                 ClipsDescendants = true,
         }, root)
         Shell.content = content
         local innerScale = Comp.mk("UIScale", {
-                Name = "ContentScale", Scale = math.clamp(tonumber(CONFIG.contentScale) or 0.96, 0.92, 1.0),
+                Name = "ContentScale", Scale = math.clamp(tonumber(CONFIG.contentScale) or 1.0, 0.96, 1.0),
         }, content)
         Shell.innerScale = innerScale
         -- Dropdowns render in a shell-level overlay so they are never clipped by cards/scroll frames.
@@ -2407,10 +2417,10 @@ function Shell.build()
                 Name = "NavigationDock", BackgroundColor3 = Comp.T.BG2,
                 BackgroundTransparency = 0.10, BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0),
-                Size = UDim2.new(1, 0, 0, 82),
+                Size = UDim2.new(1, 0, 0, 80),
         }, root)
         Shell.navDock = navDock
-        Comp.corner(18, navDock)
+        Comp.corner(Comp.R.PANEL, navDock)
         Comp.stroke(Comp.T.STROKE, 0.10, 1, navDock)
         Comp.mk("Frame", {
                 Name = "DockDivider", BackgroundColor3 = Comp.T.STROKE,
@@ -2434,7 +2444,7 @@ function Shell.build()
         local sidebar = Comp.mk("Frame", {
                 Name = "NavigationRail", BackgroundColor3 = Comp.T.BG2,
                 BackgroundTransparency = 0.10, BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 78), Size = UDim2.new(0, 70, 1, -78),
+                Position = UDim2.new(0, 0, 0, 80), Size = UDim2.new(0, 70, 1, -80),
                 Visible = false,
         }, root)
         Shell.sidebar = sidebar
@@ -2478,7 +2488,7 @@ function Shell.applyScale(v)
         if Shell.scale then Shell.scale.Scale = math.clamp(tonumber(v) or 1, 0.75, 1) end
 end
 function Shell.applyInnerScale(v)
-        local scale = math.clamp(tonumber(v) or 0.96, 0.92, 1.0)
+        local scale = math.clamp(tonumber(v) or 1.0, 0.96, 1.0)
         if Shell.innerScale then Shell.innerScale.Scale = scale end
         -- UIScale shrinks descendants around the content center. Expand the page
         -- canvases inversely so scroll surfaces continue to meet the same edges.
@@ -2507,22 +2517,27 @@ function Shell.createMiniPill()
         local pill = Comp.mk("TextButton", {
                 Name = "RestoreZENX", AutoButtonColor = false,
                 AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -18, 1, -84),
-                Size = UDim2.fromOffset(116, 44), BackgroundColor3 = Comp.T.SURFACE,
-                BackgroundTransparency = 0.06, BorderSizePixel = 0,
-                Font = Enum.Font.GothamBold, Text = "", TextSize = 14,
+                Size = UDim2.fromOffset(112, 44), BackgroundColor3 = Comp.T.SURFACE,
+                BackgroundTransparency = 0.02, BorderSizePixel = 0,
+                Font = Enum.Font.GothamMedium, Text = "", TextSize = 13,
                 TextColor3 = Comp.T.TEXT,
         }, miniGui)
-        Comp.corner(14, pill)
-        Comp.stroke(Comp.accent(), 0.28, 1, pill)
+        Comp.corner(12, pill)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, pill)
         if hasUsableLogoImageId(LOGO_IMAGE_ID) then
                 Comp.mk("ImageLabel", {
                         Name = "RestoreLogo", BackgroundTransparency = 1,
-                        Size = UDim2.new(1, -12, 1, -8), Position = UDim2.fromOffset(6, 4),
+                        Position = UDim2.new(0, 8, 0.5, -14), Size = UDim2.fromOffset(28, 28),
                         Image = LOGO_IMAGE_ID, ScaleType = Enum.ScaleType.Fit,
                 }, pill)
-        else
-                pill.Text = "ZENX  •  OPEN"
         end
+        Comp.mk("TextLabel", {
+                Name = "RestoreLabel", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 42, 0, 0), Size = UDim2.new(1, -50, 1, 0),
+                Font = Enum.Font.GothamMedium, Text = "ZENX",
+                TextColor3 = Comp.T.TEXT, TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, pill)
         pill.Activated:Connect(function() Shell.show() end)
 end
 function Shell.applyCollapsed(_collapsed)
@@ -2536,7 +2551,7 @@ function Shell.applyBlur(on)
                         local ok = pcall(function()
                                 Shell.blur = Instance.new("BlurEffect")
                                 Shell.blur.Name = "ZCT_Blur"
-                                Shell.blur.Size = 16
+                                Shell.blur.Size = 8
                                 Shell.blur.Enabled = false
                                 Shell.blur.Parent = game:GetService("Lighting")
                         end)
@@ -2599,7 +2614,7 @@ function Shell.refreshHeaderStats()
                 end
         end
         if Shell.footerLive then
-                Shell.footerLive.Text = Profile.isConnected() and "● PROFILE CONNECTED" or "● CONNECTING PROFILE"
+                Shell.footerLive.Text = Profile.isConnected() and "Connected" or "Connecting"
                 Shell.footerLive.TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN
         end
 end
@@ -2646,18 +2661,18 @@ function Shell.checkViewport()
         local height = math.min(900, math.max(260, viewport.Y * 0.90))
         Shell.root.Size = UDim2.fromOffset(width, height)
         Shell.root.Position = UDim2.new(0.5, 0, 0.5, 0)
-        local compactHeader = width < 430
-        local veryCompactHeader = width < 350
+        local compactHeader = width < 460
+        local veryCompactHeader = width < 360
         local headerStats = Shell.header and Shell.header:FindFirstChild("HeaderStats")
         if headerStats then
-                local statsWidth = veryCompactHeader and 104 or (compactHeader and 128 or 166)
-                local rightReserve = veryCompactHeader and 40 or (compactHeader and 42 or 48)
+                local statsWidth = veryCompactHeader and 108 or (compactHeader and 144 or 176)
+                local rightReserve = veryCompactHeader and 48 or 52
                 headerStats.Size = UDim2.new(0, statsWidth, 0, 48)
                 headerStats.Position = UDim2.new(1, -rightReserve, 0.5, 0)
                 local cashBlock = headerStats:FindFirstChild("CashStat")
                 local xpBlock = headerStats:FindFirstChild("XPStat")
-                local cashWidth = veryCompactHeader and 50 or (compactHeader and 64 or 82)
-                local xpWidth = veryCompactHeader and 50 or (compactHeader and 60 or 78)
+                local cashWidth = veryCompactHeader and 52 or (compactHeader and 68 or 84)
+                local xpWidth = veryCompactHeader and 52 or (compactHeader and 68 or 84)
                 if cashBlock then cashBlock.Size = UDim2.new(0, cashWidth, 1, 0) end
                 if xpBlock then
                         xpBlock.Position = UDim2.new(0, cashWidth + 4, 0, 0)
@@ -2666,25 +2681,28 @@ function Shell.checkViewport()
         end
         if Shell.minimizeButton then
                 Shell.minimizeButton.AnchorPoint = Vector2.new(1, 0.5)
-                Shell.minimizeButton.Position = UDim2.new(1, -9, 0.5, 0)
-                Shell.minimizeButton.Size = UDim2.fromOffset(veryCompactHeader and 26 or 30, veryCompactHeader and 26 or 30)
+                Shell.minimizeButton.Position = UDim2.new(1, -12, 0.5, 0)
+                Shell.minimizeButton.Size = UDim2.fromOffset(32, 32)
         end
         if Shell.header then
                 local brand = Shell.header:FindFirstChild("Brand")
                 local status = Shell.header:FindFirstChild("ProfileStatus")
                 local logo = Shell.header:FindFirstChild("BrandLogo")
-                if brand then brand.Size = UDim2.new(0, compactHeader and 66 or 104, 0, 24) end
+                if brand then
+                        brand.Position = UDim2.new(0, 64, 0, 15)
+                        brand.Size = UDim2.new(0, 96, 0, 24)
+                        brand.TextSize = 18
+                end
                 if logo then
-                        logo.Size = UDim2.fromOffset(veryCompactHeader and 68 or (compactHeader and 82 or 128),
-                                veryCompactHeader and 40 or (compactHeader and 46 or 68))
-                        logo.Position = UDim2.new(0, 8, 0.5, veryCompactHeader and -20 or (compactHeader and -23 or -34))
+                        local markSize = veryCompactHeader and 36 or 44
+                        logo.Size = UDim2.fromOffset(markSize, markSize)
+                        logo.Position = UDim2.new(0, 12, 0.5, -markSize / 2)
                 end
                 if status then
-                        local statsStart = width - (veryCompactHeader and 144 or (compactHeader and 170 or 214))
-                        local left = logo and (veryCompactHeader and 82 or (compactHeader and 98 or 140)) or 59
-                        status.Position = UDim2.new(0, left, 0, 41)
-                        status.Size = UDim2.new(0, math.max(48, statsStart - left - 5), 0, 18)
-                        status.TextSize = veryCompactHeader and 7 or (compactHeader and 8 or 10)
+                        local statsStart = width - ((veryCompactHeader and 48 or 52) + (veryCompactHeader and 108 or (compactHeader and 144 or 176)))
+                        status.Position = UDim2.new(0, 64, 0, 42)
+                        status.Size = UDim2.new(0, math.max(48, statsStart - 72), 0, 18)
+                        status.TextSize = 11
                 end
         end
 
@@ -2695,10 +2713,10 @@ function Shell.checkViewport()
         if Shell.sidebar then Shell.sidebar.Visible = useRail end
         if Shell.content then
                 if useRail then
-                        Shell.content.Position = UDim2.new(0, 70, 0, 78)
-                        Shell.content.Size = UDim2.new(1, -70, 1, -78)
+                        Shell.content.Position = UDim2.new(0, 70, 0, 80)
+                        Shell.content.Size = UDim2.new(1, -70, 1, -80)
                 else
-                        Shell.content.Position = UDim2.new(0, 0, 0, 78)
+                        Shell.content.Position = UDim2.new(0, 0, 0, 80)
                         Shell.content.Size = UDim2.new(1, 0, 1, -160)
                 end
         end
@@ -2755,12 +2773,11 @@ function Pages.buildDashboard()
                 return order
         end
 
-        Comp.createSectionHeader(scroll, "Player Intelligence", "Server-authoritative profile replica", nextOrder())
+        Comp.createSectionHeader(scroll, "Player profile", "Live profile data from the game", nextOrder())
 
         -- ===== Net worth hero =====
         local hero = Comp.createCard(scroll, 112, nextOrder())
-        hero.BackgroundTransparency = 0
-        Comp.gradient(Comp.T.CARD, Comp.T.CARD_H, 115, hero)
+        hero.BackgroundTransparency = 0.02
         local heroIcon = Comp.mk("Frame", {
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
                 Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0, 50, 0, 50),
@@ -2769,14 +2786,14 @@ function Pages.buildDashboard()
         Comp.stroke(Comp.T.STROKE, 0.10, 1, heroIcon)
         Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
-                Font = Enum.Font.GothamBold, Text = "$", TextColor3 = Comp.T.MUTED, TextSize = 22,
+                Font = Enum.Font.GothamMedium, Text = "$", TextColor3 = Comp.T.MUTED, TextSize = 22,
         }, heroIcon)
         Comp.mk("TextLabel", {
                 Name = "NWLabel",
                 BackgroundTransparency = 1,
                 Position = UDim2.new(0, 62, 0, -3),
                 Size = UDim2.new(1, -74, 0, 13),
-                Font = Enum.Font.Gotham, Text = "TOTAL NET WORTH",
+                Font = Enum.Font.Gotham, Text = "Total net worth",
                 TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         }, hero)
         local nwValue = Comp.mk("TextLabel", {
@@ -2784,7 +2801,7 @@ function Pages.buildDashboard()
                 BackgroundTransparency = 1,
                 Position = UDim2.new(0, 62, 0, 9),
                 Size = UDim2.new(1, -74, 0, 34),
-                Font = Enum.Font.GothamBold, Text = "UNAVAILABLE",
+                Font = Enum.Font.GothamMedium, Text = "UNAVAILABLE",
                 TextColor3 = Comp.T.TEXT, TextSize = 28, TextXAlignment = Enum.TextXAlignment.Left,
         }, hero)
         local nwSub = Comp.mk("TextLabel", {
@@ -2802,14 +2819,14 @@ function Pages.buildDashboard()
                 AnchorPoint = Vector2.new(1, 0),
                 Position = UDim2.new(1, -6, 0, 10),
                 Size = UDim2.new(0, 110, 0, 22),
-                Font = Enum.Font.GothamBold, Text = "", TextColor3 = Comp.T.GOOD,
+                Font = Enum.Font.GothamMedium, Text = "", TextColor3 = Comp.T.GOOD,
                 TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right,
         }, hero)
         local breakdownBtn = Comp.mk("TextButton", {
                 AutoButtonColor = false, BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 40),
                 Size = UDim2.new(0, 110, 0, 26),
-                Font = Enum.Font.GothamBold, Text = "BREAKDOWN", TextColor3 = Comp.T.TEXT, TextSize = 10,
+                Font = Enum.Font.GothamMedium, Text = "Breakdown", TextColor3 = Comp.T.TEXT, TextSize = 11,
         }, hero)
         Comp.corner(8, breakdownBtn)
         Comp.hoverable(breakdownBtn, Comp.T.CARD_H, Comp.T.CARD)
@@ -2890,7 +2907,7 @@ function Pages.buildDashboard()
 
 
         -- ===== Featured cars =====
-        Comp.createSectionHeader(scroll, "Featured Vehicles", "Your 3 highest-tier owned cars", nextOrder())
+        Comp.createSectionHeader(scroll, "Your vehicles", "Three highest-tier cars in your garage", nextOrder())
         local featGrid = Comp.mk("Frame", {
                 Name = "Featured", BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -2906,15 +2923,15 @@ function Pages.buildDashboard()
         Pages.renderFeatured(featGrid)
 
         -- ===== Compact player stats: one glass surface, no individual stat cards =====
-        Comp.createSectionHeader(scroll, "Player Stats", "Live profile and world counters", nextOrder())
+        Comp.createSectionHeader(scroll, "Player stats", "Profile and world activity", nextOrder())
         local quickStats = Comp.mk("Frame", {
                 Name = "QuickStats", BackgroundColor3 = Comp.T.CARD,
                 BackgroundTransparency = 0.30, BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
                 LayoutOrder = nextOrder(),
         }, scroll)
-        Comp.corner(17, quickStats)
-        Comp.stroke(Comp.T.STROKE, 0.10, 1, quickStats)
+        Comp.corner(Comp.R.CARD, quickStats)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, quickStats)
         Comp.padding(12, quickStats)
         local quickStatsLayout = Comp.mk("UIListLayout", {
                 Padding = UDim.new(0, 0), SortOrder = Enum.SortOrder.LayoutOrder,
@@ -2943,7 +2960,7 @@ function Pages.buildDashboard()
                         AnchorPoint = Vector2.new(1, 0),
                         Position = UDim2.new(1, -2, 0, 0),
                         Size = UDim2.new(0.42, -4, 1, 0),
-                        Font = Enum.Font.GothamBold, Text = "-",
+                        Font = Enum.Font.GothamMedium, Text = "-",
                         TextColor3 = Comp.T.TEXT, TextSize = 14,
                         TextXAlignment = Enum.TextXAlignment.Right,
                         TextTruncate = Enum.TextTruncate.AtEnd,
@@ -2978,8 +2995,8 @@ function Pages.buildDashboard()
         local garageInfoButton = Comp.mk("TextButton", {
                 Name = "GarageDetails", AutoButtonColor = false,
                 BackgroundTransparency = 1, BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 34), Text = "VIEW GARAGE DETAILS  ›",
-                Font = Enum.Font.GothamBold, TextColor3 = Comp.T.MUTED, TextSize = 11,
+                Size = UDim2.new(1, 0, 0, 34), Text = "View garage details  ›",
+                Font = Enum.Font.GothamMedium, TextColor3 = Comp.T.MUTED, TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 LayoutOrder = 16,
         }, quickStats)
@@ -3110,7 +3127,7 @@ function Pages.renderFeatured(grid)
         Comp.stroke(Comp.T.STROKE, 0.12, 1, empty)
         Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 14),
-                Size = UDim2.new(1, -24, 0, 24), Font = Enum.Font.GothamBold,
+                Size = UDim2.new(1, -24, 0, 24), Font = Enum.Font.GothamMedium,
                 Text = owned == nil and "Player garage data is not connected yet" or "No owned vehicles found",
                 TextColor3 = Comp.T.TEXT, TextSize = 14,
                 TextXAlignment = Enum.TextXAlignment.Center,
@@ -3131,21 +3148,15 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         local card = Comp.mk("Frame", {
                 Name = "Vehicle_" .. tostring(order),
                 BackgroundColor3 = Comp.T.CARD,
+                BackgroundTransparency = 0.02,
                 BorderSizePixel = 0,
-                Size = UDim2.new(0, 252, 0, 250),
+                Size = UDim2.new(1, 0, 0, 236),
                 LayoutOrder = order or 0,
                 ClipsDescendants = true,
         }, parent)
-        Comp.corner(14, card)
-        local cardStroke = Comp.stroke(Comp.T.STROKE, 0.25, 1, card)
+        Comp.corner(Comp.R.CARD, card)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, card)
         Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
-        -- accent border on hover so cards feel interactive
-        card.MouseEnter:Connect(function()
-                cardStroke.Color = Comp.accent(); cardStroke.Transparency = 0.55
-        end)
-        card.MouseLeave:Connect(function()
-                cardStroke.Color = Comp.T.STROKE; cardStroke.Transparency = 0.75
-        end)
 
         local tierColor = Cat.TIER_COLOR[entry.tier] or Comp.T.MUTED
         -- showcase panel: brighter backdrop + brightened render so the car
@@ -3155,46 +3166,32 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 BackgroundColor3 = Comp.T.SHOWCASE,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 8, 0, 8),
-                Size = UDim2.new(1, -16, 0, 140),
+                Size = UDim2.new(1, -16, 0, 124),
                 Image = entry.image and (tostring(entry.image):find("rbxassetid://", 1, true) and tostring(entry.image) or ("rbxassetid://" .. tostring(entry.image))) or "",
-                ImageColor3 = Color3.new(1.3, 1.26, 1.2),  -- brighten the dark catalog renders
+                ImageColor3 = Color3.new(1, 1, 1),
                 ScaleType = Enum.ScaleType.Fit,
         }, card)
-        Comp.corner(10, img)
-        Comp.stroke(Comp.T.STROKE, 0.35, 1, img)
+        Comp.corner(8, img)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, img)
         -- studio vignette: bright at the top, dimmed floor at the bottom
-        Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(108, 108, 128), 90, img)
-        Comp.mk("TextLabel", {
-                Name = "ImageId",
-                BackgroundTransparency = 0.35,
-                BackgroundColor3 = Comp.T.BG2,
-                AnchorPoint = Vector2.new(1, 1),
-                Position = UDim2.new(1, -8, 1, -6),
-                Size = UDim2.new(1, -16, 0, 12),
-                Font = Enum.Font.Code,
-                Text = "IMAGE_ID " .. (entry.image and tostring(entry.image) or "—"),
-                TextColor3 = Comp.T.MUTED, TextSize = 8,
-                TextXAlignment = Enum.TextXAlignment.Right,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-        }, img)
         local tierChip = Comp.mk("TextLabel", {
                 Name = "TierChip",
                 BackgroundColor3 = tierColor,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 16, 0, 16),
-                Size = UDim2.new(0, 46, 0, 22),
-                Font = Enum.Font.GothamBold, Text = "T" .. tostring(entry.tier or "?"),
+                Size = UDim2.new(0, 44, 0, 22),
+                Font = Enum.Font.GothamMedium, Text = "T" .. tostring(entry.tier or "?"),
                 TextColor3 = Comp.T.BG, TextSize = 12,
         }, card)
         Comp.corner(6, tierChip)
-        Comp.stroke(Comp.T.BG, 0.35, 1, tierChip)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, tierChip)
 
         Comp.mk("TextLabel", {
                 Name = "Name",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 162),
+                Position = UDim2.new(0, 8, 0, 140),
                 Size = UDim2.new(1, -16, 0, 17),
-                Font = Enum.Font.GothamBold,
+                Font = Enum.Font.GothamMedium,
                 Text = entry.name,
                 TextColor3 = Comp.T.TEXT, TextSize = 14,
                 TextXAlignment = Enum.TextXAlignment.Left,
@@ -3203,9 +3200,9 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         Comp.mk("TextLabel", {
                 Name = "Price",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 181),
+                Position = UDim2.new(0, 8, 0, 160),
                 Size = UDim2.new(0.5, 0, 0, 14),
-                Font = Enum.Font.GothamBold,
+                Font = Enum.Font.GothamMedium,
                 Text = Utils.fmtMoney(Cat.price(entry)),
                 TextColor3 = Comp.T.GOOD, TextSize = 13,
                 TextXAlignment = Enum.TextXAlignment.Left,
@@ -3214,7 +3211,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 Name = "Engine",
                 BackgroundTransparency = 1,
                 AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, -8, 0, 181),
+                Position = UDim2.new(1, -8, 0, 160),
                 Size = UDim2.new(0.4, 0, 0, 14),
                 Font = Enum.Font.Gotham,
                 Text = entry.engine or "",
@@ -3224,7 +3221,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         local statusLabel = Comp.mk("TextLabel", {
                 Name = "Status",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 197),
+                Position = UDim2.new(0, 8, 0, 178),
                 Size = UDim2.new(1, -16, 0, 13),
                 Font = Enum.Font.GothamMedium,
                 Text = "checking...",
@@ -3235,11 +3232,11 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         local tagLabel = Comp.mk("TextLabel", {
                 Name = "Tag",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 8, 0, 213),
+                Position = UDim2.new(0, 8, 0, 194),
                 Size = UDim2.new(1, -16, 0, 11),
                 Font = Enum.Font.Gotham,
                 Text = tag or "",
-                TextColor3 = Comp.T.MUTED, TextSize = 9,
+                TextColor3 = Comp.T.MUTED, TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, card)
@@ -3251,11 +3248,11 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 8, 1, -36),
                 Size = UDim2.new(1, -16, 0, 28),
-                Font = Enum.Font.GothamBold,
-                Text = "TELEPORT",
-                TextColor3 = Comp.T.WHITE, TextSize = 12,
+                Font = Enum.Font.GothamMedium,
+                Text = "Teleport",
+                TextColor3 = Comp.T.BG, TextSize = 12,
         }, card)
-        Comp.corner(9, tpBtn)
+        Comp.corner(Comp.R.CONTROL, tpBtn)
         Comp.hoverable(tpBtn, Comp.accent(), Comp.accent2())
         tpBtn.MouseButton1Click:Connect(function()
                 if type(callbackOrTag) == "function" then
@@ -3352,15 +3349,15 @@ function Pages.buildTeleport()
                 Name = "AvailableOnly", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
                 Position = UDim2.new(0, 0, 0, 92), Size = UDim2.new(0.31, -5, 0, 34),
-                Font = Enum.Font.GothamBold,
-                Text = CONFIG.teleAvailable == true and "AVAILABLE ONLY  ·  ON" or "AVAILABLE ONLY  ·  OFF",
-                TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED, TextSize = 10,
+                Font = Enum.Font.GothamMedium,
+                Text = CONFIG.teleAvailable == true and "Available only · On" or "Available only · Off",
+                TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED, TextSize = 11,
         }, filterCard)
         Comp.corner(10, availBtn)
         Comp.stroke(Comp.T.STROKE, 0.20, 1, availBtn)
         availBtn.Activated:Connect(function()
                 Comp.set("teleAvailable", CONFIG.teleAvailable ~= true)
-                availBtn.Text = CONFIG.teleAvailable == true and "AVAILABLE ONLY  ·  ON" or "AVAILABLE ONLY  ·  OFF"
+                availBtn.Text = CONFIG.teleAvailable == true and "Available only · On" or "Available only · Off"
                 availBtn.TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED
                 Pages.applyTeleportFilters()
         end)
@@ -3369,8 +3366,8 @@ function Pages.buildTeleport()
                 Name = "ModeLive", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
                 Position = UDim2.new(0.34, 0, 0, 92), Size = UDim2.new(0.29, -5, 0, 34),
-                Font = Enum.Font.GothamBold, Text = "LIVE STOCK",
-                TextColor3 = Comp.T.TEXT, TextSize = 10,
+                Font = Enum.Font.GothamMedium, Text = "Live stock",
+                TextColor3 = Comp.T.TEXT, TextSize = 11,
         }, filterCard)
         Comp.corner(10, modeLiveBtn)
         Comp.stroke(Comp.T.STROKE, 0.20, 1, modeLiveBtn)
@@ -3379,8 +3376,8 @@ function Pages.buildTeleport()
                 Name = "ModeCatalog", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
                 Position = UDim2.new(0.66, 0, 0, 92), Size = UDim2.new(0.34, 0, 0, 34),
-                Font = Enum.Font.GothamBold, Text = "FULL CATALOG (" .. tostring(#Cat.LIST) .. ")",
-                TextColor3 = Comp.T.TEXT, TextSize = 10,
+                Font = Enum.Font.GothamMedium, Text = "Full catalog (" .. tostring(#Cat.LIST) .. ")",
+                TextColor3 = Comp.T.TEXT, TextSize = 11,
         }, filterCard)
         Comp.corner(10, modeCatBtn)
         Comp.stroke(Comp.T.STROKE, 0.20, 1, modeCatBtn)
@@ -3412,7 +3409,7 @@ function Pages.buildTeleport()
                 Name = "Refresh", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
                 Position = UDim2.new(0, 0, 0, 134), Size = UDim2.new(1, 0, 0, 32),
-                Font = Enum.Font.GothamBold, Text = "REFRESH VEHICLE LIST",
+                Font = Enum.Font.GothamMedium, Text = "Refresh vehicle list",
                 TextColor3 = Comp.T.TEXT, TextSize = 11,
         }, filterCard)
         Comp.corner(10, refreshBtn)
@@ -3427,7 +3424,7 @@ function Pages.buildTeleport()
                 Name = "Stats", BackgroundTransparency = 1,
                 Position = UDim2.new(0, 0, 0, 172), Size = UDim2.new(1, 0, 0, 16),
                 Font = Enum.Font.Gotham, Text = "",
-                TextColor3 = Comp.T.MUTED, TextSize = 10,
+                TextColor3 = Comp.T.MUTED, TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, filterCard)
@@ -3633,7 +3630,7 @@ function Pages.rebuildTeleportGrid()
                         Comp.mk("TextLabel", {
                                 Name = "EmptyTitle", BackgroundTransparency = 1,
                                 Position = UDim2.new(0, 12, 0, 112), Size = UDim2.new(1, -24, 0, 22),
-                                Font = Enum.Font.GothamBold, Text = "No vehicles found",
+                                Font = Enum.Font.GothamMedium, Text = "No vehicles found",
                                 TextColor3 = Comp.T.TEXT, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Center,
                         }, empty)
                         Comp.mk("TextLabel", {
@@ -3690,7 +3687,7 @@ function Pages.buildTracker()
 
         Pages.trackerCount = Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 16),
-                Font = Enum.Font.GothamBold, Text = "TRACKING: 0 VEHICLES",
+                Font = Enum.Font.GothamMedium, Text = "Tracking 0 vehicles",
                 TextColor3 = Comp.accent(), TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
                 LayoutOrder = 2,
         }, scroll)
@@ -3721,7 +3718,7 @@ function Pages.buildTracker()
                 local chip = Comp.mk("TextLabel", {
                         BackgroundColor3 = Cat.TIER_COLOR[d.tier], BorderSizePixel = 0,
                         Position = UDim2.new(1, -76, 0, 17), Size = UDim2.new(0, 48, 0, 16),
-                        Font = Enum.Font.GothamBold, Text = "T" .. d.tier, TextColor3 = Comp.T.BG, TextSize = 9,
+                        Font = Enum.Font.GothamMedium, Text = "T" .. d.tier, TextColor3 = Comp.T.BG, TextSize = 11,
                 }, t.row)
                 Comp.corner(5, chip)
                 Pages.tierChips[d.tier] = chip
@@ -3990,19 +3987,18 @@ function Comp.createNotification(parent, notification)
                 ClipsDescendants = true,
         }, parent)
         Comp.corner(12, card)
-        Comp.stroke(tierColor, 0.45, 1, card)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, card)
 
         if notification.image then
                 local img = Comp.mk("ImageLabel", {
                         BackgroundColor3 = Comp.T.SHOWCASE, BorderSizePixel = 0,
                         Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 72, 0, 72),
                         Image = "rbxassetid://" .. tostring(notification.image),
-                        ImageColor3 = Color3.new(1.3, 1.26, 1.2),  -- brighten dark renders
+                        ImageColor3 = Color3.new(1, 1, 1),
                         ScaleType = Enum.ScaleType.Fit,
                 }, card)
                 Comp.corner(10, img)
-                Comp.gradient(Color3.fromRGB(255, 255, 255), Color3.fromRGB(108, 108, 128), 90, img)
-        else
+                else
                 local img = Comp.mk("Frame", {
                         BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
                         Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 72, 0, 72),
@@ -4010,7 +4006,7 @@ function Comp.createNotification(parent, notification)
                 Comp.corner(10, img)
                 Comp.mk("TextLabel", {
                         BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
-                        Font = Enum.Font.GothamBold, Text = "T" .. tostring(notification.tier),
+                        Font = Enum.Font.GothamMedium, Text = "T" .. tostring(notification.tier),
                         TextColor3 = tierColor, TextSize = 18,
                 }, img)
         end
@@ -4019,15 +4015,15 @@ function Comp.createNotification(parent, notification)
                 Name = "Title",
                 BackgroundTransparency = 1,
                 Position = UDim2.new(0, 94, 0, 10), Size = UDim2.new(1, -104, 0, 18),
-                Font = Enum.Font.GothamBold,
-                Text = ("T%d CAR SPAWNED"):format(notification.tier),
+                Font = Enum.Font.GothamMedium,
+                Text = ("Tier %d vehicle spotted"):format(notification.tier),
                 TextColor3 = tierColor, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
         }, card)
         Comp.mk("TextLabel", {
                 Name = "Vehicle",
                 BackgroundTransparency = 1,
                 Position = UDim2.new(0, 94, 0, 30), Size = UDim2.new(1, -104, 0, 15),
-                Font = Enum.Font.GothamBold, Text = notification.name,
+                Font = Enum.Font.GothamMedium, Text = notification.name,
                 TextColor3 = Comp.T.TEXT, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, card)
@@ -4044,7 +4040,7 @@ function Comp.createNotification(parent, notification)
                 BackgroundTransparency = 1,
                 Position = UDim2.new(0, 94, 0, 63), Size = UDim2.new(1, -104, 0, 14),
                 Font = Enum.Font.Code, Text = notification.time or "",
-                TextColor3 = Comp.T.FAINT, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+                TextColor3 = Comp.T.FAINT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         }, card)
         return card
 end
@@ -4078,7 +4074,7 @@ function Notif.push(info)
 
         if CONFIG.animations then
                 local sc = Comp.mk("UIScale", {Scale = 0.88}, card)
-                TweenService:Create(sc, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+                TweenService:Create(sc, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 1}):Play()
         end
 
         -- cap on-screen notifications: drop the oldest
@@ -4140,7 +4136,7 @@ function Pages.buildNotifier()
         Comp.mk("TextLabel", {
                 Name = "StatusTitle", BackgroundTransparency = 1,
                 Position = UDim2.fromOffset(18, 2), Size = UDim2.new(1, -20, 0, 20),
-                Font = Enum.Font.GothamBold, Text = enabled and "ALERT MONITOR ACTIVE" or "ALERT MONITOR PAUSED",
+                Font = Enum.Font.GothamMedium, Text = enabled and "ALERT MONITOR ACTIVE" or "ALERT MONITOR PAUSED",
                 TextColor3 = enabled and Comp.T.GOOD or Comp.T.MUTED, TextSize = 12,
                 TextXAlignment = Enum.TextXAlignment.Left,
         }, summary)
@@ -4148,7 +4144,7 @@ function Pages.buildNotifier()
                 Name = "StatusMeta", BackgroundTransparency = 1,
                 Position = UDim2.fromOffset(18, 25), Size = UDim2.new(1, -20, 0, 18),
                 Font = Enum.Font.Gotham, Text = ("%d alerts stored this session  ·  Tier 3–5"):format(#Notif.HISTORY),
-                TextColor3 = Comp.T.MUTED, TextSize = 10,
+                TextColor3 = Comp.T.MUTED, TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left,
         }, summary)
 
@@ -4210,7 +4206,7 @@ function Pages.buildNotifier()
                         local title = activeSummary:FindFirstChild("StatusTitle")
                         if dot then dot.BackgroundColor3 = v and Comp.T.GOOD or Comp.T.FAINT end
                         if title then
-                                title.Text = v and "ALERT MONITOR ACTIVE" or "ALERT MONITOR PAUSED"
+                                title.Text = v and "Alert monitor active" or "Alert monitor paused"
                                 title.TextColor3 = v and Comp.T.GOOD or Comp.T.MUTED
                         end
                 end, "alerts-summary-status")
@@ -4223,7 +4219,7 @@ function Pages.buildNotifier()
         Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 1),
                 Size = UDim2.new(1, -112, 1, -2),
-                Font = Enum.Font.GothamBold, Text = "NOTIFICATION HISTORY",
+                Font = Enum.Font.GothamMedium, Text = "Notification history",
                 TextColor3 = Comp.T.TEXT, TextSize = 13,
                 TextXAlignment = Enum.TextXAlignment.Left,
         }, historyHeader)
@@ -4231,8 +4227,8 @@ function Pages.buildNotifier()
                 Name = "ClearHistory", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
-                Size = UDim2.fromOffset(104, 28), Text = "CLEAR HISTORY",
-                Font = Enum.Font.GothamBold, TextColor3 = Comp.T.MUTED, TextSize = 9,
+                Size = UDim2.fromOffset(104, 28), Text = "Clear history",
+                Font = Enum.Font.GothamMedium, TextColor3 = Comp.T.MUTED, TextSize = 11,
         }, historyHeader)
         Comp.corner(10, clearBtn)
         Comp.stroke(Comp.T.STROKE, 0.20, 1, clearBtn)
@@ -4248,7 +4244,7 @@ function Pages.buildNotifier()
                 Comp.mk("TextLabel", {
                         Name = "HistoryIcon", BackgroundTransparency = 1,
                         Position = UDim2.new(0, 0, 0, 7), Size = UDim2.new(1, 0, 0, 24),
-                        Font = Enum.Font.GothamBold, Text = "◉",
+                        Font = Enum.Font.GothamMedium, Text = "◉",
                         TextColor3 = Comp.T.FAINT, TextSize = 20,
                         TextXAlignment = Enum.TextXAlignment.Center,
                 }, empty)
@@ -4277,8 +4273,8 @@ function Pages.buildSettings()
         local themeCard = Comp.createCard(scroll, 58, 2)
         local themeLabel = Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18),
-                Font = Enum.Font.GothamBold, Text = "DARK GLASS / SIGNAL ORANGE",
-                TextColor3 = Comp.T.TEXT, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+                Font = Enum.Font.GothamMedium, Text = "Graphite and signal orange",
+                TextColor3 = Comp.T.TEXT, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
         }, themeCard)
         Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 22),
@@ -4289,7 +4285,7 @@ function Pages.buildSettings()
         local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.75, 1.0, 0.05, "Window scale",
                 function(v) return string.format("%.2fx", v) end)
         scaleSlider.row.LayoutOrder = 3
-        local innerScaleSlider = Comp.createSlider(scroll, "contentScale", 0.92, 1.0, 0.02, "Content scale",
+        local innerScaleSlider = Comp.createSlider(scroll, "contentScale", 0.96, 1.0, 0.01, "Content scale",
                 function(v) return string.format("%.2fx", v) end)
         innerScaleSlider.row.LayoutOrder = 4
         if not Pages._settingsHooks then
@@ -4324,7 +4320,7 @@ function Pages.buildSettings()
                         AutoButtonColor = false,
                         BackgroundColor3 = primary and Comp.accent() or Comp.T.CARD_H,
                         BorderSizePixel = 0, Text = text,
-                        Font = Enum.Font.GothamBold, TextColor3 = Comp.T.WHITE, TextSize = 11,
+                        Font = Enum.Font.GothamMedium, TextColor3 = Comp.T.WHITE, TextSize = 11,
                 }, actions)
                 Comp.corner(8, b)
                 Comp.stroke(primary and Comp.accent() or Comp.T.STROKE, 0.2, 1, b)
@@ -4384,7 +4380,7 @@ function Pages.buildSettings()
                         Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0.68, -6, 1, 0),
                         Font = Enum.Font.Gotham, Text = r.label, TextWrapped = false,
                         TextTruncate = Enum.TextTruncate.AtEnd,
-                        TextColor3 = Comp.T.MUTED, TextSize = 10,
+                        TextColor3 = Comp.T.MUTED, TextSize = 11,
                         TextXAlignment = Enum.TextXAlignment.Left,
                 }, row)
                 local statusText = r.value
@@ -4397,9 +4393,9 @@ function Pages.buildSettings()
                         Name = "SourceStatus", BackgroundTransparency = 1,
                         AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
                         Size = UDim2.new(0.32, 0, 1, 0),
-                        Font = Enum.Font.GothamBold, Text = statusText, TextWrapped = false,
+                        Font = Enum.Font.GothamMedium, Text = statusText, TextWrapped = false,
                         TextTruncate = Enum.TextTruncate.AtEnd,
-                        TextColor3 = r.color, TextSize = 10,
+                        TextColor3 = r.color, TextSize = 11,
                         TextXAlignment = Enum.TextXAlignment.Right,
                 }, row)
                 if r.key then Pages.sourceStatusLabels[r.key] = statusLabel end
