@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.10.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.11.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -63,8 +63,13 @@
         quiet hairlines, nested radius tokens, restrained type and sentence-case
         labels; vehicle imagery is no longer overlaid with gradients; logo and
         Car Tracker use the supplied Roblox image asset ID.
+ v2.11: refined dashboard composition, horizontal featured-car rail, four key
+        account metrics, native halftone atmosphere, draggable restore pill,
+        consistent glass layering and a safer touch drag/click distinction.
  UI design principles adapted from Unslop by Damir Sokolovsky, CC BY 4.0:
  https://github.com/heydamir/unslop
+ UI process: evidence-led requirements, semantic tokens, screenshot inspection,
+ responsive layout checks, interaction lifecycle review and explicit limitations.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -130,7 +135,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.10.0"
+local VERSION   = "2.11.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 -- User-provided Roblox image asset used for both the ZENX brand mark and tool icon.
@@ -192,6 +197,9 @@ local CONFIG_DEFAULT = {
         blurEnabled     = true, -- native Roblox BlurEffect used as the glass backdrop
         animations      = true,
         sidebarCollapsed= false,
+        atmosphereEnabled = true,
+        miniX = -1,
+        miniY = -1,
         -- esp / tracker
         espGlobal       = true,
         espT1 = false, espT2 = false, espT3 = true, espT4 = true, espT5 = true,
@@ -275,6 +283,9 @@ function Conf.load()
                                 if not validAccents[CONFIG.accent] then CONFIG.accent = "orange" end
                                 CONFIG.blurEnabled = CONFIG.blurEnabled == true
                                 CONFIG.animations = CONFIG.animations ~= false
+                                CONFIG.atmosphereEnabled = CONFIG.atmosphereEnabled ~= false
+                                CONFIG.miniX = tonumber(CONFIG.miniX) or -1
+                                CONFIG.miniY = tonumber(CONFIG.miniY) or -1
                                 CONFIG.notifEnabled = CONFIG.notifEnabled ~= false
                                 CONFIG.notifSound = CONFIG.notifSound ~= false
                                 CONFIG.espGlobal = CONFIG.espGlobal == true
@@ -1238,6 +1249,7 @@ Comp.T = {
         CARD_H    = Color3.fromRGB(36, 36, 38),
         STROKE    = Color3.fromRGB(237, 237, 239),
         SHOWCASE  = Color3.fromRGB(22, 22, 23),
+        PATTERN   = Color3.fromRGB(226, 229, 234),
         TEXT      = Color3.fromRGB(242, 242, 243),
         MUTED     = Color3.fromRGB(185, 186, 190),
         FAINT     = Color3.fromRGB(132, 134, 139),
@@ -1280,7 +1292,7 @@ function Comp.corner(r, parent)
                 radius = Comp.R.SHELL
         elseif name == "NavigationDock" or name == "NavigationRail" then
                 radius = Comp.R.PANEL
-        elseif name == "Card" or name == "QuickStats" or name == "Panel"
+        elseif name == "Card" or name == "NetWorthHero" or name == "QuickStats" or name == "Panel"
                 or name == "FeaturedSurface" or name == "EmptyState"
                 or name == "AlertSummary" or name == "StockFilters"
                 or name == "HistoryEmpty" or name == "NotifCard"
@@ -1323,7 +1335,7 @@ end
 function Comp.normalizeCorners(root)
         if not root then return end
         local largeSurfaces = {
-                QuickStats = Comp.R.CARD, Panel = Comp.R.CARD,
+                NetWorthHero = Comp.R.CARD, QuickStats = Comp.R.CARD, Panel = Comp.R.CARD,
                 FeaturedSurface = Comp.R.CARD, EmptyState = Comp.R.CARD,
                 AlertSummary = Comp.R.CARD, StockFilters = Comp.R.CARD,
                 HistoryEmpty = Comp.R.CARD, NotifCard = Comp.R.CARD,
@@ -1419,7 +1431,7 @@ function Comp.createCard(parent, height, order)
         local card = Comp.mk("Frame", {
                 Name = "Card",
                 BackgroundColor3 = Comp.T.CARD,
-                BackgroundTransparency = 0.02,
+                BackgroundTransparency = 0.10,
                 BorderSizePixel = 0,
                 ClipsDescendants = true,
                 Size = UDim2.new(1, 0, 0, height),
@@ -1441,8 +1453,8 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
         }, parent)
         local bar = Comp.mk("Frame", {
                 BackgroundColor3 = Comp.T.MUTED,
-                BackgroundTransparency = 0.25,
-                Size = UDim2.new(0, 2, 0, subtitle and 26 or 18),
+                BackgroundTransparency = 0.12,
+                Size = UDim2.new(0, 3, 0, subtitle and 28 or 20),
                 Position = UDim2.new(0, 0, 0, 3),
                 BorderSizePixel = 0,
         }, head)
@@ -1450,8 +1462,8 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
         Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 12, 0, 0),
-                Size = UDim2.new(1, -12, 0, subtitle and 20 or 18),
+                Position = UDim2.new(0, 14, 0, 0),
+                Size = UDim2.new(1, -16, 0, subtitle and 20 or 18),
                 Font = Enum.Font.GothamMedium,
                 Text = title,
                 TextColor3 = Comp.T.TEXT,
@@ -1479,7 +1491,7 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
         local card = Comp.mk("Frame", {
                 Name = "StatCard",
                 BackgroundColor3 = Comp.T.CARD,
-                BackgroundTransparency = 0.02,
+                BackgroundTransparency = 0.10,
                 BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, 88),
                 LayoutOrder = order or 0,
@@ -2181,6 +2193,8 @@ Shell.pageScrolls = {}
 Shell.activePage = nil
 Shell.blur = nil
 Shell.open = false
+Shell.miniConnections = {}
+Shell.miniGui = nil
 SplashShown = false
 
 function Shell.isOpen()
@@ -2195,8 +2209,8 @@ function Shell.pageScroll(parent)
                 Name = "Scroll",
                 BackgroundTransparency = 1,
                 BorderSizePixel = 0,
-                Position = UDim2.new(0, 16, 0, 12),
-                Size = UDim2.new(1, -32, 1, -24),
+                Position = UDim2.new(0, 18, 0, 14),
+                Size = UDim2.new(1, -36, 1, -28),
                 ClipsDescendants = true,
                 CanvasSize = UDim2.new(0, 0, 0, 0),
                 AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -2214,7 +2228,64 @@ function Shell.pageScroll(parent)
         return sf
 end
 
+function Shell.createAtmosphere(parent)
+        if not parent or CONFIG.atmosphereEnabled == false then return nil end
+        local layer = Comp.mk("Frame", {
+                Name = "Atmosphere", BackgroundTransparency = 1, BorderSizePixel = 0,
+                Size = UDim2.fromScale(1, 1), ClipsDescendants = true,
+                Active = false, Selectable = false, ZIndex = 1,
+        }, parent)
+        -- Procedural halftone: brighter near the outer edges, fading toward the
+        -- readable center. Native Frames avoid remote-image and executor loaders.
+        local columns, rows = 24, 13
+        for row = 1, rows do
+                local ny = (row - 0.5) / rows
+                for col = 1, columns do
+                        local nx = (col - 0.5) / columns
+                        local left = math.exp(-nx * 5.2)
+                        local right = math.exp(-(1 - nx) * 5.2)
+                        local edge = math.max(left, right)
+                        local wave = 0.5 + 0.5 * math.sin((nx * 17.0) + (ny * 10.5))
+                        local vertical = 0.55 + 0.45 * math.sin(ny * math.pi)
+                        local opacity = (0.012 + 0.075 * edge + 0.018 * wave) * vertical
+                        if opacity >= 0.025 then
+                                local dotSize = 1.5 + (wave * 0.8)
+                                local dot = Comp.mk("Frame", {
+                                        Name = "HalftoneDot",
+                                        AnchorPoint = Vector2.new(0.5, 0.5),
+                                        Position = UDim2.fromScale(nx, ny),
+                                        Size = UDim2.fromOffset(dotSize, dotSize),
+                                        BackgroundColor3 = Comp.T.PATTERN,
+                                        BackgroundTransparency = 1 - math.clamp(opacity, 0.02, 0.105),
+                                        BorderSizePixel = 0, ZIndex = 1,
+                                        Active = false, Selectable = false,
+                                }, layer)
+                                Comp.corner(1, dot)
+                        end
+                end
+        end
+        -- Two restrained glints echo the supplied monochrome reference without
+        -- placing a large decorative symbol behind important information.
+        local function glint(x, y, length, rotation, opacity)
+                local ray = Comp.mk("Frame", {
+                        Name = "AtmosphereGlint", AnchorPoint = Vector2.new(0.5, 0.5),
+                        Position = UDim2.fromScale(x, y), Size = UDim2.fromOffset(1, length),
+                        Rotation = rotation, BackgroundColor3 = Comp.T.PATTERN,
+                        BackgroundTransparency = 1 - opacity, BorderSizePixel = 0,
+                        ZIndex = 1, Active = false, Selectable = false,
+                }, layer)
+                Comp.corner(1, ray)
+        end
+        glint(0.78, 0.23, 34, 0, 0.045)
+        glint(0.78, 0.23, 28, 90, 0.035)
+        glint(0.22, 0.76, 22, 35, 0.028)
+        glint(0.22, 0.76, 18, -35, 0.025)
+        return layer
+end
+
 function Shell.build()
+        -- Rebuild-safe cleanup: disconnect mini-pill input listeners before replacing it.
+        Shell.destroyMiniPill()
         -- Rebuild-safe cleanup: only owned overlays are removed.
         pcall(function()
                 for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs", "ZCT_Mini"}) do
@@ -2278,7 +2349,7 @@ function Shell.build()
                 Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5),
                 Position = UDim2.new(0.5, 0, 0.5, 0),
                 Size = UDim2.fromOffset(rootWidth, rootHeight),
-                BackgroundColor3 = Comp.T.SURFACE, BackgroundTransparency = 0.06,
+                BackgroundColor3 = Comp.T.SURFACE, BackgroundTransparency = 0.14,
                 BorderSizePixel = 0, ClipsDescendants = true,
         }, gui)
         Shell.root = root
@@ -2286,11 +2357,12 @@ function Shell.build()
         Comp.stroke(Comp.T.STROKE, 0.08, 1, root)
         Comp.mk("UIScale", {Name = "Scale", Scale = math.min(1, tonumber(CONFIG.uiScale) or 1)}, root)
         Shell.scale = root:FindFirstChild("Scale")
+        Shell.atmosphere = Shell.createAtmosphere(root)
 
         -- Header: identity/status on the left; current cash and XP on the right.
         local header = Comp.mk("Frame", {
                 Name = "Header", BackgroundColor3 = Comp.T.BG2,
-                BackgroundTransparency = 0.04, BorderSizePixel = 0,
+                BackgroundTransparency = 0.14, BorderSizePixel = 0,
                 Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 80),
         }, root)
         Shell.header = header
@@ -2415,7 +2487,7 @@ function Shell.build()
         -- Portrait bottom dock: 24px reserved at the bottom for gesture-safe padding.
         local navDock = Comp.mk("Frame", {
                 Name = "NavigationDock", BackgroundColor3 = Comp.T.BG2,
-                BackgroundTransparency = 0.10, BorderSizePixel = 0,
+                BackgroundTransparency = 0.18, BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0),
                 Size = UDim2.new(1, 0, 0, 80),
         }, root)
@@ -2443,7 +2515,7 @@ function Shell.build()
         -- Landscape side rail; each control is 54x54 and centered in a 70px rail.
         local sidebar = Comp.mk("Frame", {
                 Name = "NavigationRail", BackgroundColor3 = Comp.T.BG2,
-                BackgroundTransparency = 0.10, BorderSizePixel = 0,
+                BackgroundTransparency = 0.18, BorderSizePixel = 0,
                 Position = UDim2.new(0, 0, 0, 80), Size = UDim2.new(0, 70, 1, -80),
                 Visible = false,
         }, root)
@@ -2507,38 +2579,111 @@ function Shell.closePopup()
                 pcall(Comp.activeDropdown.close)
         end
 end
+function Shell.clearMiniConnections()
+        for i = #Shell.miniConnections, 1, -1 do
+                pcall(function() Shell.miniConnections[i]:Disconnect() end)
+                table.remove(Shell.miniConnections, i)
+        end
+end
+function Shell.destroyMiniPill()
+        Shell.clearMiniConnections()
+        if Shell.miniGui then
+                pcall(function() Shell.miniGui:Destroy() end)
+                Shell.miniGui = nil
+        end
+        Shell.pill = nil
+end
 function Shell.createMiniPill()
         if Shell.miniGui and Shell.miniGui.Parent then return end
+        Shell.clearMiniConnections()
         local miniGui = Comp.mk("ScreenGui", {
                 Name = "ZCT_Mini", IgnoreGuiInset = true, ResetOnSpawn = false,
                 ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1200,
         }, PlayerGui)
         Shell.miniGui = miniGui
+        local camera = Workspace.CurrentCamera
+        local viewport = camera and camera.ViewportSize or Vector2.new(390, 844)
+        local pillWidth, pillHeight = 124, 48
+        local savedX = tonumber(CONFIG.miniX) or -1
+        local savedY = tonumber(CONFIG.miniY) or -1
+        local initialX = savedX >= 0 and savedX or (viewport.X - pillWidth - 18)
+        local initialY = savedY >= 0 and savedY or math.floor(viewport.Y * 0.42)
+        initialX = math.clamp(initialX, 8, math.max(8, viewport.X - pillWidth - 8))
+        initialY = math.clamp(initialY, 8, math.max(8, viewport.Y - pillHeight - 8))
         local pill = Comp.mk("TextButton", {
                 Name = "RestoreZENX", AutoButtonColor = false,
-                AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -18, 1, -84),
-                Size = UDim2.fromOffset(112, 44), BackgroundColor3 = Comp.T.SURFACE,
-                BackgroundTransparency = 0.02, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0, 0), Position = UDim2.fromOffset(initialX, initialY),
+                Size = UDim2.fromOffset(pillWidth, pillHeight), BackgroundColor3 = Comp.T.SURFACE,
+                BackgroundTransparency = 0.06, BorderSizePixel = 0,
                 Font = Enum.Font.GothamMedium, Text = "", TextSize = 13,
-                TextColor3 = Comp.T.TEXT,
+                TextColor3 = Comp.T.TEXT, Active = true, Selectable = true,
         }, miniGui)
-        Comp.corner(12, pill)
-        Comp.stroke(Comp.T.STROKE, 0.08, 1, pill)
+        Shell.pill = pill
+        Comp.corner(16, pill)
+        Comp.stroke(Comp.T.STROKE, 0.10, 1, pill)
+        local accentRail = Comp.mk("Frame", {
+                Name = "PillAccent", BackgroundColor3 = Comp.accent(), BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 9), Size = UDim2.fromOffset(3, 30),
+        }, pill)
+        Comp.corner(2, accentRail)
         if hasUsableLogoImageId(LOGO_IMAGE_ID) then
                 Comp.mk("ImageLabel", {
                         Name = "RestoreLogo", BackgroundTransparency = 1,
-                        Position = UDim2.new(0, 8, 0.5, -14), Size = UDim2.fromOffset(28, 28),
+                        Position = UDim2.new(0, 10, 0.5, -15), Size = UDim2.fromOffset(30, 30),
                         Image = LOGO_IMAGE_ID, ScaleType = Enum.ScaleType.Fit,
                 }, pill)
         end
         Comp.mk("TextLabel", {
                 Name = "RestoreLabel", BackgroundTransparency = 1,
-                Position = UDim2.new(0, 42, 0, 0), Size = UDim2.new(1, -50, 1, 0),
+                Position = UDim2.new(0, 48, 0, 0), Size = UDim2.new(1, -56, 1, 0),
                 Font = Enum.Font.GothamMedium, Text = "ZENX",
                 TextColor3 = Comp.T.TEXT, TextSize = 13,
                 TextXAlignment = Enum.TextXAlignment.Left,
         }, pill)
-        pill.Activated:Connect(function() Shell.show() end)
+        local startPointer, startPosition, dragInput, moved
+        local function addMiniConnection(signal, callback)
+                local connection = signal:Connect(callback)
+                table.insert(Shell.miniConnections, connection)
+                return connection
+        end
+        addMiniConnection(pill.InputBegan, function(input)
+                if input.UserInputType == Enum.UserInputType.Touch
+                        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                        startPointer = input.Position
+                        startPosition = Vector2.new(pill.Position.X.Offset, pill.Position.Y.Offset)
+                        dragInput = input.UserInputType == Enum.UserInputType.Touch and input or nil
+                        moved = false
+                end
+        end)
+        addMiniConnection(UserInputService.InputChanged, function(input)
+                if not startPointer then return end
+                local isPointerMove = input.UserInputType == Enum.UserInputType.MouseMovement
+                        or (dragInput ~= nil and input == dragInput)
+                if not isPointerMove then return end
+                local delta = input.Position - startPointer
+                if delta.Magnitude >= 7 then moved = true end
+                if moved then
+                        local cam = Workspace.CurrentCamera
+                        local size = cam and cam.ViewportSize or viewport
+                        local x = math.clamp(startPosition.X + delta.X, 8, math.max(8, size.X - pill.AbsoluteSize.X - 8))
+                        local y = math.clamp(startPosition.Y + delta.Y, 8, math.max(8, size.Y - pill.AbsoluteSize.Y - 8))
+                        pill.Position = UDim2.fromOffset(x, y)
+                end
+        end)
+        addMiniConnection(UserInputService.InputEnded, function(input)
+                local ended = input.UserInputType == Enum.UserInputType.MouseButton1
+                        or (dragInput ~= nil and input == dragInput)
+                if not ended or not startPointer then return end
+                local wasDragged = moved == true
+                startPointer, startPosition, dragInput, moved = nil, nil, nil, nil
+                if wasDragged then
+                        CONFIG.miniX = pill.Position.X.Offset
+                        CONFIG.miniY = pill.Position.Y.Offset
+                        Conf.save()
+                else
+                        Shell.show()
+                end
+        end)
 end
 function Shell.applyCollapsed(_collapsed)
         -- Kept as a compatibility adapter for older saved configurations.
@@ -2621,7 +2766,7 @@ end
 
 function Shell.show()
         if not Shell.root then return end
-        if Shell.miniGui then pcall(function() Shell.miniGui:Destroy() end); Shell.miniGui = nil end
+        Shell.destroyMiniPill()
         Shell.root.Visible = true
         Shell.open = true
         Shell.applyBlur(CONFIG.blurEnabled == true)
@@ -2639,7 +2784,7 @@ function Shell.close()
         Shell.root.Visible = false
         Shell.open = false
         Shell.applyBlur(false)
-        if Shell.miniGui then pcall(function() Shell.miniGui:Destroy() end); Shell.miniGui = nil end
+        Shell.destroyMiniPill()
 end
 function Shell.minimize()
         if not Shell.root then return end
@@ -2776,8 +2921,9 @@ function Pages.buildDashboard()
         Comp.createSectionHeader(scroll, "Player profile", "Live profile data from the game", nextOrder())
 
         -- ===== Net worth hero =====
-        local hero = Comp.createCard(scroll, 112, nextOrder())
-        hero.BackgroundTransparency = 0.02
+        local hero = Comp.createCard(scroll, 126, nextOrder())
+        hero.Name = "NetWorthHero"
+        hero.BackgroundTransparency = 0.08
         local heroIcon = Comp.mk("Frame", {
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
                 Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0, 50, 0, 50),
@@ -2807,25 +2953,32 @@ function Pages.buildDashboard()
         local nwSub = Comp.mk("TextLabel", {
                 Name = "NWSub",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 62, 0, 45),
-                Size = UDim2.new(1, -158, 0, 14),
+                Position = UDim2.new(0, 62, 0, 48),
+                Size = UDim2.new(1, -150, 0, 14),
                 Font = Enum.Font.Gotham, Text = "",
                 TextColor3 = Comp.T.FAINT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, hero)
+        local compositionTrack = Comp.mk("Frame", {
+                Name = "NWComposition", BackgroundColor3 = Comp.T.CARD_H,
+                BackgroundTransparency = 0.15, BorderSizePixel = 0,
+                Position = UDim2.new(0, 62, 0, 82), Size = UDim2.new(1, -184, 0, 5),
+                ClipsDescendants = true,
+        }, hero)
+        Comp.corner(3, compositionTrack)
         local delta = Comp.mk("TextLabel", {
                 Name = "NWDelta",
                 BackgroundTransparency = 1,
                 AnchorPoint = Vector2.new(1, 0),
-                Position = UDim2.new(1, -6, 0, 10),
+                Position = UDim2.new(1, -6, 0, 12),
                 Size = UDim2.new(0, 110, 0, 22),
                 Font = Enum.Font.GothamMedium, Text = "", TextColor3 = Comp.T.GOOD,
                 TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right,
         }, hero)
         local breakdownBtn = Comp.mk("TextButton", {
                 AutoButtonColor = false, BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 40),
-                Size = UDim2.new(0, 110, 0, 26),
+                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 44),
+                Size = UDim2.new(0, 110, 0, 28),
                 Font = Enum.Font.GothamMedium, Text = "Breakdown", TextColor3 = Comp.T.TEXT, TextSize = 11,
         }, hero)
         Comp.corner(8, breakdownBtn)
@@ -2849,20 +3002,22 @@ function Pages.buildDashboard()
                 Comp.createModal(Shell.content, {title = "Asset Breakdown (game's own Networth module)", rows = rows})
         end)
 
-        -- ===== 2x2 stat grid =====
+        -- ===== 2x2 account overview =====
         local grid = Comp.mk("Frame", {
                 Name = "StatGrid", BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 108), LayoutOrder = nextOrder(),
+                Size = UDim2.new(1, 0, 0, 190), LayoutOrder = nextOrder(),
         }, scroll)
         local gl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(0.5, -5, 0, 98),
+                CellSize = UDim2.new(0.5, -5, 0, 88),
                 CellPadding = UDim2.new(0, 10, 0, 10),
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, grid)
         gl.Parent = grid
 
         local moneyCard = Comp.createStatCard(grid, "Cash", "...", "current profile balance", "$", 1)
-        local carsCard = Comp.createStatCard(grid, "Cars Owned", "...", "tap to browse vehicle stock", "C", 2)
+        local carsCard = Comp.createStatCard(grid, "Cars Owned", "...", "tap to browse your garage", "C", 2)
+        local garagesCard = Comp.createStatCard(grid, "Garages", "...", "owned garage locations", "G", 3)
+        local playtimeCard = Comp.createStatCard(grid, "Playtime", "...", "total time in Junk Mechanics", "T", 4)
 
         moneyCard.setClick(function()
                 local m = Profile.money()
@@ -2871,6 +3026,31 @@ function Pages.buildDashboard()
                         {label = "Source", value = "profile replica (server-authoritative)", color = Comp.T.GOOD},
                 }})
         end)
+        local function renderNetWorthComposition(nw)
+                for _, child in ipairs(compositionTrack:GetChildren()) do child:Destroy() end
+                if not nw or type(nw.sources) ~= "table" or (tonumber(nw.total) or 0) <= 0 then return end
+                local palette = {
+                        Cash = Comp.T.GOOD,
+                        ["Trade Tokens"] = Comp.T.WARN,
+                        Vehicles = Color3.fromRGB(145, 165, 190),
+                        Garages = Color3.fromRGB(112, 119, 132),
+                }
+                local offset = 0
+                for _, source in ipairs(nw.sources) do
+                        local value = math.max(0, tonumber(source.value) or 0)
+                        local ratio = value / nw.total
+                        if ratio > 0 then
+                                local segment = Comp.mk("Frame", {
+                                        Name = "AssetSegment", BackgroundColor3 = palette[source.name] or Comp.T.MUTED,
+                                        BorderSizePixel = 0, Position = UDim2.new(offset, 0, 0, 0),
+                                        Size = UDim2.new(ratio, 0, 1, 0),
+                                }, compositionTrack)
+                                if ratio > 0.04 then Comp.corner(2, segment) end
+                                offset = offset + ratio
+                        end
+                end
+        end
+
         carsCard.setClick(function()
                 local owned = Profile.ownedVehicles()
                 local rows = {}
@@ -2904,22 +3084,33 @@ function Pages.buildDashboard()
                 table.insert(rows, {label = "Purchased garage slots", value = slots and tostring(slots) or "UNAVAILABLE"})
                 Comp.createModal(Shell.content, {title = "Garage Information", rows = rows})
         end
-
+        garagesCard.setClick(showGarageInfo)
+        playtimeCard.setClick(function()
+                local value = Profile.playTime()
+                Comp.createModal(Shell.content, {title = "Playtime", rows = {
+                        {label = "Total playtime", value = value ~= nil and Utils.fmtPlaytime(value) or "UNAVAILABLE",
+                                color = value ~= nil and Comp.T.TEXT or Comp.T.WARN},
+                        {label = "Data source", value = "PlayerProfile.Stats.PlayTime"},
+                }})
+        end)
 
         -- ===== Featured cars =====
         Comp.createSectionHeader(scroll, "Your vehicles", "Three highest-tier cars in your garage", nextOrder())
-        local featGrid = Comp.mk("Frame", {
-                Name = "Featured", BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-                LayoutOrder = nextOrder(),
+        local featGrid = Comp.mk("ScrollingFrame", {
+                Name = "Featured", BackgroundTransparency = 1, BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 164), LayoutOrder = nextOrder(),
+                CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X,
+                ScrollingDirection = Enum.ScrollingDirection.X, ScrollBarThickness = 2,
+                ScrollBarImageColor3 = Comp.T.FAINT, ScrollBarImageTransparency = 0.45,
+                ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+                ClipsDescendants = true,
         }, scroll)
-        local fgl = Comp.mk("UIGridLayout", {
-                CellSize = UDim2.new(1, -2, 0, 250),
-                CellPadding = UDim2.new(0, 0, 0, 10),
-                SortOrder = Enum.SortOrder.LayoutOrder,
-                HorizontalAlignment = Enum.HorizontalAlignment.Center,
+        local fgl = Comp.mk("UIListLayout", {
+                FillDirection = Enum.FillDirection.Horizontal,
+                Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder,
+                VerticalAlignment = Enum.VerticalAlignment.Center,
         }, featGrid)
-        fgl.Parent = featGrid
+        Comp.mk("UIPadding", {PaddingLeft = UDim.new(0, 1), PaddingRight = UDim.new(0, 8)}, featGrid)
         Pages.renderFeatured(featGrid)
 
         -- ===== Compact player stats: one glass surface, no individual stat cards =====
@@ -3018,6 +3209,7 @@ function Pages.buildDashboard()
                                 end
                         end
                         nwSub.Text = table.concat(parts, "  ·  ")
+                        renderNetWorthComposition(nw)
                         -- session delta (only if we have a session baseline = honest history)
                         if Main.nwBaseline == nil and nw.total > 0 then Main.nwBaseline = nw.total end
                         if Main.nwBaseline and Main.nwBaseline > 0 then
@@ -3036,6 +3228,7 @@ function Pages.buildDashboard()
                         nwValue.Text = "UNAVAILABLE"
                         nwSub.Text = "profile replica not received yet"
                         delta.Text = ""
+                        renderNetWorthComposition(nil)
                 end
 
                 local owned = Profile.ownedVehicles()
@@ -3043,8 +3236,12 @@ function Pages.buildDashboard()
                         owned and Comp.T.TEXT or Comp.T.WARN)
                 local garages = Profile.ownedGarages()
                 vGarage.Text = garages and Utils.fmtNum(#garages) or "UNAVAILABLE"
+                garagesCard.setValue(garages and Utils.fmtNum(#garages) or "UNAVAILABLE",
+                        garages and Comp.T.TEXT or Comp.T.WARN)
                 local pt = Profile.playTime()
                 vPlaytime.Text = pt ~= nil and Utils.fmtPlaytime(pt) or "UNAVAILABLE"
+                playtimeCard.setValue(pt ~= nil and Utils.fmtPlaytime(pt) or "UNAVAILABLE",
+                        pt ~= nil and Comp.T.TEXT or Comp.T.WARN)
 
                 local sold = Profile.carsSold()
                 vSold.Text = sold ~= nil and Utils.fmtNum(sold) or "UNAVAILABLE"
@@ -3086,9 +3283,56 @@ function Pages.buildDashboard()
         Pages.refreshDashboard()
 end
 
+function Comp.createFeaturedVehicleCard(parent, item, order)
+        local entry = item.entry
+        local card = Comp.mk("Frame", {
+                Name = "FeaturedVehicle_" .. tostring(order),
+                BackgroundColor3 = Comp.T.CARD, BackgroundTransparency = 0.08,
+                BorderSizePixel = 0, Size = UDim2.fromOffset(204, 154),
+                LayoutOrder = order or 0, ClipsDescendants = true,
+        }, parent)
+        Comp.corner(Comp.R.CARD, card)
+        Comp.stroke(Comp.T.STROKE, 0.09, 1, card)
+        local image = Comp.mk("ImageLabel", {
+                Name = "VehicleImage", BackgroundColor3 = Comp.T.SHOWCASE,
+                BackgroundTransparency = 0.05, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(7, 7), Size = UDim2.new(1, -14, 0, 82),
+                Image = entry.image and (tostring(entry.image):find("rbxassetid://", 1, true)
+                        and tostring(entry.image) or ("rbxassetid://" .. tostring(entry.image))) or "",
+                ImageColor3 = Color3.new(1, 1, 1), ScaleType = Enum.ScaleType.Fit,
+        }, card)
+        Comp.corner(Comp.R.CONTROL, image)
+        local tier = Comp.mk("TextLabel", {
+                Name = "Tier", BackgroundColor3 = Cat.TIER_COLOR[entry.tier] or Comp.T.MUTED,
+                BorderSizePixel = 0, Position = UDim2.fromOffset(13, 13),
+                Size = UDim2.fromOffset(34, 20), Font = Enum.Font.GothamBold,
+                Text = "T" .. tostring(entry.tier or "?"), TextColor3 = Comp.T.BG, TextSize = 11,
+        }, card)
+        Comp.corner(Comp.R.SMALL, tier)
+        Comp.mk("TextLabel", {
+                Name = "VehicleName", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 9, 0, 96), Size = UDim2.new(1, -18, 0, 19),
+                Font = Enum.Font.GothamMedium, Text = entry.name,
+                TextColor3 = Comp.T.TEXT, TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+        Comp.mk("TextLabel", {
+                Name = "VehicleMeta", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 9, 0, 120), Size = UDim2.new(1, -18, 0, 17),
+                Font = Enum.Font.Gotham, Text = Utils.fmtMoney(item.value),
+                TextColor3 = Comp.T.GOOD, TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+        return card
+end
+
 function Pages.renderFeatured(grid)
         for _, child in ipairs(grid:GetChildren()) do
-                if not child:IsA("UIGridLayout") then child:Destroy() end
+                if not child:IsA("UIGridLayout") and not child:IsA("UIListLayout") then
+                        child:Destroy()
+                end
         end
         local owned = Profile.ownedVehicles()
         local picks = {}
@@ -3113,28 +3357,28 @@ function Pages.renderFeatured(grid)
         end
         if #picks > 0 then
                 for i, pick in ipairs(picks) do
-                        Comp.createVehicleCard(grid, pick.entry, i, pick.tag)
+                        Comp.createFeaturedVehicleCard(grid, pick, i)
                 end
                 return
         end
 
         local empty = Comp.mk("Frame", {
                 Name = "FeaturedEmpty", BackgroundColor3 = Comp.T.CARD,
-                BackgroundTransparency = 0.22, BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 106), LayoutOrder = 1,
+                BackgroundTransparency = 0.16, BorderSizePixel = 0,
+                Size = UDim2.fromOffset(242, 142), LayoutOrder = 1,
         }, grid)
         Comp.corner(16, empty)
         Comp.stroke(Comp.T.STROKE, 0.12, 1, empty)
         Comp.mk("TextLabel", {
-                BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 14),
+                BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 24),
                 Size = UDim2.new(1, -24, 0, 24), Font = Enum.Font.GothamMedium,
                 Text = owned == nil and "Player garage data is not connected yet" or "No owned vehicles found",
                 TextColor3 = Comp.T.TEXT, TextSize = 14,
                 TextXAlignment = Enum.TextXAlignment.Center,
         }, empty)
         Comp.mk("TextLabel", {
-                BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 42),
-                Size = UDim2.new(1, -24, 0, 38), Font = Enum.Font.Gotham,
+                BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 54),
+                Size = UDim2.new(1, -24, 0, 44), Font = Enum.Font.Gotham,
                 Text = owned == nil and "Waiting for the PlayerProfile replica / Garage.Vehicles data." or "Cars you own will appear here, highest tier first.",
                 TextColor3 = Comp.T.MUTED, TextSize = 11,
                 TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center,
@@ -3148,7 +3392,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         local card = Comp.mk("Frame", {
                 Name = "Vehicle_" .. tostring(order),
                 BackgroundColor3 = Comp.T.CARD,
-                BackgroundTransparency = 0.02,
+                BackgroundTransparency = 0.08,
                 BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, 236),
                 LayoutOrder = order or 0,
@@ -4291,25 +4535,30 @@ function Pages.buildSettings()
         if not Pages._settingsHooks then
                 Pages._settingsHooks = true
                 Comp.onConfigChanged("uiScale", function(v) Shell.applyScale(tonumber(v) or 1) end)
-                Comp.onConfigChanged("contentScale", function(v) Shell.applyInnerScale(tonumber(v) or 0.96) end)
+                Comp.onConfigChanged("contentScale", function(v) Shell.applyInnerScale(tonumber(v) or 1.0) end)
                 Comp.onConfigChanged("blurEnabled", function(v) Shell.applyBlur(v == true) end)
+                Comp.onConfigChanged("atmosphereEnabled", function(v)
+                        if Shell.atmosphere then Shell.atmosphere.Visible = v == true end
+                end)
         end
         Comp.createToggle(scroll, "blurEnabled", "Background blur", "Native Roblox blur behind the frosted glass overlay", 5)
                 .row.LayoutOrder = 5
         Comp.createToggle(scroll, "animations", "Animations", "Restrained transitions and notification feedback", 6)
                 .row.LayoutOrder = 6
+        Comp.createToggle(scroll, "atmosphereEnabled", "Halftone atmosphere", "Subtle monochrome edge texture based on your reference image", 7)
+                .row.LayoutOrder = 7
 
-        Comp.createSectionHeader(scroll, "Notifications & Tracker (quick)", "Mirrors of the Notifier / Tracker pages", 7)
-        Comp.createToggle(scroll, "notifEnabled", "Notifications", nil).row.LayoutOrder = 8
-        Comp.createToggle(scroll, "notifSound", "Notification sound", nil).row.LayoutOrder = 9
-        Comp.createToggle(scroll, "espGlobal", "Global ESP", nil).row.LayoutOrder = 10
-        Comp.createToggle(scroll, "espShowName", "ESP vehicle name", nil).row.LayoutOrder = 11
-        Comp.createToggle(scroll, "espShowDist", "ESP distance", nil).row.LayoutOrder = 12
+        Comp.createSectionHeader(scroll, "Notifications & Tracker (quick)", "Mirrors of the Notifier / Tracker pages", 8)
+        Comp.createToggle(scroll, "notifEnabled", "Notifications", nil).row.LayoutOrder = 9
+        Comp.createToggle(scroll, "notifSound", "Notification sound", nil).row.LayoutOrder = 10
+        Comp.createToggle(scroll, "espGlobal", "Global ESP", nil).row.LayoutOrder = 11
+        Comp.createToggle(scroll, "espShowName", "ESP vehicle name", nil).row.LayoutOrder = 12
+        Comp.createToggle(scroll, "espShowDist", "ESP distance", nil).row.LayoutOrder = 13
 
-        Comp.createSectionHeader(scroll, "General", "Data, config and window", 13)
+        Comp.createSectionHeader(scroll, "General", "Data, config and window", 14)
         local actions = Comp.mk("Frame", {
                 BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0),
-                AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 14,
+                AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 15,
         }, scroll)
         local agl = Comp.mk("UIGridLayout", {
                 CellSize = UDim2.new(0.5, -6, 0, 38), CellPadding = UDim2.new(0, 12, 0, 12),
@@ -4348,8 +4597,8 @@ function Pages.buildSettings()
         end)
 
         -- Data-source statuses use a fixed right column for clean alignment.
-        Comp.createSectionHeader(scroll, "Data Sources & Limitations", "What is live, and what is not available client-side", 15)
-        local srcCard = Comp.createCard(scroll, 210, 16)
+        Comp.createSectionHeader(scroll, "Data Sources & Limitations", "What is live, and what is not available client-side", 16)
+        local srcCard = Comp.createCard(scroll, 210, 17)
         local sources = {}
         table.insert(sources, {key = "profile", label = "PlayerProfile replica (stats / garage / economy)",
                 value = Profile.isConnected() and "LIVE" or Profile.connectionState,
@@ -4582,6 +4831,7 @@ end
 --]] UI REBUILD (accent change / reset) -----------------------------------------------
 function Main.rebuildUI()
         clearShellConnections()
+        Shell.destroyMiniPill()
         pcall(function()
                 if Shell.gui then Shell.gui:Destroy() end
                 if Shell.toastGui then Shell.toastGui:Destroy() end
@@ -4620,6 +4870,7 @@ local function cleanup()
         alive = false
         LOOPS_STOP = true
         clearShellConnections()
+        Shell.destroyMiniPill()
         for i = #CONNS, 1, -1 do
                 pcall(function() CONNS[i]:Disconnect() end)
                 table.remove(CONNS, i)
