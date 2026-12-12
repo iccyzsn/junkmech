@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.7.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.8.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -51,6 +51,11 @@
  v2.7: refined panel gutters/radii, increased responsive width to 640px,
        debounced touch toggles/navigation, added slider drag threshold, and
        expanded ESP maximum distance to 10,000 studs.
+ v2.8: authoritative catalog sync (current game dump: 74 keyed vehicle records),
+       map-safe garage iteration, trading-listed car inclusion, exact game price
+       key resolution, richer profile stats, resilient replica binding/retry,
+       top-three owned cars by tier, separate content scale, minimize-to-pill,
+       overlay dropdowns, unified surface radii, and 620px responsive width.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -116,7 +121,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.7.0"
+local VERSION   = "2.8.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 
@@ -163,6 +168,7 @@ end
 local CONFIG_DEFAULT = {
         -- interface
         uiScale         = 1,
+        contentScale    = 0.96, -- scales page contents independently of the outer window
         accent          = "orange",   -- fixed Signal Orange theme accent
         uiThemeVersion  = 2,
         blurEnabled     = true, -- native Roblox BlurEffect used as the glass backdrop
@@ -235,6 +241,7 @@ function Conf.load()
                                 CONFIG.uiThemeVersion = 2
                                 -- sanitize critical numeric ranges
                                 CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.0)
+                                CONFIG.contentScale  = math.clamp(tonumber(CONFIG.contentScale) or 0.96, 0.88, 1.0)
                                 CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 10000)
                                 CONFIG.espMaxLabels  = math.clamp(tonumber(CONFIG.espMaxLabels) or 30, 5, 100)
                                 CONFIG.notifDuration = math.clamp(tonumber(CONFIG.notifDuration) or 6, 2, 20)
@@ -358,6 +365,7 @@ Cat.byName = {}
 Cat.byNorm = {}
 Cat.bySlug = {}
 Cat.TIER_COUNTS = {0, 0, 0, 0, 0}
+Cat.rebuildIndexes = Cat.rebuildIndexes or function() end
 for i = 1, #Cat.LIST do
         local e = Cat.LIST[i]
         e.idx = i
@@ -374,6 +382,7 @@ end
 Cat.GameVehicles  = nil  -- Shared.Data.Vehicles.Data
 Cat.GamePricing   = nil  -- Shared.Data.Vehicles.Pricing
 Cat.GameNetworth  = nil  -- Shared.Data.Analytics.Networth
+Cat.GameGarageOwnership = nil -- Shared.Data.Garages.Ownership
 Cat.GameJunkyards = nil  -- Shared.Data.Junk.Junkyards
 Cat.GameTierColors= nil  -- Shared.Data.Vehicles.TierColors
 do
@@ -400,23 +409,97 @@ do
                 safeRequire(sharedData, {"Vehicles", "Data"},     function(m) Cat.GameVehicles  = m end)
                 safeRequire(sharedData, {"Vehicles", "Pricing"},   function(m) Cat.GamePricing   = m end)
                 safeRequire(sharedData, {"Analytics", "Networth"}, function(m) Cat.GameNetworth  = m end)
+                safeRequire(sharedData, {"Garages", "Ownership"},   function(m) Cat.GameGarageOwnership = m end)
                 safeRequire(sharedData, {"Junk", "Junkyards"},     function(m) Cat.GameJunkyards = m end)
                 safeRequire(sharedData, {"Vehicles", "TierColors"},function(m) Cat.GameTierColors = m end)
         end
 end
 
--- Price straight from the game's own catalog when the module is reachable.
+function Cat.rebuildIndexes()
+        Cat.byName, Cat.byNorm, Cat.bySlug = {}, {}, {}
+        Cat.TIER_COUNTS = {0, 0, 0, 0, 0}
+        for i = 1, #Cat.LIST do
+                local e = Cat.LIST[i]
+                e.idx = i
+                e.norm = Utils.norm(e.name)
+                e.slugNorm = Utils.norm(e.slug)
+                Cat.byName[e.name] = e
+                Cat.byNorm[e.norm] = e
+                Cat.byNorm[e.slugNorm] = e
+                Cat.bySlug[e.slug] = e
+                Cat.TIER_COUNTS[e.tier] = (Cat.TIER_COUNTS[e.tier] or 0) + 1
+        end
+end
+
+-- Prefer the live game catalog. Its records are keyed by slug, not display name.
+function Cat.syncFromGame()
+        if type(Cat.GameVehicles) ~= "table" then return false end
+        local live = {}
+        for slug, data in pairs(Cat.GameVehicles) do
+                if type(data) == "table" and type(data.DisplayName) == "string" then
+                        local imageId = nil
+                        if type(data.Image) == "string" then imageId = tonumber(data.Image:match("(%d+)$")) end
+                        local mechanic = type(data.Mechanic) == "table" and data.Mechanic or {}
+                        table.insert(live, {
+                                name = data.DisplayName,
+                                tier = math.clamp(math.floor(tonumber(data.Tier) or 1), 1, 5),
+                                price = math.max(0, tonumber(data.Price) or 0),
+                                engine = tostring(mechanic.Engine or mechanic.CylinderHead or "—"),
+                                profit = tonumber(data.Profit) or 0,
+                                slug = tostring(slug),
+                                image = imageId,
+                                gameData = data,
+                        })
+                end
+        end
+        if #live == 0 then return false end
+        table.sort(live, function(a, b)
+                if a.tier ~= b.tier then return a.tier < b.tier end
+                return a.price < b.price
+        end)
+        Cat.LIST = live
+        Cat.catalogSource = "GAME"
+        Cat.rebuildIndexes()
+        return true
+end
+
+function Cat.resolve(name)
+        local norm = Utils.norm(name)
+        local known = Cat.byName[tostring(name or "")] or Cat.byNorm[norm]
+        if known then return known end
+        if type(Cat.GameVehicles) == "table" then
+                for slug, data in pairs(Cat.GameVehicles) do
+                        if type(data) == "table" and (Utils.norm(slug) == norm or Utils.norm(data.DisplayName) == norm) then
+                                local imageId = type(data.Image) == "string" and tonumber(data.Image:match("(%d+)$")) or nil
+                                local mechanic = type(data.Mechanic) == "table" and data.Mechanic or {}
+                                return {
+                                        name = tostring(data.DisplayName or name),
+                                        tier = math.clamp(math.floor(tonumber(data.Tier) or 1), 1, 5),
+                                        price = math.max(0, tonumber(data.Price) or 0),
+                                        engine = tostring(mechanic.Engine or mechanic.CylinderHead or "—"),
+                                        profit = tonumber(data.Profit) or 0,
+                                        slug = tostring(slug), image = imageId, gameData = data,
+                                }
+                        end
+                end
+        end
+        return nil
+end
+
+Cat.syncFromGame()
+
+-- Correct game data lookup: Vehicles.Data is keyed by slug, not DisplayName.
 function Cat.price(entry)
         if entry then
-                if Cat.GameVehicles then
+                if type(Cat.GameVehicles) == "table" then
                         local ok, v = pcall(function()
-                                local d = Cat.GameVehicles[entry.name]
+                                local d = Cat.GameVehicles[entry.slug] or Cat.GameVehicles[entry.name]
                                 if type(d) == "table" and type(d.Price) == "number" then return d.Price end
                                 return nil
                         end)
                         if ok and type(v) == "number" then return v end
                 end
-                return entry.price
+                return tonumber(entry.price) or 0
         end
         return 0
 end
@@ -460,36 +543,56 @@ do
                 end
         end
 end
---]] PROFILE — the game's own ReplicaService player profile ----------------------
-Profile.replica     = nil
-Profile.sources     = {}   -- human-readable list of what data sources are live
+--]] PROFILE — the game's own ReplicaService player profile -----------------------
+Profile.replica = nil
+Profile.sources = {}
 Profile.sessionMoneyBase = nil
 Profile.moneyHistory = {last = nil, earned = 0, spent = 0}
+Profile.connectionState = "NOT_STARTED"
+Profile.connectionError = nil
+Profile._subscribed = false
+Profile._retryThread = nil
 
 function Profile.isConnected()
         return Profile.replica ~= nil
 end
 
--- Wire the replica. OnNew fires immediately if the replica already exists.
 function Profile.connect()
+        if Profile._subscribed then return true end
+        Profile.connectionState = "CONNECTING"
         local ok, err = pcall(function()
                 local RS = game:GetService("ReplicatedStorage")
                 local shared = RS:WaitForChild("Shared", 8)
-                if not shared then return end
+                assert(shared, "ReplicatedStorage.Shared was not found")
                 local libs = shared:WaitForChild("Libs", 8)
-                local profiles = shared:WaitForChild("Data", 8) and shared.Data:WaitForChild("Profiles", 8)
-                if not (libs and profiles) then return end
-                local ReplicaClient = require(libs:WaitForChild("ReplicaClient", 8))
-                local Schema = require(profiles:WaitForChild("PlayerProfileSchema", 8))
-                if not (ReplicaClient and Schema and Schema.ReplicaToken) then return end
-                bind(ReplicaClient.OnNew(Schema.ReplicaToken, function(replica)
+                local data = shared:WaitForChild("Data", 8)
+                assert(libs and data, "Shared.Libs / Shared.Data unavailable")
+                local profiles = data:WaitForChild("Profiles", 8)
+                assert(profiles, "Shared.Data.Profiles unavailable")
+                local replicaModule = libs:WaitForChild("ReplicaClient", 8)
+                local schemaModule = profiles:WaitForChild("PlayerProfileSchema", 8)
+                assert(replicaModule and schemaModule, "ReplicaClient / PlayerProfileSchema unavailable")
+                local ReplicaClient = require(replicaModule)
+                local Schema = require(schemaModule)
+                assert(ReplicaClient and type(ReplicaClient.OnNew) == "function", "ReplicaClient.OnNew unavailable")
+                assert(Schema and Schema.ReplicaToken == "PlayerProfile", "Unexpected PlayerProfile replica token")
+
+                -- Game client modules use this same OnNew(token, callback) contract.
+                local connection = ReplicaClient.OnNew(Schema.ReplicaToken, function(replica)
+                        if not alive or not replica then return end
                         Profile.replica = replica
-                        table.insert(Profile.sources, "ReplicaClient profile (server-authoritative)")
+                        Profile.connectionState = "LIVE"
+                        Profile.connectionError = nil
+                        if not Profile._sourceRecorded then
+                                table.insert(Profile.sources, "ReplicaClient / PlayerProfile (game replica)")
+                                Profile._sourceRecorded = true
+                        end
                         local function hook(path)
                                 pcall(function()
-                                        bind(replica:OnSet(path, function()
+                                        local c = replica:OnSet(path, function()
                                                 Main.markDataDirty()
-                                        end))
+                                        end)
+                                        if c then bind(c) end
                                 end)
                         end
                         hook({"Economy"})
@@ -497,79 +600,87 @@ function Profile.connect()
                         hook({"Trading"})
                         hook({"Stats"})
                         hook({"Profile"})
-                        local m = Profile.money()
-                        if m then Profile.moneyHistory.last = m end
+                        hook({"Trade"})
+                        hook({"DragRace"})
+                        local money = Profile.money()
+                        if money ~= nil then Profile.moneyHistory.last = money end
                         Main.markDataDirty()
-                end))
+                end)
+                if connection then bind(connection) end
+                Profile._subscribed = true
+                Profile.connectionState = Profile.replica and "LIVE" or "WAITING_FOR_REPLICA"
         end)
         if not ok then
-                -- fall through: UI will honestly display UNAVAILABLE for profile data
+                Profile.connectionState = "RETRYING"
+                Profile.connectionError = tostring(err)
+                if alive and not Profile._retryThread then
+                        Profile._retryThread = schedule(4, function()
+                                Profile._retryThread = nil
+                                Profile.connect()
+                        end)
+                end
+                return false
         end
-        return ok
+        return true
 end
 
 local function num(v)
-        if type(v) == "number" and v == v then return v end
+        if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then return v end
         return nil
 end
 
-function Profile.money()
+local function profileTable(path)
         local r = Profile.replica
-        if not r then return nil end
-        local ok, v = pcall(function()
-                local eco = r.Data and r.Data.Economy
-                if type(eco) == "table" and type(eco.Money) == "number" then return eco.Money end
-                return nil
-        end)
-        if ok then return v end
-        return nil
+        if not r or type(r.Data) ~= "table" then return nil end
+        local current = r.Data
+        for i = 1, #path do
+                if type(current) ~= "table" then return nil end
+                current = current[path[i]]
+        end
+        return type(current) == "table" and current or nil
 end
 
-function Profile.xp()
-        local r = Profile.replica
-        if not r then return nil end
-        local ok, v = pcall(function()
-                local p = r.Data and r.Data.Profile
-                if type(p) == "table" then return num(p.XP) end
-                return nil
-        end)
-        if ok then return v end
-        return nil
+local function profileNumber(path)
+        local current = Profile.replica and Profile.replica.Data
+        if type(current) ~= "table" then return nil end
+        for i = 1, #path do
+                if type(current) ~= "table" then return nil end
+                current = current[path[i]]
+        end
+        return num(current)
 end
 
-function Profile.playTime()
-        local r = Profile.replica
-        if not r then return nil end
-        local ok, v = pcall(function()
-                local s = r.Data and r.Data.Stats
-                if type(s) == "table" then return num(s.PlayTime) end
-                return nil
-        end)
-        if ok then return v end
-        return nil
+function Profile.money() return profileNumber({"Economy", "Money"}) end
+function Profile.xp() return profileNumber({"Profile", "XP"}) end
+function Profile.playTime() return profileNumber({"Stats", "PlayTime"}) end
+function Profile.driveSeconds() return profileNumber({"Stats", "DriveSeconds"}) end
+function Profile.carsSold() return profileNumber({"Stats", "CarsSold"}) end
+function Profile.studsDriven() return profileNumber({"Stats", "StudsDriven"}) end
+function Profile.tradesCompleted() return profileNumber({"Trade", "TradesCompleted"}) end
+function Profile.carsTraded() return profileNumber({"Trade", "CarsTraded"}) end
+function Profile.dragRaceWins() return profileNumber({"DragRace", "Wins"}) or profileNumber({"DragWins"}) end
+function Profile.dragRaceCount() return profileNumber({"DragRace", "Races"}) end
+function Profile.raceWins() return profileNumber({"RaceWins"}) end
+function Profile.tradeTokens() return profileNumber({"Trading", "Tokens"}) end
+function Profile.eventXP() return profileNumber({"Event", "XP"}) end
+function Profile.eventCurrency() return profileNumber({"EventCurrency"}) end
+function Profile.inventoryExtraSlots() return profileNumber({"Inventory", "ExtraSlots"}) end
+function Profile.inventoryPartsCount()
+        local parts = profileTable({"Inventory", "CarParts"})
+        if not parts then return nil end
+        local count = 0
+        for _ in pairs(parts) do count = count + 1 end
+        return count
 end
-
-function Profile.carsSold()
+function Profile.garageCapacity()
         local r = Profile.replica
-        if not r then return nil end
-        local ok, v = pcall(function()
-                local s = r.Data and r.Data.Stats
-                if type(s) == "table" then return num(s.CarsSold) end
+        local garage = r and r.Data and r.Data.Garage
+        if type(garage) ~= "table" or type(Cat.GameGarageOwnership) ~= "table"
+                or type(Cat.GameGarageOwnership.TotalCapacity) ~= "function" then
                 return nil
-        end)
-        if ok then return v end
-        return nil
-end
-
-function Profile.studsDriven()
-        local r = Profile.replica
-        if not r then return nil end
-        local ok, v = pcall(function()
-                local s = r.Data and r.Data.Stats
-                if type(s) == "table" then return num(s.StudsDriven) end
-                return nil
-        end)
-        if ok then return v end
+        end
+        local ok, result = pcall(Cat.GameGarageOwnership.TotalCapacity, garage)
+        if ok and type(result) == "table" then return result end
         return nil
 end
 
@@ -579,138 +690,152 @@ function Profile.rank()
         return nil
 end
 
--- Owned vehicles: array of {entry, value, vehicleTable}
--- Returns nil ONLY when the garage data source is genuinely unavailable;
--- returns an empty array when the replica is live and you own nothing.
+local function vehicleRecordValue(vehicleName, record, entry)
+        if Cat.GamePricing and type(Cat.GamePricing.ComputeStoredValue) == "function" then
+                local ok, value = pcall(function()
+                        return Cat.GamePricing.ComputeStoredValue(vehicleName, record)
+                end)
+                if ok and type(value) == "number" then return value end
+        end
+        return entry and Cat.price(entry) or 0
+end
+
+-- Vehicle records are keyed maps in the game profile; use pairs, not ipairs.
+-- Trading.Listed.Car is also included because the game's net-worth module counts listed cars.
 function Profile.ownedVehicles()
         local r = Profile.replica
-        if not r then return nil end
-        local out = {}
-        local hasGarageData = false
-        local ok = pcall(function()
-                local garage = r.Data and r.Data.Garage
-                if type(garage) ~= "table" then return end
-                if type(garage.Vehicles) == "table" then hasGarageData = true end
-                local list = garage.Vehicles
-                if type(list) ~= "table" then return end
-                for _, v in ipairs(list) do
-                        if type(v) == "table" and v.IsTestDrive ~= true then
-                                local vname = v.VehicleName
-                                if type(vname) == "string" then
-                                        local entry = Cat.byName[vname] or Cat.byNorm[Utils.norm(vname)]
-                                        local value = nil
-                                        if Cat.GamePricing then
-                                                local ok2, val = pcall(function()
-                                                        return Cat.GamePricing.ComputeStoredValue(vname, v)
-                                                end)
-                                                if ok2 and type(val) == "number" then value = val end
-                                        end
-                                        if value == nil and entry then value = entry.price end
-                                        if entry then
-                                                table.insert(out, {entry = entry, value = value or entry.price, data = v})
-                                        end
-                                end
+        if not r or type(r.Data) ~= "table" then return nil end
+        local garage = r.Data.Garage
+        if type(garage) ~= "table" or type(garage.Vehicles) ~= "table" then return nil end
+
+        local out, seenIds = {}, {}
+        local function appendRecord(vehicleId, record, source)
+                if type(record) ~= "table" or record.IsTestDrive == true then return end
+                local vehicleName = record.VehicleName
+                if type(vehicleName) ~= "string" or vehicleName == "" then return end
+                local entry = Cat.resolve(vehicleName)
+                if not entry then return end
+                local id = vehicleId ~= nil and tostring(vehicleId) or nil
+                if id and seenIds[id] then return end
+                if id then seenIds[id] = true end
+                table.insert(out, {
+                        entry = entry,
+                        value = vehicleRecordValue(vehicleName, record, entry),
+                        data = record,
+                        vehicleId = id,
+                        source = source or "Garage",
+                })
+        end
+
+        for vehicleId, record in pairs(garage.Vehicles) do
+                appendRecord(vehicleId, record, "Garage")
+        end
+
+        local trading = r.Data.Trading
+        local listed = type(trading) == "table" and trading.Listed or nil
+        if type(listed) == "table" then
+                for listingId, offer in pairs(listed) do
+                        if type(offer) == "table" and type(offer.Car) == "table" then
+                                appendRecord(offer.VehicleId or listingId, offer.Car, "Listed")
                         end
                 end
-        end)
-        if not ok or not hasGarageData then return nil end
+        end
         return out
 end
 
 function Profile.ownsAnything()
-        local r = Profile.replica
-        if not r then return false end
-        local ok, has = pcall(function()
-                local garage = r.Data and r.Data.Garage
-                if type(garage) ~= "table" then return false end
-                if type(garage.Vehicles) == "table" and #garage.Vehicles > 0 then return true end
-                local cars = r.Data.Vehicles and r.Data.Vehicles.Cars
-                if type(cars) == "table" then
-                        for _ in pairs(cars) do return true end
-                end
-                return false
-        end)
-        if ok then return has end
-        return false
+        local owned = Profile.ownedVehicles()
+        return owned ~= nil and #owned > 0 or false
 end
 
 function Profile.ownedGarages()
         local r = Profile.replica
         if not r then return nil end
-        local ok, list = pcall(function()
-                local garage = r.Data and r.Data.Garage
-                if type(garage) ~= "table" then return nil end
-                local owned = garage.OwnedGarages
-                if type(owned) ~= "table" then return nil end
-                local names = {}
-                for key, flag in pairs(owned) do
-                        if flag == true then table.insert(names, key) end
+        local garage = r.Data and r.Data.Garage
+        if type(garage) ~= "table" then return nil end
+        local owned = type(garage.OwnedGarages) == "table" and garage.OwnedGarages or nil
+        if not owned then return nil end
+        local names, seen = {}, {}
+        for key, flag in pairs(owned) do
+                if flag == true then
+                        seen[tostring(key)] = true
+                        table.insert(names, tostring(key))
                 end
-                return names
-        end)
-        if ok then return list end
-        return nil
+        end
+        local current = garage.CurrentGarage
+        if type(current) == "string" and current ~= "" and not seen[current] then
+                table.insert(names, current)
+        end
+        table.sort(names)
+        return names
 end
 
 function Profile.currentGarage()
         local r = Profile.replica
         if not r then return nil end
-        local ok, v = pcall(function()
-                local garage = r.Data and r.Data.Garage
-                if type(garage) == "table" and type(garage.CurrentGarage) == "string" then
-                        return garage.CurrentGarage
-                end
-                return nil
-        end)
-        if ok then return v end
+        local garage = r.Data and r.Data.Garage
+        if type(garage) == "table" and type(garage.CurrentGarage) == "string" then
+                return garage.CurrentGarage
+        end
         return nil
 end
 
--- Net worth with the game's own Analytics.Networth module.
--- Returns { total, sources = {{key,name,value}, ...} } or nil when offline.
+function Profile.extraGarageSlots()
+        local r = Profile.replica
+        local garage = r and r.Data and r.Data.Garage
+        local bought = type(garage) == "table" and garage.BoughtSlots or nil
+        if type(bought) ~= "table" then return nil end
+        local count = 0
+        for _, value in pairs(bought) do
+                if type(value) == "number" and value == value then
+                        local bays = math.clamp(math.floor(value), 0, 400)
+                        count = count + math.ceil(bays / 2) * 2
+                end
+        end
+        return count
+end
+
+-- Exact same source list and source Compute functions used by the game's Networth frame.
 function Profile.netWorth()
         local r = Profile.replica
-        if not r then return nil end
-        local out = {total = 0, sources = {}}
+        if not r or type(r.Data) ~= "table" then return nil end
+        local out = {total = 0, sources = {}, source = "FALLBACK"}
         local ok = pcall(function()
-                local data = r.Data
-                if Cat.GameNetworth and Cat.GameNetworth.Sources then
+                if Cat.GameNetworth and type(Cat.GameNetworth.Sources) == "table" then
                         for _, src in ipairs(Cat.GameNetworth.Sources) do
-                                local ok2, val = pcall(function()
-                                        return math.max(0, src.Compute(data))
+                                local ok2, value = pcall(function()
+                                        return math.max(0, src.Compute(r.Data))
                                 end)
-                                if ok2 and type(val) == "number" then
-                                        out.total = out.total + val
-                                        table.insert(out.sources, {key = src.Key, name = src.Name, value = val})
+                                if ok2 and type(value) == "number" then
+                                        out.total = out.total + value
+                                        table.insert(out.sources, {key = src.Key, name = src.Name, value = value})
                                 end
                         end
+                        out.source = "GAME FORMULA"
                         return
                 end
-                -- fallback (same weights, no Trade Tokens/Escrow): cash + vehicles + garages
                 local cash = Profile.money() or 0
-                local vehicles = Profile.ownedVehicles() or {}
-                local vsum = 0
-                for i = 1, #vehicles do vsum = vsum + vehicles[i].value end
-                out.total = cash + vsum
+                local owned = Profile.ownedVehicles() or {}
+                local vehicleValue = 0
+                for i = 1, #owned do vehicleValue = vehicleValue + (owned[i].value or 0) end
+                out.total = cash + vehicleValue
                 table.insert(out.sources, {key = "Cash", name = "Cash", value = cash})
-                table.insert(out.sources, {key = "Vehicles", name = "Vehicles", value = vsum})
+                table.insert(out.sources, {key = "Vehicles", name = "Vehicles", value = vehicleValue})
         end)
         if not ok then return nil end
         return out
 end
 
--- Session money movement tracking (honest: labeled "session")
 function Profile.trackMoney()
-        local m = Profile.money()
-        if m == nil then return end
-        local h = Profile.moneyHistory
-        if h.last ~= nil and m ~= h.last then
-                local d = m - h.last
-                if d > 0 then h.earned = h.earned + d else h.spent = h.spent - d end
-                h.last = m
-        elseif h.last == nil then
-                h.last = m
+        local money = Profile.money()
+        if money == nil then return end
+        local history = Profile.moneyHistory
+        if history.last ~= nil and money ~= history.last then
+                local delta = money - history.last
+                if delta > 0 then history.earned = history.earned + delta
+                else history.spent = history.spent - delta end
         end
+        history.last = money
 end
 
 --]] LIVE VEHICLES — the game's own "JunkVehicle" CollectionService tag ---------
@@ -1119,7 +1244,49 @@ function Comp.mk(className, props, parent)
         return inst
 end
 function Comp.corner(r, parent)
-        return Comp.mk("UICorner", {CornerRadius = UDim.new(0, r or 10)}, parent)
+        if not parent then return nil end
+        local name = tostring(parent.Name or "")
+        local class = parent.ClassName
+        local radius
+        if name == "Root" then
+                radius = 22
+        elseif name == "Card" or name == "QuickStats" or name == "Panel" or name == "FeaturedSurface" then
+                radius = 16
+        elseif name == "TierChip" or name:find("Badge", 1, true) then
+                radius = 8
+        elseif class == "TextButton" or class == "TextBox" or class == "ImageButton" then
+                radius = 12
+        elseif class == "ImageLabel" then
+                radius = 12
+        else
+                radius = math.clamp(tonumber(r) or 12, 10, 16)
+        end
+        local existing = parent:FindFirstChildOfClass("UICorner")
+        if existing then
+                existing.CornerRadius = UDim.new(0, radius)
+                return existing
+        end
+        return Comp.mk("UICorner", {CornerRadius = UDim.new(0, radius)}, parent)
+end
+
+function Comp.normalizeCorners(root)
+        if not root then return end
+        local skip = {Header = true, Content = true, NavigationRail = true, RailItems = true,
+                Nav = true, Scroll = true, PopupLayer = true, HeaderDivider = true,
+                RailDivider = true, DockDivider = true}
+        for _, inst in ipairs(root:GetDescendants()) do
+                if skip[inst.Name] or string.sub(inst.Name, 1, 5) == "Page_" then
+                        continue
+                end
+                local isSurface = inst:IsA("Frame") or inst:IsA("TextButton")
+                        or inst:IsA("TextBox") or inst:IsA("ImageButton") or inst:IsA("ImageLabel")
+                if not isSurface then continue end
+                local visibleBackground = inst.BackgroundTransparency < 1
+                local visibleImage = (inst:IsA("ImageLabel") or inst:IsA("ImageButton")) and inst.Image ~= ""
+                if visibleBackground or visibleImage then
+                        Comp.corner(nil, inst)
+                end
+        end
 end
 function Comp.stroke(color, opacity, thickness, parent)
         -- opacity is intentionally low (roughly 0.10–0.30) for a hairline glass stroke.
@@ -1572,101 +1739,143 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
 end
 
 -- createDropdown(parent, key, options, title, callback) -> handle
--- options: array of {label=..., value=...}
+-- Menus are rendered above the scroll/card layer, never expand the filter card,
+-- and use Activated so taps and mouse clicks follow the same selection path.
 function Comp.createDropdown(parent, key, options, title, callback)
         local holder = Comp.mk("Frame", {
-                Name = "Dropdown_" .. key,
-                BackgroundColor3 = Comp.T.CARD,
-                BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 46),
-                ClipsDescendants = false,
+                Name = "Dropdown_" .. key, BackgroundColor3 = Comp.T.CARD,
+                BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 42), ClipsDescendants = false,
         }, parent)
-        Comp.corner(10, holder)
-        Comp.stroke(Comp.T.STROKE, 0.25, 1, holder)
-        Comp.padding(10, holder)
+        Comp.corner(12, holder)
+        Comp.stroke(Comp.T.STROKE, 0.22, 1, holder)
+        Comp.padding(9, holder)
 
         local current = tostring(CONFIG[key] or "")
-        local currentLabel = options[1] and options[1].label or current
-        for i = 1, #options do
-                if tostring(options[i].value) == current then currentLabel = options[i].label end
+        local currentLabel = current
+        local function resolveOptions()
+                local resolved = type(options) == "function" and options() or options
+                return type(resolved) == "table" and resolved or {}
         end
+        local function labelFor(value)
+                for _, opt in ipairs(resolveOptions()) do
+                        if tostring(opt.value) == tostring(value) then return opt.label end
+                end
+                return resolveOptions()[1] and resolveOptions()[1].label or tostring(value)
+        end
+        currentLabel = labelFor(current)
 
         local button = Comp.mk("TextButton", {
-                Name = "Button",
-                BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 24),
-                Font = Enum.Font.GothamMedium,
-                Text = (title and (title .. ": ") or "") .. currentLabel,
-                TextColor3 = Comp.T.TEXT,
-                TextSize = 13,
-                TextXAlignment = Enum.TextXAlignment.Left,
+                Name = "Button", BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 1, 0), Font = Enum.Font.GothamMedium,
+                Text = (title and (title .. ": ") or "") .. currentLabel .. "  ▾",
+                TextColor3 = Comp.T.TEXT, TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
                 AutoButtonColor = false,
         }, holder)
 
         local panel = Comp.mk("Frame", {
-                Name = "Panel",
-                BackgroundColor3 = Comp.T.CARD_H,
-                BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 1, 6),
-                Size = UDim2.new(1, 0, 0, #options * 28),
-                Visible = false,
-                ZIndex = 5,
-        }, holder)
-        Comp.corner(10, panel)
-        Comp.stroke(Comp.T.STROKE, 0.15, 1, panel)
-        local list = Comp.mk("UIListLayout", {
-                Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder,
+                Name = "DropdownPopup_" .. key, BackgroundColor3 = Comp.T.CARD_H,
+                BackgroundTransparency = 0.02, BorderSizePixel = 0, Visible = false,
+                Size = UDim2.fromOffset(180, 160), ZIndex = 500,
+                ClipsDescendants = true,
+        }, Shell.popupLayer or Shell.root)
+        Comp.corner(14, panel)
+        Comp.stroke(Comp.T.STROKE, 0.12, 1, panel)
+        local optionScroll = Comp.mk("ScrollingFrame", {
+                Name = "Options", BackgroundTransparency = 1, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(5, 5), Size = UDim2.new(1, -10, 1, -10),
+                CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+                ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
+                ScrollBarImageColor3 = Comp.T.MUTED, ZIndex = 501,
         }, panel)
-        list.Parent = panel
-        Comp.padding(4, panel)
+        local optionLayout = Comp.mk("UIListLayout", {
+                Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder,
+        }, optionScroll)
+        local optionPadding = Comp.mk("UIPadding", {
+                PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 2),
+        }, optionScroll)
 
-        local handle = {row = holder}
-        local open = false
-        local function setHeight(h)
-                -- preserve any custom width the page applied to this dropdown
-                local w = holder.Size.Width
-                holder.Size = UDim2.new(w.Scale, w.Offset, 0, h)
+        local handle = {row = holder, button = button, panel = panel}
+        local isOpen = false
+        local optionButtons = {}
+        local function positionPanel()
+                local root = Shell.root
+                if not root or not panel or not button then return end
+                local outerScale = Shell.scale and math.max(0.01, Shell.scale.Scale) or 1
+                local rootPos, rootSize = root.AbsolutePosition, root.AbsoluteSize
+                local buttonPos, buttonSize = button.AbsolutePosition, button.AbsoluteSize
+                local x = (buttonPos.X - rootPos.X) / outerScale
+                local y = (buttonPos.Y - rootPos.Y + buttonSize.Y + 5) / outerScale
+                local panelW = math.max(154, buttonSize.X / outerScale)
+                local panelH = (panel.Size.Y.Offset > 0 and panel.Size.Y.Offset or 160)
+                local maxW = math.max(100, rootSize.X / outerScale - 16)
+                panelW = math.min(panelW, maxW)
+                local rootH = rootSize.Y / outerScale
+                if y + panelH > rootH - 8 then
+                        y = (buttonPos.Y - rootPos.Y) / outerScale - panelH - 5
+                end
+                x = math.clamp(x, 8, math.max(8, rootSize.X / outerScale - panelW - 8))
+                y = math.clamp(y, 8, math.max(8, rootH - panelH - 8))
+                panel.Position = UDim2.fromOffset(x, y)
+                panel.Size = UDim2.fromOffset(panelW, panelH)
         end
         local function close()
-                open = false
+                isOpen = false
                 panel.Visible = false
-                setHeight(46)
+                if Comp.activeDropdown == handle then Comp.activeDropdown = nil end
+                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key]) .. "  ▾"
         end
-        local function toggle()
-                open = not open
-                panel.Visible = open
-                setHeight(open and (52 + #options * 28) or 46)
-        end
-        button.MouseButton1Click:Connect(toggle)
-
-        local function select(opt)
-                currentLabel = opt.label
-                button.Text = (title and (title .. ": ") or "") .. opt.label
+        local function selectOption(opt)
+                current = tostring(opt.value)
+                currentLabel = tostring(opt.label)
                 Comp.set(key, opt.value)
                 if callback then pcall(callback, opt.value) end
                 close()
         end
-        for i = 1, #options do
-                local opt = options[i]
-                local btn = Comp.mk("TextButton", {
-                        BackgroundTransparency = 1,
-                        BackgroundColor3 = Comp.T.CARD,
-                        Size = UDim2.new(1, 0, 0, 26),
-                        Font = Enum.Font.Gotham,
-                        Text = opt.label,
-                        TextColor3 = Comp.T.MUTED,
-                        TextSize = 12,
-                        TextXAlignment = Enum.TextXAlignment.Left,
-                        LayoutOrder = i,
-                        AutoButtonColor = false,
-                        ZIndex = 5,
-                }, panel)
-                Comp.corner(8, btn)
-                btn.MouseEnter:Connect(function() btn.TextColor3 = Comp.T.TEXT end)
-                btn.MouseLeave:Connect(function() btn.TextColor3 = Comp.T.MUTED end)
-                btn.MouseButton1Click:Connect(function() select(opt) end)
+        local function rebuildOptions()
+                for _, item in ipairs(optionButtons) do pcall(function() item:Destroy() end) end
+                table.clear(optionButtons)
+                local resolved = resolveOptions()
+                for i, opt in ipairs(resolved) do
+                        local btn = Comp.mk("TextButton", {
+                                Name = "Option_" .. tostring(i),
+                                BackgroundColor3 = tostring(opt.value) == tostring(CONFIG[key]) and Comp.T.CARD or Comp.T.CARD_H,
+                                BackgroundTransparency = 0.08, BorderSizePixel = 0,
+                                Size = UDim2.new(1, 0, 0, 30),
+                                Font = Enum.Font.GothamMedium, Text = tostring(opt.label),
+                                TextColor3 = tostring(opt.value) == tostring(CONFIG[key]) and Comp.T.TEXT or Comp.T.MUTED,
+                                TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+                                AutoButtonColor = false, LayoutOrder = i, ZIndex = 502,
+                        }, optionScroll)
+                        Comp.corner(9, btn)
+                        local inset = Comp.mk("UIPadding", {PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 6)}, btn)
+                        btn.Activated:Connect(function() selectOption(opt) end)
+                        table.insert(optionButtons, btn)
+                end
+                local visibleRows = math.min(#resolved, 7)
+                local height = math.max(42, visibleRows * 33 + 12)
+                panel.Size = UDim2.fromOffset(180, height)
+                optionScroll.CanvasPosition = Vector2.new(0, 0)
+                return #resolved
         end
+        local function toggle()
+                if isOpen then close(); return end
+                if Comp.activeDropdown and Comp.activeDropdown ~= handle then Comp.activeDropdown.close() end
+                rebuildOptions()
+                if #optionButtons == 0 then return end
+                isOpen = true
+                Comp.activeDropdown = handle
+                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key]) .. "  ▴"
+                panel.Visible = true
+                positionPanel()
+        end
+        button.Activated:Connect(toggle)
         handle.close = close
+        handle.updateOptions = function(nextOptions)
+                options = nextOptions
+                if isOpen then rebuildOptions(); positionPanel() end
+                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key]) .. (isOpen and "  ▴" or "  ▾")
+        end
         return handle
 end
 
@@ -2012,7 +2221,7 @@ function Shell.build()
 
         local camera = Workspace.CurrentCamera
         local viewport = camera and camera.ViewportSize or Vector2.new(390, 844)
-        local rootWidth = math.min(640, math.max(280, viewport.X - 32))
+        local rootWidth = math.min(620, math.max(280, viewport.X - 32))
         local rootHeight = math.min(900, math.max(260, viewport.Y * 0.90))
         local root = Comp.mk("Frame", {
                 Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2099,6 +2308,18 @@ function Shell.build()
                 xpBlock.Position = UDim2.new(0, 88, 0, 0)
                 xpBlock.Size = UDim2.new(0, 78, 1, 0)
         end
+        local minimizeButton = Comp.mk("TextButton", {
+                Name = "MinimizeButton", AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H, BackgroundTransparency = 0.12,
+                BorderSizePixel = 0, Size = UDim2.fromOffset(30, 30),
+                Position = UDim2.new(0, 205, 0.5, -15),
+                Font = Enum.Font.GothamBold, Text = "−", TextSize = 23,
+                TextColor3 = Comp.T.MUTED,
+        }, header)
+        Comp.corner(12, minimizeButton)
+        Comp.stroke(Comp.T.STROKE, 0.14, 1, minimizeButton)
+        minimizeButton.Activated:Connect(function() Shell.minimize() end)
+        Shell.minimizeButton = minimizeButton
 
         -- Scrollable pages are built once; page selection only switches visibility.
         local content = Comp.mk("Frame", {
@@ -2107,6 +2328,16 @@ function Shell.build()
                 ClipsDescendants = true,
         }, root)
         Shell.content = content
+        local innerScale = Comp.mk("UIScale", {
+                Name = "ContentScale", Scale = math.clamp(tonumber(CONFIG.contentScale) or 0.96, 0.88, 1.0),
+        }, content)
+        Shell.innerScale = innerScale
+        -- Dropdowns render in a shell-level overlay so they are never clipped by cards/scroll frames.
+        Shell.popupLayer = Comp.mk("Frame", {
+                Name = "PopupLayer", BackgroundTransparency = 1, BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 1, 0),
+                ZIndex = 200, ClipsDescendants = false, Active = false,
+        }, root)
         for i = 1, #Shell.PAGE_DEFS do
                 local def = Shell.PAGE_DEFS[i]
                 local page = Comp.mk("Frame", {
@@ -2177,7 +2408,9 @@ function Shell.build()
                 Shell.navButtons[def.id] = {dock = dockHandle, rail = railHandle}
         end
 
+        Comp.normalizeCorners(root)
         Shell.applyScale(CONFIG.uiScale)
+        Shell.applyInnerScale(CONFIG.contentScale)
         Shell.applyBlur(CONFIG.blurEnabled == true)
         Shell.go("dashboard")
         Shell.checkViewport()
@@ -2190,6 +2423,33 @@ end
 
 function Shell.applyScale(v)
         if Shell.scale then Shell.scale.Scale = math.clamp(tonumber(v) or 1, 0.75, 1) end
+end
+function Shell.applyInnerScale(v)
+        if Shell.innerScale then Shell.innerScale.Scale = math.clamp(tonumber(v) or 0.96, 0.88, 1.0) end
+end
+function Shell.closePopup()
+        if Comp.activeDropdown and Comp.activeDropdown.close then
+                pcall(Comp.activeDropdown.close)
+        end
+end
+function Shell.createMiniPill()
+        if Shell.miniGui and Shell.miniGui.Parent then return end
+        local miniGui = Comp.mk("ScreenGui", {
+                Name = "ZCT_Mini", IgnoreGuiInset = true, ResetOnSpawn = false,
+                ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1200,
+        }, PlayerGui)
+        Shell.miniGui = miniGui
+        local pill = Comp.mk("TextButton", {
+                Name = "RestoreZENX", AutoButtonColor = false,
+                AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -18, 1, -84),
+                Size = UDim2.fromOffset(104, 42), BackgroundColor3 = Comp.T.SURFACE,
+                BackgroundTransparency = 0.08, BorderSizePixel = 0,
+                Font = Enum.Font.GothamBold, Text = "Z   ZENX", TextSize = 14,
+                TextColor3 = Comp.T.TEXT,
+        }, miniGui)
+        Comp.corner(16, pill)
+        Comp.stroke(Comp.accent(), 0.35, 1, pill)
+        pill.Activated:Connect(function() Shell.show() end)
 end
 function Shell.applyCollapsed(_collapsed)
         -- Kept as a compatibility adapter for older saved configurations.
@@ -2229,6 +2489,7 @@ function Shell.applyNotifPosition()
 end
 
 function Shell.go(pageId)
+        Shell.closePopup()
         if Shell.activePage == pageId then return end
         Shell.activePage = pageId
         for i = 1, #Shell.PAGE_DEFS do
@@ -2271,6 +2532,7 @@ end
 
 function Shell.show()
         if not Shell.root then return end
+        if Shell.miniGui then pcall(function() Shell.miniGui:Destroy() end); Shell.miniGui = nil end
         Shell.root.Visible = true
         Shell.open = true
         Shell.applyBlur(CONFIG.blurEnabled == true)
@@ -2284,13 +2546,19 @@ function Shell.show()
 end
 function Shell.close()
         if not Shell.root then return end
+        Shell.closePopup()
         Shell.root.Visible = false
         Shell.open = false
         Shell.applyBlur(false)
+        if Shell.miniGui then pcall(function() Shell.miniGui:Destroy() end); Shell.miniGui = nil end
 end
 function Shell.minimize()
-        -- Compatibility adapter; the mobile interface has no desktop minimize control.
-        Shell.close()
+        if not Shell.root then return end
+        Shell.closePopup()
+        Shell.root.Visible = false
+        Shell.open = false
+        Shell.applyBlur(false)
+        Shell.createMiniPill()
 end
 function Shell.toggle()
         if Shell.isOpen() then Shell.close() else Shell.show() end
@@ -2300,14 +2568,14 @@ function Shell.checkViewport()
         local cam = Workspace.CurrentCamera
         if not cam or not Shell.root or not Shell.root.Parent then return end
         local viewport = cam.ViewportSize
-        local width = math.min(640, math.max(280, viewport.X - 32))
+        local width = math.min(620, math.max(280, viewport.X - 32))
         local height = math.min(900, math.max(260, viewport.Y * 0.90))
         Shell.root.Size = UDim2.fromOffset(width, height)
         Shell.root.Position = UDim2.new(0.5, 0, 0.5, 0)
-        local compactHeader = width < 350
+        local compactHeader = width < 430
         local headerStats = Shell.header and Shell.header:FindFirstChild("HeaderStats")
         if headerStats then
-                headerStats.Size = UDim2.new(0, compactHeader and 120 or 166, 0, 48)
+                headerStats.Size = UDim2.new(0, compactHeader and 124 or 166, 0, 48)
                 local cashBlock = headerStats:FindFirstChild("CashStat")
                 local xpBlock = headerStats:FindFirstChild("XPStat")
                 if cashBlock then cashBlock.Size = UDim2.new(0, compactHeader and 60 or 82, 1, 0) end
@@ -2315,6 +2583,9 @@ function Shell.checkViewport()
                         xpBlock.Position = UDim2.new(0, compactHeader and 64 or 88, 0, 0)
                         xpBlock.Size = UDim2.new(0, compactHeader and 56 or 78, 1, 0)
                 end
+        end
+        if Shell.minimizeButton then
+                Shell.minimizeButton.Position = UDim2.new(0, compactHeader and 188 or 205, 0.5, -15)
         end
         if Shell.header then
                 local brand = Shell.header:FindFirstChild("Brand")
@@ -2326,6 +2597,7 @@ function Shell.checkViewport()
                 end
         end
 
+        Shell.closePopup()
         local useRail = viewport.X > viewport.Y
         Shell.layoutMode = useRail and "rail" or "dock"
         if Shell.navDock then Shell.navDock.Visible = not useRail end
@@ -2491,29 +2763,43 @@ function Pages.buildDashboard()
                         {label = "Source", value = "profile replica (server-authoritative)", color = Comp.T.GOOD},
                 }})
         end)
-        carsCard.setClick(function() Shell.go("teleport") end)
+        carsCard.setClick(function()
+                local owned = Profile.ownedVehicles()
+                local rows = {}
+                if owned == nil then
+                        table.insert(rows, {label = "Owned vehicles", value = "UNAVAILABLE", color = Comp.T.WARN})
+                        table.insert(rows, {label = "Source", value = "PlayerProfile.Garage.Vehicles"})
+                else
+                        table.insert(rows, {label = "Owned vehicles", value = tostring(#owned), color = Comp.T.GOOD})
+                        for i = 1, math.min(owned and #owned or 0, 12) do
+                                local item = owned[i]
+                                table.insert(rows, {label = item.entry.name, value = "T" .. tostring(item.entry.tier) .. " · " .. Utils.fmtMoney(item.value)})
+                        end
+                end
+                Comp.createModal(Shell.content, {title = "My Vehicles", rows = rows,
+                        buttons = {{label = "OPEN STOCK", primary = true, callback = function() Shell.go("teleport") end}}})
+        end)
         local function showGarageInfo()
                 local owned = Profile.ownedGarages()
                 local rows = {}
                 if owned == nil then
                         table.insert(rows, {label = "Garages owned", value = "UNAVAILABLE", color = Comp.T.WARN})
-                elseif #owned == 0 then
-                        table.insert(rows, {label = "Garages owned", value = "0 (starter garage only)"})
                 else
-                        table.insert(rows, {label = "Owned", value = tostring(#owned)})
+                        table.insert(rows, {label = "Owned garages", value = tostring(#owned)})
                         for i = 1, math.min(#owned, 8) do
                                 table.insert(rows, {label = "  · " .. owned[i], value = "owned"})
                         end
                 end
                 local cur = Profile.currentGarage()
-                if cur then table.insert(rows, {label = "Currently inside", value = cur}) end
-                table.insert(rows, {label = "Extra slots bought", value = "see in-game garage PC"})
+                if cur then table.insert(rows, {label = "Current garage", value = cur}) end
+                local slots = Profile.extraGarageSlots()
+                table.insert(rows, {label = "Purchased garage slots", value = slots and tostring(slots) or "UNAVAILABLE"})
                 Comp.createModal(Shell.content, {title = "Garage Information", rows = rows})
         end
 
 
         -- ===== Featured cars =====
-        Comp.createSectionHeader(scroll, "Featured Vehicles", "Your most valuable cars — live teleport", nextOrder())
+        Comp.createSectionHeader(scroll, "Featured Vehicles", "Your 3 highest-tier owned cars", nextOrder())
         local featGrid = Comp.mk("Frame", {
                 Name = "Featured", BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -2582,11 +2868,21 @@ function Pages.buildDashboard()
                 return value
         end
 
-        local vSold = quickStatRow("Cars sold (lifetime)", 1, 5)
-        local vStuds = quickStatRow("Studs driven (lifetime)", 2, 5)
-        local vInWorld = quickStatRow("Vehicles in world now", 3, 5)
-        local vGarage = quickStatRow("Garages owned", 4, 5)
-        local vPlaytime = quickStatRow("Total playtime", 5, 5)
+        local vSold = quickStatRow("Cars sold (lifetime)", 1, 15)
+        local vStuds = quickStatRow("Studs driven (lifetime)", 2, 15)
+        local vInWorld = quickStatRow("Junk vehicles in world", 3, 15)
+        local vGarage = quickStatRow("Garages owned", 4, 15)
+        local vPlaytime = quickStatRow("Total playtime", 5, 15)
+        local vDriveTime = quickStatRow("Time spent driving", 6, 15)
+        local vTrades = quickStatRow("Trades completed", 7, 15)
+        local vCarsTraded = quickStatRow("Cars traded", 8, 15)
+        local vRaceWins = quickStatRow("Race wins", 9, 15)
+        local vDragWins = quickStatRow("Drag race wins", 10, 15)
+        local vDragRaces = quickStatRow("Drag races entered", 11, 15)
+        local vTradeTokens = quickStatRow("Trade tokens", 12, 15)
+        local vGarageCapacity = quickStatRow("Garage capacity", 13, 15)
+        local vInventoryParts = quickStatRow("Car parts owned", 14, 15)
+        local vRank = quickStatRow("Player rank", 15, 15)
 
         local garageInfoButton = Comp.mk("TextButton", {
                 Name = "GarageDetails", AutoButtonColor = false,
@@ -2594,7 +2890,7 @@ function Pages.buildDashboard()
                 Size = UDim2.new(1, 0, 0, 34), Text = "VIEW GARAGE DETAILS  ›",
                 Font = Enum.Font.GothamBold, TextColor3 = Comp.T.MUTED, TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left,
-                LayoutOrder = 6,
+                LayoutOrder = 16,
         }, quickStats)
         garageInfoButton.MouseButton1Click:Connect(showGarageInfo)
 
@@ -2638,54 +2934,103 @@ function Pages.buildDashboard()
                 carsCard.setValue(owned and tostring(#owned) or "UNAVAILABLE",
                         owned and Comp.T.TEXT or Comp.T.WARN)
                 local garages = Profile.ownedGarages()
-                if garages == nil then
-                        vGarage.Text = "UNAVAILABLE"
-                else
-                        local n = 0
-                        for _ in ipairs(garages) do n = n + 1 end
-                        vGarage.Text = tostring(n + 1) .. " (incl. starter)"
-                end
+                vGarage.Text = garages and Utils.fmtNum(#garages) or "UNAVAILABLE"
                 local pt = Profile.playTime()
-                vPlaytime.Text = pt and Utils.fmtPlaytime(pt) or "UNAVAILABLE"
+                vPlaytime.Text = pt ~= nil and Utils.fmtPlaytime(pt) or "UNAVAILABLE"
 
                 local sold = Profile.carsSold()
-                vSold.Text = sold and Utils.fmtNum(sold) or "UNAVAILABLE"
+                vSold.Text = sold ~= nil and Utils.fmtNum(sold) or "UNAVAILABLE"
                 local studs = Profile.studsDriven()
-                vStuds.Text = studs and Utils.fmtNum(studs) .. " studs" or "UNAVAILABLE"
-                local n = 0
-                for _ in pairs(LiveV.tracked) do n = n + 1 end
-                vInWorld.Text = tostring(n) .. " junk vehicles"
+                vStuds.Text = studs ~= nil and Utils.fmtNum(studs) .. " studs" or "UNAVAILABLE"
+                local inWorld = 0
+                for _ in pairs(LiveV.tracked) do inWorld = inWorld + 1 end
+                vInWorld.Text = tostring(inWorld) .. " junk vehicles"
+                local driveSeconds = Profile.driveSeconds()
+                vDriveTime.Text = driveSeconds ~= nil and Utils.fmtPlaytime(driveSeconds) or "UNAVAILABLE"
+                local trades = Profile.tradesCompleted()
+                vTrades.Text = trades ~= nil and Utils.fmtNum(trades) or "UNAVAILABLE"
+                local carsTraded = Profile.carsTraded()
+                vCarsTraded.Text = carsTraded ~= nil and Utils.fmtNum(carsTraded) or "UNAVAILABLE"
+                local raceWins = Profile.raceWins()
+                vRaceWins.Text = raceWins ~= nil and Utils.fmtNum(raceWins) or "UNAVAILABLE"
+                local dragWins = Profile.dragRaceWins()
+                vDragWins.Text = dragWins ~= nil and Utils.fmtNum(dragWins) or "UNAVAILABLE"
+                local dragRaces = Profile.dragRaceCount()
+                vDragRaces.Text = dragRaces ~= nil and Utils.fmtNum(dragRaces) or "UNAVAILABLE"
+                local tradeTokens = Profile.tradeTokens()
+                vTradeTokens.Text = tradeTokens ~= nil and Utils.fmtNum(tradeTokens) or "UNAVAILABLE"
+                local capacity = Profile.garageCapacity()
+                if capacity then
+                        vGarageCapacity.Text = Utils.fmtNum(capacity.Used or 0) .. " / "
+                                .. Utils.fmtNum(capacity.Limit or 0) .. "  ·  "
+                                .. Utils.fmtNum(capacity.Free or 0) .. " free"
+                else
+                        vGarageCapacity.Text = "UNAVAILABLE"
+                end
+                local parts = Profile.inventoryPartsCount()
+                vInventoryParts.Text = parts ~= nil and Utils.fmtNum(parts) or "UNAVAILABLE"
+                local rank = Profile.rank()
+                vRank.Text = rank ~= nil and Utils.fmtNum(rank) or "UNAVAILABLE"
 
                 Shell.refreshHeaderStats()
+                if Pages.refreshSourceStatuses then Pages.refreshSourceStatuses() end
         end
         Pages.refreshDashboard()
 end
 
 function Pages.renderFeatured(grid)
-        for _, c in ipairs(grid:GetChildren()) do
-                if not c:IsA("UIGridLayout") then c:Destroy() end
+        for _, child in ipairs(grid:GetChildren()) do
+                if not child:IsA("UIGridLayout") then child:Destroy() end
         end
         local owned = Profile.ownedVehicles()
         local picks = {}
         if owned then
-                table.sort(owned, function(a, b) return a.value > b.value end)
+                table.sort(owned, function(a, b)
+                        local tierA = tonumber(a.entry and a.entry.tier) or 0
+                        local tierB = tonumber(b.entry and b.entry.tier) or 0
+                        if tierA ~= tierB then return tierA > tierB end
+                        local valueA = tonumber(a.value) or 0
+                        local valueB = tonumber(b.value) or 0
+                        if valueA ~= valueB then return valueA > valueB end
+                        return tostring(a.entry and a.entry.name or "") < tostring(b.entry and b.entry.name or "")
+                end)
                 for i = 1, math.min(3, #owned) do
-                        table.insert(picks, {entry = owned[i].entry, tag = "YOURS · " .. Utils.fmtMoney(owned[i].value)})
+                        local item = owned[i]
+                        table.insert(picks, {
+                                entry = item.entry,
+                                tag = (item.source == "Listed" and "LISTED · " or "YOUR CAR · ") .. "T" .. tostring(item.entry.tier)
+                                        .. " · " .. Utils.fmtMoney(item.value),
+                        })
                 end
         end
-        if #picks == 0 then
-                -- no owned data: show the 3 highest catalog cars as collection highlights
-                local top = {}
-                for i = 1, #Cat.LIST do table.insert(top, Cat.LIST[i]) end
-                table.sort(top, function(a, b) return Cat.price(b) > Cat.price(a) end)
-                for i = 1, 3 do
-                        table.insert(picks, {entry = top[i], tag = "CATALOG TOP VALUE"})
+        if #picks > 0 then
+                for i, pick in ipairs(picks) do
+                        Comp.createVehicleCard(grid, pick.entry, i, pick.tag)
                 end
+                return
         end
-        for i = 1, #picks do
-                local pick = picks[i]
-                Comp.createVehicleCard(grid, pick.entry, i, pick.tag)
-        end
+
+        local empty = Comp.mk("Frame", {
+                Name = "FeaturedEmpty", BackgroundColor3 = Comp.T.CARD,
+                BackgroundTransparency = 0.22, BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 106), LayoutOrder = 1,
+        }, grid)
+        Comp.corner(16, empty)
+        Comp.stroke(Comp.T.STROKE, 0.12, 1, empty)
+        Comp.mk("TextLabel", {
+                BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 14),
+                Size = UDim2.new(1, -24, 0, 24), Font = Enum.Font.GothamBold,
+                Text = owned == nil and "Player garage data is not connected yet" or "No owned vehicles found",
+                TextColor3 = Comp.T.TEXT, TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Center,
+        }, empty)
+        Comp.mk("TextLabel", {
+                BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 42),
+                Size = UDim2.new(1, -24, 0, 38), Font = Enum.Font.Gotham,
+                Text = owned == nil and "Waiting for the PlayerProfile replica / Garage.Vehicles data." or "Cars you own will appear here, highest tier first.",
+                TextColor3 = Comp.T.MUTED, TextSize = 11,
+                TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center,
+        }, empty)
 end
 
 --]] VEHICLE CARD (grid cell used by Dashboard featured + Teleport grid) ----------
@@ -2720,7 +3065,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 8, 0, 8),
                 Size = UDim2.new(1, -16, 0, 140),
-                Image = entry.image and ("rbxassetid://" .. tostring(entry.image)) or "",
+                Image = entry.image and (tostring(entry.image):find("rbxassetid://", 1, true) and tostring(entry.image) or ("rbxassetid://" .. tostring(entry.image))) or "",
                 ImageColor3 = Color3.new(1.3, 1.26, 1.2),  -- brighten the dark catalog renders
                 ScaleType = Enum.ScaleType.Fit,
         }, card)
@@ -2841,6 +3186,9 @@ Pages.teleportFilter = {query = "", tier = "all", location = "all", sort = "tier
 
 function Pages.buildTeleport()
         local scroll = Shell.PAGE_DEFS[2].scroll
+        scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+                Shell.closePopup()
+        end)
         for _, c in ipairs(scroll:GetChildren()) do
                 if not c:IsA("UIListLayout") then c:Destroy() end
         end
@@ -2861,7 +3209,7 @@ function Pages.buildTeleport()
                 Font = Enum.Font.Gotham, TextColor3 = Comp.T.TEXT, PlaceholderColor3 = Comp.T.FAINT,
                 TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
         }, filterCard)
-        Comp.corner(8, searchBox)
+        Comp.corner(12, searchBox)
         Comp.stroke(Comp.T.STROKE, 0.2, 1, searchBox)
         -- live-as-you-type filtering (trailing-edge debounce, never drops keystrokes)
         local searchToken = 0
@@ -2888,7 +3236,7 @@ function Pages.buildTeleport()
         tierDD.row.Size = UDim2.new(0.32, -5, 0, 32)
         tierDD.row.BackgroundTransparency = 1
 
-        local locDD = Comp.createDropdown(filterCard, "teleLocation", Pages.locationOptions(), "Location")
+        local locDD = Comp.createDropdown(filterCard, "teleLocation", function() return Pages.locationOptions() end, "Location")
         locDD.row.Position = UDim2.new(0.34, 0, 0, 42)
         locDD.row.Size = UDim2.new(0.32, -5, 0, 32)
         locDD.row.BackgroundTransparency = 1
@@ -2937,7 +3285,7 @@ function Pages.buildTeleport()
                 AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H,
                 Position = UDim2.new(0.66, 0, 0, 84), Size = UDim2.new(0.34, 0, 0, 32),
-                Font = Enum.Font.GothamBold, Text = "FULL CATALOG (74)",
+                Font = Enum.Font.GothamBold, Text = "FULL CATALOG (" .. tostring(#Cat.LIST) .. ")",
                 TextColor3 = Comp.T.TEXT, TextSize = 10,
         }, filterCard)
         Comp.corner(8, modeCatBtn)
@@ -3015,6 +3363,17 @@ function Pages.buildTeleport()
         end
 
         Pages.rebuildTeleportGrid()
+        if Pages.teleportFilter.location ~= "all" then
+                local found = false
+                for _, opt in ipairs(Pages.locationOptions()) do
+                        if tostring(opt.value) == tostring(Pages.teleportFilter.location) then found = true end
+                end
+                if not found then
+                        Pages.teleportFilter.location = "all"
+                        Comp.set("teleLocation", "all", false)
+                        locDD.updateOptions(function() return Pages.locationOptions() end)
+                end
+        end
 end
 
 function Pages.locationOptions()
@@ -3755,18 +4114,22 @@ function Pages.buildSettings()
                 Text = "Accent is fixed to orange for consistent active states.",
                 TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         }, themeCard)
-        local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.75, 1.0, 0.05, "UI scale",
+        local scaleSlider = Comp.createSlider(scroll, "uiScale", 0.75, 1.0, 0.05, "Window scale",
                 function(v) return string.format("%.2fx", v) end)
         scaleSlider.row.LayoutOrder = 3
+        local innerScaleSlider = Comp.createSlider(scroll, "contentScale", 0.88, 1.0, 0.02, "Content scale",
+                function(v) return string.format("%.2fx", v) end)
+        innerScaleSlider.row.LayoutOrder = 4
         if not Pages._settingsHooks then
                 Pages._settingsHooks = true
                 Comp.onConfigChanged("uiScale", function(v) Shell.applyScale(tonumber(v) or 1) end)
+                Comp.onConfigChanged("contentScale", function(v) Shell.applyInnerScale(tonumber(v) or 0.96) end)
                 Comp.onConfigChanged("blurEnabled", function(v) Shell.applyBlur(v == true) end)
         end
-        Comp.createToggle(scroll, "blurEnabled", "Background blur", "Native Roblox blur behind the frosted glass overlay", 4)
-                .row.LayoutOrder = 4
-        Comp.createToggle(scroll, "animations", "Animations", "Restrained transitions and notification feedback", 5)
+        Comp.createToggle(scroll, "blurEnabled", "Background blur", "Native Roblox blur behind the frosted glass overlay", 5)
                 .row.LayoutOrder = 5
+        Comp.createToggle(scroll, "animations", "Animations", "Restrained transitions and notification feedback", 6)
+                .row.LayoutOrder = 6
 
         Comp.createSectionHeader(scroll, "Notifications & Tracker (quick)", "Mirrors of the Notifier / Tracker pages", 7)
         Comp.createToggle(scroll, "notifEnabled", "Notifications", nil).row.LayoutOrder = 8
@@ -3818,13 +4181,14 @@ function Pages.buildSettings()
 
         -- Data-source statuses use a fixed right column for clean alignment.
         Comp.createSectionHeader(scroll, "Data Sources & Limitations", "What is live, and what is not available client-side", 15)
-        local srcCard = Comp.createCard(scroll, 202, 16)
+        local srcCard = Comp.createCard(scroll, 210, 16)
         local sources = {}
-        table.insert(sources, {label = "Profile replica (money, net worth, owned cars, playtime)",
-                value = Profile.isConnected() and "LIVE" or "CONNECTING",
+        table.insert(sources, {key = "profile", label = "PlayerProfile replica (stats / garage / economy)",
+                value = Profile.isConnected() and "LIVE" or Profile.connectionState,
                 color = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN})
-        table.insert(sources, {label = "Vehicles.Data (game's own catalog)",
-                value = Cat.GameVehicles and "LIVE" or "FALLBACK", color = Cat.GameVehicles and Comp.T.GOOD or Comp.T.WARN})
+        table.insert(sources, {key = "catalog", label = "Vehicles.Data (authoritative game catalog)",
+                value = Cat.GameVehicles and (tostring(#Cat.LIST) .. " VEHICLES") or (tostring(#Cat.LIST) .. " FALLBACK"),
+                color = Cat.GameVehicles and Comp.T.GOOD or Comp.T.WARN})
         table.insert(sources, {label = "Analytics.Networth (game's own formula)",
                 value = Cat.GameNetworth and "LIVE" or "FALLBACK", color = Cat.GameNetworth and Comp.T.GOOD or Comp.T.WARN})
         table.insert(sources, {label = "Junkyards / JunkVehicle tag (live spawns)",
@@ -3836,6 +4200,7 @@ function Pages.buildSettings()
         local sourceLayout = Comp.mk("UIListLayout", {
                 Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
         }, srcCard)
+        Pages.sourceStatusLabels = {}
         for i = 1, #sources do
                 local r = sources[i]
                 local row = Comp.mk("Frame", {
@@ -3856,7 +4221,7 @@ function Pages.buildSettings()
                 elseif string.find(statusText, "LIVE", 1, true) then statusText = "LIVE"
                 elseif string.find(statusText, "FALLBACK", 1, true) then statusText = "FALLBACK"
                 elseif string.find(statusText, "CONNECTING", 1, true) then statusText = "CONNECTING" end
-                Comp.mk("TextLabel", {
+                local statusLabel = Comp.mk("TextLabel", {
                         Name = "SourceStatus", BackgroundTransparency = 1,
                         AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
                         Size = UDim2.new(0.32, 0, 1, 0),
@@ -3865,7 +4230,22 @@ function Pages.buildSettings()
                         TextColor3 = r.color, TextSize = 10,
                         TextXAlignment = Enum.TextXAlignment.Right,
                 }, row)
+                if r.key then Pages.sourceStatusLabels[r.key] = statusLabel end
         end
+        Pages.refreshSourceStatuses = function()
+                local labels = Pages.sourceStatusLabels or {}
+                local profileLabel = labels.profile
+                if profileLabel and profileLabel.Parent then
+                        profileLabel.Text = Profile.isConnected() and "LIVE" or tostring(Profile.connectionState or "WAITING")
+                        profileLabel.TextColor3 = Profile.isConnected() and Comp.T.GOOD or Comp.T.WARN
+                end
+                local catalogLabel = labels.catalog
+                if catalogLabel and catalogLabel.Parent then
+                        catalogLabel.Text = Cat.GameVehicles and (tostring(#Cat.LIST) .. " LIVE") or (tostring(#Cat.LIST) .. " FALLBACK")
+                        catalogLabel.TextColor3 = Cat.GameVehicles and Comp.T.GOOD or Comp.T.WARN
+                end
+        end
+        Pages.refreshSourceStatuses()
 end
 --]] BACKPACK TOOL INTEGRATION ------------------------------------------------------
 Main.tool = nil
@@ -3960,6 +4340,7 @@ end
 function Main.refreshData(force, skipWorldScan)
         Profile.trackMoney()
         Shell.refreshHeaderStats()
+        if Pages.refreshSourceStatuses then Pages.refreshSourceStatuses() end
         if not skipWorldScan then LiveV.rescan() end
         if force then Main.dataDirty = true end
         if Main.dataDirty then
@@ -3967,6 +4348,9 @@ function Main.refreshData(force, skipWorldScan)
                 if Shell.isOpen() then
                         if Shell.activePage == "dashboard" and Pages.refreshDashboard then
                                 pcall(Pages.refreshDashboard)
+                                local featured = Shell.PAGE_DEFS[1] and Shell.PAGE_DEFS[1].scroll
+                                        and Shell.PAGE_DEFS[1].scroll:FindFirstChild("Featured")
+                                if featured then pcall(Pages.renderFeatured, featured) end
                         end
                         if Shell.activePage == "teleport" and Pages.refreshTeleportStatuses then
                                 pcall(Pages.refreshTeleportStatuses)
