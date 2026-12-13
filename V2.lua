@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.11.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.11.1
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -135,7 +135,7 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main = {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.11.0"
+local VERSION   = "2.11.1"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 -- User-provided Roblox image asset used for both the ZENX brand mark and tool icon.
@@ -2787,12 +2787,10 @@ function Shell.close()
         Shell.destroyMiniPill()
 end
 function Shell.minimize()
-        if not Shell.root then return end
-        Shell.closePopup()
-        Shell.root.Visible = false
-        Shell.open = false
-        Shell.applyBlur(false)
-        Shell.createMiniPill()
+        -- The floating restore pill was removed per the UI specification.
+        -- Keep this compatibility entry point so the existing header control
+        -- and any older callers continue to work without creating UI debris.
+        Shell.close()
 end
 function Shell.toggle()
         if Shell.isOpen() then Shell.close() else Shell.show() end
@@ -2921,7 +2919,7 @@ function Pages.buildDashboard()
         Comp.createSectionHeader(scroll, "Player profile", "Live profile data from the game", nextOrder())
 
         -- ===== Net worth hero =====
-        local hero = Comp.createCard(scroll, 126, nextOrder())
+        local hero = Comp.createCard(scroll, 148, nextOrder())
         hero.Name = "NetWorthHero"
         hero.BackgroundTransparency = 0.08
         local heroIcon = Comp.mk("Frame", {
@@ -2962,10 +2960,21 @@ function Pages.buildDashboard()
         local compositionTrack = Comp.mk("Frame", {
                 Name = "NWComposition", BackgroundColor3 = Comp.T.CARD_H,
                 BackgroundTransparency = 0.15, BorderSizePixel = 0,
-                Position = UDim2.new(0, 62, 0, 82), Size = UDim2.new(1, -184, 0, 5),
+                Position = UDim2.new(0, 62, 0, 78), Size = UDim2.new(1, -184, 0, 6),
                 ClipsDescendants = true,
         }, hero)
         Comp.corner(3, compositionTrack)
+        local compositionLegend = Comp.mk("Frame", {
+                Name = "NWLegend", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 62, 0, 94),
+                Size = UDim2.new(1, -74, 0, 32),
+        }, hero)
+        local legendLayout = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(0.5, -4, 0, 16),
+                CellPadding = UDim2.new(0, 8, 0, 0),
+                FillDirectionMaxCells = 2,
+                SortOrder = Enum.SortOrder.LayoutOrder,
+        }, compositionLegend)
         local delta = Comp.mk("TextLabel", {
                 Name = "NWDelta",
                 BackgroundTransparency = 1,
@@ -3028,7 +3037,12 @@ function Pages.buildDashboard()
         end)
         local function renderNetWorthComposition(nw)
                 for _, child in ipairs(compositionTrack:GetChildren()) do child:Destroy() end
-                if not nw or type(nw.sources) ~= "table" or (tonumber(nw.total) or 0) <= 0 then return end
+                for _, child in ipairs(compositionLegend:GetChildren()) do
+                        if not child:IsA("UIListLayout") then child:Destroy() end
+                end
+                if not nw or type(nw.sources) ~= "table" or (tonumber(nw.total) or 0) <= 0 then
+                        return
+                end
                 local palette = {
                         Cash = Comp.T.GOOD,
                         ["Trade Tokens"] = Comp.T.WARN,
@@ -3036,17 +3050,39 @@ function Pages.buildDashboard()
                         Garages = Color3.fromRGB(112, 119, 132),
                 }
                 local offset = 0
-                for _, source in ipairs(nw.sources) do
+                for index, source in ipairs(nw.sources) do
                         local value = math.max(0, tonumber(source.value) or 0)
                         local ratio = value / nw.total
+                        local color = palette[source.name] or Comp.T.MUTED
                         if ratio > 0 then
                                 local segment = Comp.mk("Frame", {
-                                        Name = "AssetSegment", BackgroundColor3 = palette[source.name] or Comp.T.MUTED,
+                                        Name = "AssetSegment", BackgroundColor3 = color,
                                         BorderSizePixel = 0, Position = UDim2.new(offset, 0, 0, 0),
                                         Size = UDim2.new(ratio, 0, 1, 0),
                                 }, compositionTrack)
-                                if ratio > 0.04 then Comp.corner(2, segment) end
+                                if ratio > 0.04 then Comp.corner(3, segment) end
                                 offset = offset + ratio
+                                local item = Comp.mk("Frame", {
+                                        Name = "LegendItem", BackgroundTransparency = 1,
+                                        Size = UDim2.new(0.5, -4, 0, 16), LayoutOrder = index,
+                                }, compositionLegend)
+                                Comp.mk("Frame", {
+                                        Name = "Swatch", BackgroundColor3 = color, BorderSizePixel = 0,
+                                        Position = UDim2.new(0, 0, 0.5, -4),
+                                        Size = UDim2.fromOffset(8, 8),
+                                }, item)
+                                Comp.corner(4, item.Swatch)
+                                Comp.mk("TextLabel", {
+                                        Name = "LegendLabel", BackgroundTransparency = 1,
+                                        Position = UDim2.new(0, 12, 0, 0),
+                                        Size = UDim2.new(1, -12, 1, 0),
+                                        Font = Enum.Font.Gotham,
+                                        Text = tostring(source.name),
+                                        TextColor3 = Comp.T.MUTED,
+                                        TextSize = 10,
+                                        TextXAlignment = Enum.TextXAlignment.Left,
+                                        TextTruncate = Enum.TextTruncate.AtEnd,
+                                }, item)
                         end
                 end
         end
@@ -3589,22 +3625,18 @@ function Pages.buildTeleport()
         sortDD.row.Size = UDim2.new(0.32, 0, 0, 38)
         sortDD.row.BackgroundTransparency = 0.05
 
-        local availBtn = Comp.mk("TextButton", {
-                Name = "AvailableOnly", AutoButtonColor = false,
-                BackgroundColor3 = Comp.T.CARD_H,
-                Position = UDim2.new(0, 0, 0, 92), Size = UDim2.new(0.31, -5, 0, 34),
-                Font = Enum.Font.GothamMedium,
-                Text = CONFIG.teleAvailable == true and "Available only · On" or "Available only · Off",
-                TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED, TextSize = 11,
-        }, filterCard)
-        Comp.corner(10, availBtn)
-        Comp.stroke(Comp.T.STROKE, 0.20, 1, availBtn)
-        availBtn.Activated:Connect(function()
-                Comp.set("teleAvailable", CONFIG.teleAvailable ~= true)
-                availBtn.Text = CONFIG.teleAvailable == true and "Available only · On" or "Available only · Off"
-                availBtn.TextColor3 = CONFIG.teleAvailable == true and Comp.T.GOOD or Comp.T.MUTED
+        local availableToggle = Comp.createToggle(filterCard, "teleAvailable", "Available only", nil)
+        availableToggle.row.Name = "AvailableOnly"
+        availableToggle.row.Position = UDim2.new(0, 0, 0, 92)
+        availableToggle.row.Size = UDim2.new(0.31, -5, 0, 34)
+        availableToggle.row.BackgroundTransparency = 0.05
+        availableToggle.row:FindFirstChild("Title").TextSize = 11
+        availableToggle.row:FindFirstChild("Title").Position = UDim2.new(0, 0, 0, 0)
+        availableToggle.row:FindFirstChild("Title").Size = UDim2.new(1, -52, 1, 0)
+        Comp.onConfigChanged("teleAvailable", function()
                 Pages.applyTeleportFilters()
-        end)
+        end, "stock-available-filter")
+        Pages.applyTeleportFilters()
 
         local modeLiveBtn = Comp.mk("TextButton", {
                 Name = "ModeLive", AutoButtonColor = false,
