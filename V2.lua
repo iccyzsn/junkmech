@@ -1,6 +1,6 @@
 --[=[
 ================================================================================
- ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.12.0
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.14.0
  Game: [UPD] Junk Mechanics · PlaceId 70435795041539
 ================================================================================
  SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
@@ -73,6 +73,9 @@
  https://github.com/heydamir/unslop
  UI process: evidence-led requirements, semantic tokens, screenshot inspection,
  responsive layout checks, interaction lifecycle review and explicit limitations.
+ v2.13: six cars in a 3 × 2 grid; safe-area shell position; inset shell edge;
+         glyph-free dropdowns; adaptive Stock filters; image-ready webhooks;
+         player-limit and auto-hop controls in the Server page.
  TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
  right now, available ones first, with live distance / price / location
  per card (FULL CATALOG view still one click away); ESP adds a neon
@@ -139,12 +142,25 @@ end)
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main, ServerFinder = {}, {}, {}, {}, {}, {}, {}
 
-local VERSION   = "2.12.0"
+local VERSION   = "2.14.0"
 local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
 local CONFIG_FILE = "zct_config.json"
 -- User-provided Roblox image asset used for both the ZENX brand mark and tool icon.
 local LOGO_IMAGE_ID = "rbxassetid://79574630624088"
 local TOOL_TEXTURE_ID = "rbxassetid://79574630624088"
+
+-- Optional local background image. The loader checks the executor's working
+-- folder plus common workspace/assets subfolders. Set BG_IMAGE_ASSET_ID to a
+-- published Roblox image asset ID to avoid local-file executor dependencies.
+local BG_IMAGE_FILE = "ZenX-Background.png"
+local BG_IMAGE_ASSET_ID = "" -- example: "rbxassetid://1234567890"
+local BG_IMAGE_PATHS = {
+        BG_IMAGE_FILE,
+        "workspace/" .. BG_IMAGE_FILE,
+        "Workspace/" .. BG_IMAGE_FILE,
+        "Assets/" .. BG_IMAGE_FILE,
+        "assets/" .. BG_IMAGE_FILE,
+}
 
 local function hasUsableLogoImageId(value)
         return type(value) == "string"
@@ -265,10 +281,17 @@ function Utils.httpRequest(method, url, payload, allowGetFallback)
                 if ok then
                         if type(response) == "string" then return response, 200, nil end
                         if type(response) == "table" then
-                                local status = tonumber(response.StatusCode or response.Status
+                                local responseBody = response.Body or response.body or ""
+                                local status = tonumber(response.StatusCode or response.ResponseCode or response.Status
                                         or (response.Success == true and 200) or 0) or 0
-                                if status == 0 and (response.Body or response.body) then status = 200 end
-                                return tostring(response.Body or response.body or ""), status, response
+                                if status == 0 and responseBody ~= "" then status = 200 end
+                                if status > 0 or responseBody ~= "" then
+                                        return tostring(responseBody), status, response
+                                end
+                                if method ~= "GET" or allowGetFallback ~= true then
+                                        local detail = response.StatusMessage or response.Message or response.Error or "Empty HTTP response"
+                                        return nil, status, tostring(detail)
+                                end
                         end
                 elseif method ~= "GET" or allowGetFallback ~= true then
                         return nil, 0, tostring(response)
@@ -1872,8 +1895,8 @@ function Comp.createDropdown(parent, key, options, title, callback)
         local button = Comp.mk("TextButton", {
                 Name = "Button", BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 1, 0), Font = Enum.Font.GothamMedium,
-                Text = (title and (title .. ": ") or "") .. currentLabel .. "  ▾",
-                TextColor3 = Comp.T.TEXT, TextSize = 13,
+                Text = (title and (title .. ": ") or "") .. currentLabel,
+                TextColor3 = Comp.T.TEXT, TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
                 AutoButtonColor = false,
         }, holder)
@@ -1932,7 +1955,7 @@ function Comp.createDropdown(parent, key, options, title, callback)
                 isOpen = false
                 panel.Visible = false
                 if Comp.activeDropdown == handle then Comp.activeDropdown = nil end
-                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key]) .. "  ▾"
+                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key])
         end
         local function selectOption(opt)
                 current = tostring(opt.value)
@@ -1974,7 +1997,7 @@ function Comp.createDropdown(parent, key, options, title, callback)
                 if #optionButtons == 0 then return end
                 isOpen = true
                 Comp.activeDropdown = handle
-                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key]) .. "  ▴"
+                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key])
                 panel.Visible = true
                 positionPanel()
         end
@@ -1983,7 +2006,7 @@ function Comp.createDropdown(parent, key, options, title, callback)
         handle.updateOptions = function(nextOptions)
                 options = nextOptions
                 if isOpen then rebuildOptions(); positionPanel() end
-                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key]) .. (isOpen and "  ▴" or "  ▾")
+                button.Text = (title and (title .. ": ") or "") .. labelFor(CONFIG[key])
         end
         return handle
 end
@@ -2285,6 +2308,89 @@ function Shell.pageScroll(parent)
         return sf
 end
 
+function Shell.resolveBackgroundAsset()
+        if type(BG_IMAGE_ASSET_ID) == "string"
+                and BG_IMAGE_ASSET_ID:match("^rbxassetid://%d+$") then
+                return BG_IMAGE_ASSET_ID, "Roblox asset ID"
+        end
+
+        local assetLoader
+        local fileExists
+        pcall(function()
+                if type(getcustomasset) == "function" then
+                        assetLoader = getcustomasset
+                elseif type(getsynasset) == "function" then
+                        assetLoader = getsynasset
+                elseif type(genv.getcustomasset) == "function" then
+                        assetLoader = genv.getcustomasset
+                elseif type(genv.getsynasset) == "function" then
+                        assetLoader = genv.getsynasset
+                end
+                if type(isfile) == "function" then
+                        fileExists = isfile
+                elseif type(genv.isfile) == "function" then
+                        fileExists = genv.isfile
+                end
+        end)
+        if type(assetLoader) ~= "function" then
+                return nil, "Local image loading is not supported by this executor"
+        end
+
+        for _, path in ipairs(BG_IMAGE_PATHS) do
+                local exists = true
+                if type(fileExists) == "function" then
+                        local ok, found = pcall(fileExists, path)
+                        exists = ok and found == true
+                end
+                if exists then
+                        local ok, asset = pcall(assetLoader, path)
+                        if ok and type(asset) == "string" and asset ~= "" then
+                                return asset, path
+                        end
+                end
+        end
+        return nil, "File not found: " .. BG_IMAGE_FILE
+end
+
+function Shell.createBackgroundImage(parent)
+        if not parent then return nil end
+        local asset, source = Shell.resolveBackgroundAsset()
+        Shell.backgroundImageStatus = source
+        if not asset then
+                warn("[ZENX] Background image not loaded: " .. tostring(source)
+                        .. ". Add " .. BG_IMAGE_FILE .. " to the executor file workspace or set BG_IMAGE_ASSET_ID.")
+                return nil
+        end
+
+        local image = Comp.mk("ImageLabel", {
+                Name = "ZenXBackgroundImage",
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Position = UDim2.fromScale(0, 0),
+                Size = UDim2.fromScale(1, 1),
+                Image = asset,
+                ImageColor3 = Color3.new(1, 1, 1),
+                ImageTransparency = 0.24,
+                ScaleType = Enum.ScaleType.Crop,
+                ZIndex = 1,
+                Active = false,
+                Selectable = false,
+        }, parent)
+        Comp.mk("Frame", {
+                Name = "ZenXBackgroundTint",
+                BackgroundColor3 = Comp.T.BG,
+                BackgroundTransparency = 0.43,
+                BorderSizePixel = 0,
+                Position = UDim2.fromScale(0, 0),
+                Size = UDim2.fromScale(1, 1),
+                ZIndex = 1,
+                Active = false,
+                Selectable = false,
+        }, parent)
+        Shell.backgroundImage = image
+        return image
+end
+
 function Shell.createAtmosphere(parent)
         if not parent or CONFIG.atmosphereEnabled == false then return nil end
         local layer = Comp.mk("Frame", {
@@ -2340,6 +2446,16 @@ function Shell.createAtmosphere(parent)
         return layer
 end
 
+local function getSafeShellBounds(viewport)
+        -- Keep the shell below Roblox's mobile status/top-bar region.
+        local topSafe = math.clamp(math.floor(viewport.Y * 0.13), 48, 82)
+        local bottomSafe = math.clamp(math.floor(viewport.Y * 0.025), 10, 18)
+        local usableHeight = math.max(200, viewport.Y - topSafe - bottomSafe)
+        local height = math.min(900, math.max(200, usableHeight * 0.92))
+        local centerY = topSafe + (viewport.Y - topSafe - bottomSafe) * 0.5
+        return height, centerY
+end
+
 function Shell.build()
         -- Rebuild-safe cleanup: disconnect mini-pill input listeners before replacing it.
         Shell.destroyMiniPill()
@@ -2381,7 +2497,7 @@ function Shell.build()
         Shell.notifStack = Comp.mk("Frame", {
                 Name = "Stack", AnchorPoint = Vector2.new(1, 1),
                 Position = UDim2.new(1, -18, 1, -18),
-                Size = UDim2.new(0, math.max(220, math.min(330, (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize.X or 360) - 24)), 0, 0),
+                Size = UDim2.new(0, math.max(220, math.min(360, (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize.X or 390) - 24)), 0, 0),
                 AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
         }, notifGui)
         Comp.mk("UIListLayout", {
@@ -2401,19 +2517,27 @@ function Shell.build()
         local camera = Workspace.CurrentCamera
         local viewport = camera and camera.ViewportSize or Vector2.new(390, 844)
         local rootWidth = math.min(620, math.max(280, viewport.X - 32))
-        local rootHeight = math.min(900, math.max(260, viewport.Y * 0.90))
+        local rootHeight, rootCenterY = getSafeShellBounds(viewport)
         local root = Comp.mk("Frame", {
                 Name = "Root", AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.new(0.5, 0, 0.5, 0),
+                Position = UDim2.new(0.5, 0, 0, rootCenterY),
                 Size = UDim2.fromOffset(rootWidth, rootHeight),
                 BackgroundColor3 = Comp.T.SURFACE, BackgroundTransparency = 0.14,
                 BorderSizePixel = 0, ClipsDescendants = true,
         }, gui)
         Shell.root = root
         Comp.corner(Comp.R.SHELL, root)
-        Comp.stroke(Comp.T.STROKE, 0.08, 1, root)
+        local rootEdge = Comp.mk("Frame", {
+                Name = "RootEdge", BackgroundTransparency = 1, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(2, 2), Size = UDim2.new(1, -4, 1, -4),
+                ZIndex = 100, Active = false, Selectable = false,
+        }, root)
+        Comp.corner(math.max(4, Comp.R.SHELL - 2), rootEdge)
+        Comp.stroke(Comp.T.STROKE, 0.10, 1, rootEdge)
         Comp.mk("UIScale", {Name = "Scale", Scale = math.min(1, tonumber(CONFIG.uiScale) or 1)}, root)
         Shell.scale = root:FindFirstChild("Scale")
+        Shell.backgroundImage = nil
+        Shell.createBackgroundImage(root)
         Shell.atmosphere = Shell.createAtmosphere(root)
 
         -- Header: identity/status on the left; current cash and XP on the right.
@@ -2768,7 +2892,7 @@ function Shell.applyNotifPosition()
         if not Shell.notifStack then return end
         local side = CONFIG.notifPosition or "Right"
         local cam = Workspace.CurrentCamera
-        local width = cam and math.max(220, math.min(330, cam.ViewportSize.X - 24)) or 300
+        local width = cam and math.max(220, math.min(360, cam.ViewportSize.X - 24)) or 300
         Shell.notifStack.Size = UDim2.new(0, width, 0, 0)
         if side == "Left" then
                 Shell.notifStack.AnchorPoint = Vector2.new(0, 1)
@@ -2858,9 +2982,9 @@ function Shell.checkViewport()
         if not cam or not Shell.root or not Shell.root.Parent then return end
         local viewport = cam.ViewportSize
         local width = math.min(620, math.max(280, viewport.X - 32))
-        local height = math.min(900, math.max(260, viewport.Y * 0.90))
+        local height, centerY = getSafeShellBounds(viewport)
         Shell.root.Size = UDim2.fromOffset(width, height)
-        Shell.root.Position = UDim2.new(0.5, 0, 0.5, 0)
+        Shell.root.Position = UDim2.new(0.5, 0, 0, centerY)
         local compactHeader = width < 460
         local veryCompactHeader = width < 360
         local headerStats = Shell.header and Shell.header:FindFirstChild("HeaderStats")
@@ -3189,21 +3313,18 @@ function Pages.buildDashboard()
 
         -- ===== Featured cars =====
         Comp.createSectionHeader(scroll, "Your vehicles", "Up to six highest-tier cars in your garage", nextOrder())
-        local featGrid = Comp.mk("ScrollingFrame", {
+        local featGrid = Comp.mk("Frame", {
                 Name = "Featured", BackgroundTransparency = 1, BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 164), LayoutOrder = nextOrder(),
-                CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X,
-                ScrollingDirection = Enum.ScrollingDirection.X, ScrollBarThickness = 2,
-                ScrollBarImageColor3 = Comp.T.FAINT, ScrollBarImageTransparency = 0.45,
-                ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
-                ClipsDescendants = true,
+                Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+                LayoutOrder = nextOrder(), ClipsDescendants = false,
         }, scroll)
-        local fgl = Comp.mk("UIListLayout", {
-                FillDirection = Enum.FillDirection.Horizontal,
-                Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder,
-                VerticalAlignment = Enum.VerticalAlignment.Center,
+        local fgl = Comp.mk("UIGridLayout", {
+                CellSize = UDim2.new(1 / 3, -8, 0, 154),
+                CellPadding = UDim2.fromOffset(8, 10),
+                SortOrder = Enum.SortOrder.LayoutOrder,
+                HorizontalAlignment = Enum.HorizontalAlignment.Center,
+                VerticalAlignment = Enum.VerticalAlignment.Top,
         }, featGrid)
-        Comp.mk("UIPadding", {PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 10)}, featGrid)
         Pages.renderFeatured(featGrid)
 
         -- ===== Compact player stats: one glass surface, no individual stat cards =====
@@ -3279,7 +3400,7 @@ function Pages.buildDashboard()
         local garageInfoButton = Comp.mk("TextButton", {
                 Name = "GarageDetails", AutoButtonColor = false,
                 BackgroundTransparency = 1, BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 34), Text = "View garage details  ›",
+                Size = UDim2.new(1, 0, 0, 34), Text = "View garage details",
                 Font = Enum.Font.GothamMedium, TextColor3 = Comp.T.MUTED, TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 LayoutOrder = 16,
@@ -3381,7 +3502,7 @@ function Comp.createFeaturedVehicleCard(parent, item, order)
         local card = Comp.mk("Frame", {
                 Name = "FeaturedVehicle_" .. tostring(order),
                 BackgroundColor3 = Comp.T.CARD, BackgroundTransparency = 0.08,
-                BorderSizePixel = 0, Size = UDim2.fromOffset(204, 154),
+                BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 154),
                 LayoutOrder = order or 0, ClipsDescendants = false, -- preserve the complete outer stroke
         }, parent)
         Comp.corner(Comp.R.CARD, card)
@@ -3796,6 +3917,54 @@ function Pages.buildTeleport()
                 end
         end
         locDD.updateOptions(function() return Pages.locationOptions() end)
+
+        local function layoutStockFilters()
+                if not filterCard.Parent then return end
+                local narrow = filterCard.AbsoluteSize.X < 440
+                if narrow then
+                        filterCard.Size = UDim2.new(1, 0, 0, 288)
+                        tierDD.row.Position = UDim2.new(0, 0, 0, 46)
+                        tierDD.row.Size = UDim2.new(0.49, -4, 0, 38)
+                        locDD.row.Position = UDim2.new(0.51, 0, 0, 46)
+                        locDD.row.Size = UDim2.new(0.49, 0, 0, 38)
+                        sortDD.row.Position = UDim2.new(0, 0, 0, 90)
+                        sortDD.row.Size = UDim2.new(1, 0, 0, 38)
+                        for _, handle in ipairs({tierDD, locDD, sortDD}) do
+                                handle.button.TextSize = 10
+                        end
+                        availableToggle.row.Position = UDim2.new(0, 0, 0, 136)
+                        availableToggle.row.Size = UDim2.new(1, 0, 0, 34)
+                        modeLiveBtn.Position = UDim2.new(0, 0, 0, 178)
+                        modeLiveBtn.Size = UDim2.new(0.49, -4, 0, 34)
+                        modeCatBtn.Position = UDim2.new(0.51, 0, 0, 178)
+                        modeCatBtn.Size = UDim2.new(0.49, 0, 0, 34)
+                        refreshBtn.Position = UDim2.new(0, 0, 0, 222)
+                        refreshBtn.Size = UDim2.new(1, 0, 0, 32)
+                        Pages.teleportStats.Position = UDim2.new(0, 0, 0, 260)
+                else
+                        filterCard.Size = UDim2.new(1, 0, 0, 210)
+                        tierDD.row.Position = UDim2.new(0, 0, 0, 46)
+                        tierDD.row.Size = UDim2.new(0.32, -5, 0, 38)
+                        locDD.row.Position = UDim2.new(0.34, 0, 0, 46)
+                        locDD.row.Size = UDim2.new(0.32, -5, 0, 38)
+                        sortDD.row.Position = UDim2.new(0.68, 0, 0, 46)
+                        sortDD.row.Size = UDim2.new(0.32, 0, 0, 38)
+                        for _, handle in ipairs({tierDD, locDD, sortDD}) do
+                                handle.button.TextSize = 11
+                        end
+                        availableToggle.row.Position = UDim2.new(0, 0, 0, 92)
+                        availableToggle.row.Size = UDim2.new(0.31, -5, 0, 34)
+                        modeLiveBtn.Position = UDim2.new(0.34, 0, 0, 92)
+                        modeLiveBtn.Size = UDim2.new(0.29, -5, 0, 34)
+                        modeCatBtn.Position = UDim2.new(0.66, 0, 0, 92)
+                        modeCatBtn.Size = UDim2.new(0.34, 0, 0, 34)
+                        refreshBtn.Position = UDim2.new(0, 0, 0, 134)
+                        refreshBtn.Size = UDim2.new(1, 0, 0, 32)
+                        Pages.teleportStats.Position = UDim2.new(0, 0, 0, 172)
+                end
+        end
+        filterCard:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutStockFilters)
+        task.defer(layoutStockFilters)
 end
 
 function Pages.locationOptions()
@@ -4295,7 +4464,7 @@ Notif.lastPageRebuild = 0
 Notif.SPawnsoundId = "rbxassetid://118199862616504"  -- the game's own T4/T5 spawn sound
 
 Notif.webhooks = {
-        discordUrl = "", telegramToken = "", telegramChatId = "",
+        discordUrl = "", telegramToken = "", telegramChatId = "", imageUrl = "",
         discordEnabled = false, telegramEnabled = false,
         lastStatus = "External delivery is off.",
 }
@@ -4309,6 +4478,26 @@ local function validTelegramConfig(token, chatId)
         if type(token) ~= "string" or not token:match("^%d+:[%w_%-]+$") then return false end
         if type(chatId) ~= "string" or chatId == "" then return false end
         return chatId:match("^%-?%d+$") ~= nil or chatId:match("^@[%w_]+$") ~= nil
+end
+local function validWebhookImage(url)
+        return type(url) == "string"
+                and #url <= 1000
+                and url:match("^https://[%w%.%-]+/.+") ~= nil
+                and not url:find("[%c%s<>]")
+end
+local function escapeHtml(value)
+        return tostring(value or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+end
+local function resolveWebhookImage(info, configuredUrl)
+        if validWebhookImage(configuredUrl) then return configuredUrl end
+        local imageId = tonumber(info and info.image)
+        if not imageId and info and type(info.entry) == "table" then
+                imageId = tonumber(info.entry.image)
+        end
+        if imageId and imageId > 0 then
+                return "https://www.roblox.com/asset/?id=" .. tostring(math.floor(imageId))
+        end
+        return nil
 end
 
 function Notif.setWebhookStatus(message, success)
@@ -4327,29 +4516,35 @@ function Notif.deliverWebhook(info, isTest)
         local tier = math.clamp(math.floor(tonumber(info and info.tier) or 0), 0, 5)
         local location = tostring(info and info.location or "Unknown location")
         local timeText = tostring(info and info.time or os.date("%H:%M:%S"))
-        local prefix = isTest and "TEST · " or ""
+        local prefix = isTest and "TEST / " or ""
+        local imageUrl = resolveWebhookImage(info, settings.imageUrl)
+        local tierColor = ({[3] = 5793266, [4] = 11141290, [5] = 16753920})[tier] or 16753920
 
         if settings.discordEnabled then
                 attempted = attempted + 1
                 if not validDiscordWebhook(settings.discordUrl) then
                         table.insert(failures, "Discord URL is missing or invalid")
                 else
-                        local payload = {
-                                allowed_mentions = {parse = {}},
-                                embeds = {{
-                                        title = prefix .. "ZENX · New vehicle spawn",
-                                        description = name,
-                                        color = 16753920,
-                                        fields = {
-                                                {name = "Tier", value = "T" .. tostring(tier), inline = true},
-                                                {name = "Location", value = location, inline = true},
-                                                {name = "Time", value = timeText, inline = true},
-                                        },
-                                        footer = {text = "ZENX · Junk Mechanics"},
-                                        timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-                                }},
+                        local embed = {
+                                author = {name = "ZENX  /  JUNKYARD INTELLIGENCE"},
+                                title = prefix .. "T" .. tostring(tier) .. " VEHICLE DETECTED",
+                                description = "**" .. name .. "**\nA new vehicle has been discovered in the live junkyard.",
+                                color = tierColor,
+                                fields = {
+                                        {name = "TIER", value = "T" .. tostring(tier), inline = true},
+                                        {name = "LOCATION", value = location, inline = true},
+                                        {name = "DETECTED", value = timeText, inline = true},
+                                },
+                                footer = {text = "ZENX  •  Junk Mechanics  •  Live Spawn Monitor"},
+                                timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
                         }
-                        local _, status, err = Utils.httpRequest("POST", settings.discordUrl, payload, false)
+                        if imageUrl then embed.image = {url = imageUrl} end
+                        local payload = {
+                                username = "ZENX | Live Alerts",
+                                allowed_mentions = {parse = {}},
+                                embeds = {embed},
+                        }
+                        local _, status = Utils.httpRequest("POST", settings.discordUrl, payload, false)
                         if status >= 200 and status < 300 then delivered = delivered + 1
                         else table.insert(failures, "Discord delivery failed (HTTP " .. tostring(status) .. ")") end
                 end
@@ -4360,15 +4555,31 @@ function Notif.deliverWebhook(info, isTest)
                 if not validTelegramConfig(settings.telegramToken, settings.telegramChatId) then
                         table.insert(failures, "Telegram bot token or chat ID is missing or invalid")
                 else
-                        local endpoint = "https://api.telegram.org/bot" .. settings.telegramToken .. "/sendMessage"
-                        local payload = {
-                                chat_id = settings.telegramChatId,
-                                text = prefix .. "ZENX · New vehicle spawn\n" .. name
-                                        .. "\nTier: T" .. tostring(tier)
-                                        .. "\nLocation: " .. location
-                                        .. "\nTime: " .. timeText,
-                                disable_web_page_preview = true,
-                        }
+                        local message = prefix .. "<b>ZENX  /  LIVE JUNKYARD ALERT</b>"
+                                .. "\n\n<b>" .. escapeHtml(name) .. "</b>"
+                                .. "\nTier: <code>T" .. tostring(tier) .. "</code>"
+                                .. "\nLocation: " .. escapeHtml(location)
+                                .. "\nDetected: <code>" .. escapeHtml(timeText) .. "</code>"
+                                .. "\n\n<i>Junk Mechanics  •  Vehicle Intelligence</i>"
+                        local endpoint
+                        local payload
+                        if imageUrl then
+                                endpoint = "https://api.telegram.org/bot" .. settings.telegramToken .. "/sendPhoto"
+                                payload = {
+                                        chat_id = settings.telegramChatId,
+                                        photo = imageUrl,
+                                        caption = message,
+                                        parse_mode = "HTML",
+                                }
+                        else
+                                endpoint = "https://api.telegram.org/bot" .. settings.telegramToken .. "/sendMessage"
+                                payload = {
+                                        chat_id = settings.telegramChatId,
+                                        text = message,
+                                        parse_mode = "HTML",
+                                        disable_web_page_preview = true,
+                                }
+                        end
                         local body, status = Utils.httpRequest("POST", endpoint, payload, false)
                         local apiOk = false
                         if status >= 200 and status < 300 and type(body) == "string" then
@@ -4412,7 +4623,7 @@ function Comp.createNotification(parent, notification)
                 Name = "NotifCard",
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 92),
+                Size = UDim2.new(1, 0, 0, 108),
                 LayoutOrder = notification.order or 0,
                 ClipsDescendants = false, -- preserve the complete rounded notification stroke
         }, parent)
@@ -4422,7 +4633,7 @@ function Comp.createNotification(parent, notification)
         if notification.image then
                 local img = Comp.mk("ImageLabel", {
                         BackgroundColor3 = Comp.T.SHOWCASE, BorderSizePixel = 0,
-                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 72, 0, 72),
+                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 88, 0, 88),
                         Image = "rbxassetid://" .. tostring(notification.image),
                         ImageColor3 = Color3.new(1, 1, 1),
                         ScaleType = Enum.ScaleType.Fit,
@@ -4431,7 +4642,7 @@ function Comp.createNotification(parent, notification)
                 else
                 local img = Comp.mk("Frame", {
                         BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 72, 0, 72),
+                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 88, 0, 88),
                 }, card)
                 Comp.corner(10, img)
                 Comp.mk("TextLabel", {
@@ -4444,15 +4655,15 @@ function Comp.createNotification(parent, notification)
         Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 94, 0, 10), Size = UDim2.new(1, -104, 0, 18),
-                Font = Enum.Font.GothamMedium,
+                Position = UDim2.new(0, 110, 0, 10), Size = UDim2.new(1, -120, 0, 18),
+                Font = Enum.Font.GothamBold,
                 Text = ("Tier %d vehicle spotted"):format(notification.tier),
                 TextColor3 = tierColor, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
         }, card)
         Comp.mk("TextLabel", {
                 Name = "Vehicle",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 94, 0, 30), Size = UDim2.new(1, -104, 0, 15),
+                Position = UDim2.new(0, 110, 0, 31), Size = UDim2.new(1, -120, 0, 17),
                 Font = Enum.Font.GothamMedium, Text = notification.name,
                 TextColor3 = Comp.T.TEXT, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
@@ -4460,7 +4671,7 @@ function Comp.createNotification(parent, notification)
         Comp.mk("TextLabel", {
                 Name = "Location",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 94, 0, 47), Size = UDim2.new(1, -104, 0, 14),
+                Position = UDim2.new(0, 110, 0, 52), Size = UDim2.new(1, -120, 0, 14),
                 Font = Enum.Font.Gotham, Text = notification.location or "?",
                 TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
@@ -4468,7 +4679,7 @@ function Comp.createNotification(parent, notification)
         Comp.mk("TextLabel", {
                 Name = "Time",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 94, 0, 63), Size = UDim2.new(1, -104, 0, 14),
+                Position = UDim2.new(0, 110, 0, 72), Size = UDim2.new(1, -120, 0, 14),
                 Font = Enum.Font.Code, Text = notification.time or "",
                 TextColor3 = Comp.T.FAINT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         }, card)
@@ -4493,6 +4704,7 @@ function Notif.push(info)
                         pcall(Notif.deliverWebhook, {
                                 name = info.entry.name, tier = info.tier,
                                 location = info.location, time = os.date("%H:%M:%S"),
+                                entry = info.entry, image = info.entry.image,
                         }, false)
                 end)
         end
@@ -4508,7 +4720,7 @@ function Notif.push(info)
                 order = Notif.count,
         })
         local viewportWidth = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize.X or 360
-        card.Size = UDim2.new(0, math.max(220, math.min(330, viewportWidth - 24)), 0, 92)
+        card.Size = UDim2.new(0, math.max(240, math.min(360, viewportWidth - 24)), 0, 108)
 
         if CONFIG.animations then
                 local sc = Comp.mk("UIScale", {Scale = 0.88}, card)
@@ -4653,15 +4865,44 @@ function Pages.buildNotifier()
         -- Optional Discord / Telegram delivery. Credentials stay in memory only
         -- and are intentionally excluded from CONFIG persistence.
         Comp.createSectionHeader(scroll, "Webhook delivery",
-                "Optional external alerts · session-only credentials; treat tokens like passwords", 10)
-        local webhookCard = Comp.createCard(scroll, 300, 11)
+                "Optional image-rich Discord embeds and Telegram photo alerts", 10)
+        local webhookCard = Comp.createCard(scroll, 390, 11)
         webhookCard.Name = "WebhookDeliveryCard"
+
+        local brandPreview = Comp.mk("Frame", {
+                Name = "WebhookBrandPreview", BackgroundColor3 = Comp.T.CARD_H,
+                BackgroundTransparency = 0.04, BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 48),
+        }, webhookCard)
+        Comp.corner(Comp.R.CONTROL, brandPreview)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, brandPreview)
+        if hasUsableLogoImageId(LOGO_IMAGE_ID) then
+                Comp.mk("ImageLabel", {
+                        Name = "WebhookBrandLogo", BackgroundTransparency = 1,
+                        Position = UDim2.fromOffset(8, 4), Size = UDim2.fromOffset(40, 40),
+                        Image = LOGO_IMAGE_ID, ScaleType = Enum.ScaleType.Fit,
+                }, brandPreview)
+        end
+        Comp.mk("TextLabel", {
+                Name = "WebhookBrandTitle", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 56, 0, 6), Size = UDim2.new(1, -64, 0, 18),
+                Font = Enum.Font.GothamBold, Text = "ZENX  /  LIVE DISPATCH",
+                TextColor3 = Comp.T.TEXT, TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, brandPreview)
+        Comp.mk("TextLabel", {
+                Name = "WebhookBrandSubtitle", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 56, 0, 25), Size = UDim2.new(1, -64, 0, 14),
+                Font = Enum.Font.GothamMedium, Text = "TIER 3–5 VEHICLE SPAWN NOTIFICATIONS",
+                TextColor3 = Comp.accent(), TextSize = 9,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, brandPreview)
 
         local function webhookLabel(text, y)
                 Comp.mk("TextLabel", {
                         BackgroundTransparency = 1, Position = UDim2.fromOffset(0, y),
-                        Size = UDim2.new(1, 0, 0, 14), Font = Enum.Font.GothamMedium,
-                        Text = text, TextColor3 = Comp.T.MUTED, TextSize = 10,
+                        Size = UDim2.new(1, 0, 0, 14), Font = Enum.Font.GothamBold,
+                        Text = text, TextColor3 = Comp.T.MUTED, TextSize = 9,
                         TextXAlignment = Enum.TextXAlignment.Left,
                 }, webhookCard)
         end
@@ -4686,28 +4927,30 @@ function Pages.buildNotifier()
                 return box
         end
 
-        webhookLabel("DISCORD WEBHOOK URL", 0)
-        local discordInput = webhookInput("discordUrl", "https://discord.com/api/webhooks/...", 16)
-        webhookLabel("TELEGRAM BOT TOKEN", 52)
-        local telegramTokenInput = webhookInput("telegramToken", "123456:bot-token", 68)
-        webhookLabel("TELEGRAM CHAT ID", 104)
-        local telegramChatInput = webhookInput("telegramChatId", "Chat ID or @channel", 120)
+        webhookLabel("DISCORD WEBHOOK URL", 56)
+        local discordInput = webhookInput("discordUrl", "https://discord.com/api/webhooks/...", 72)
+        webhookLabel("TELEGRAM BOT TOKEN", 108)
+        local telegramTokenInput = webhookInput("telegramToken", "123456:bot-token", 124)
+        webhookLabel("TELEGRAM CHAT ID", 160)
+        local telegramChatInput = webhookInput("telegramChatId", "Chat ID or @channel", 176)
+        webhookLabel("IMAGE URL  /  OPTIONAL OVERRIDE", 212)
+        local webhookImageInput = webhookInput("imageUrl", "Direct HTTPS image link (catalog image used by default)", 228)
 
         local discordToggle = Comp.mk("TextButton", {
                 Name = "DiscordDeliveryToggle", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 158), Size = UDim2.new(0.5, -5, 0, 28),
-                Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = Comp.T.MUTED,
-                Text = "Discord: OFF",
+                Position = UDim2.new(0, 0, 0, 268), Size = UDim2.new(0.5, -5, 0, 30),
+                Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Comp.T.MUTED,
+                Text = "DISCORD  /  OFF",
         }, webhookCard)
         Comp.corner(Comp.R.CONTROL, discordToggle)
         Comp.stroke(Comp.T.STROKE, 0.08, 1, discordToggle)
         local telegramToggle = Comp.mk("TextButton", {
                 Name = "TelegramDeliveryToggle", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                Position = UDim2.new(0.5, 5, 0, 158), Size = UDim2.new(0.5, -5, 0, 28),
-                Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = Comp.T.MUTED,
-                Text = "Telegram: OFF",
+                Position = UDim2.new(0.5, 5, 0, 268), Size = UDim2.new(0.5, -5, 0, 30),
+                Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Comp.T.MUTED,
+                Text = "TELEGRAM  /  OFF",
         }, webhookCard)
         Comp.corner(Comp.R.CONTROL, telegramToggle)
         Comp.stroke(Comp.T.STROKE, 0.08, 1, telegramToggle)
@@ -4715,8 +4958,8 @@ function Pages.buildNotifier()
         local function refreshWebhookControls()
                 local d = Notif.webhooks.discordEnabled == true
                 local t = Notif.webhooks.telegramEnabled == true
-                discordToggle.Text = d and "Discord: ON" or "Discord: OFF"
-                telegramToggle.Text = t and "Telegram: ON" or "Telegram: OFF"
+                discordToggle.Text = d and "DISCORD  /  ON" or "DISCORD  /  OFF"
+                telegramToggle.Text = t and "TELEGRAM  /  ON" or "TELEGRAM  /  OFF"
                 discordToggle.TextColor3 = d and Comp.T.GOOD or Comp.T.MUTED
                 telegramToggle.TextColor3 = t and Comp.T.GOOD or Comp.T.MUTED
                 discordToggle.BackgroundColor3 = d and Comp.T.SURFACE or Comp.T.CARD_H
@@ -4735,15 +4978,16 @@ function Pages.buildNotifier()
         local testWebhookButton = Comp.mk("TextButton", {
                 Name = "TestWebhook", AutoButtonColor = false,
                 BackgroundColor3 = Comp.accent(), BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 194), Size = UDim2.new(0, 126, 0, 30),
-                Font = Enum.Font.GothamMedium, Text = "SEND TEST",
+                Position = UDim2.new(0, 0, 0, 308), Size = UDim2.new(0, 132, 0, 30),
+                Font = Enum.Font.GothamBold, Text = "SEND TEST ALERT",
                 TextColor3 = Comp.T.WHITE, TextSize = 10,
         }, webhookCard)
         Comp.corner(Comp.R.CONTROL, testWebhookButton)
+        Comp.stroke(Comp.accent(), 0.10, 1, testWebhookButton)
         local webhookStatus = Comp.mk("TextLabel", {
                 Name = "WebhookStatus", BackgroundTransparency = 1,
-                Position = UDim2.new(0, 0, 0, 232), Size = UDim2.new(1, 0, 0, 32),
-                Font = Enum.Font.Gotham, Text = Notif.webhooks.lastStatus or "External delivery is off.",
+                Position = UDim2.new(0, 0, 0, 346), Size = UDim2.new(1, 0, 0, 30),
+                Font = Enum.Font.GothamMedium, Text = Notif.webhooks.lastStatus or "External delivery is off.",
                 TextColor3 = Comp.T.MUTED, TextSize = 10, TextWrapped = true,
                 TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
         }, webhookCard)
@@ -4753,15 +4997,17 @@ function Pages.buildNotifier()
                 Notif.webhooks.discordUrl = tostring(discordInput.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
                 Notif.webhooks.telegramToken = tostring(telegramTokenInput.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
                 Notif.webhooks.telegramChatId = tostring(telegramChatInput.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                Notif.webhooks.imageUrl = tostring(webhookImageInput.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
         end
         testWebhookButton.Activated:Connect(function()
                 syncWebhookInputs()
-                webhookStatus.Text = "Sending test notification..."
+                webhookStatus.Text = "Preparing rich test notification..."
                 webhookStatus.TextColor3 = Comp.T.MUTED
                 task.spawn(function()
                         local ok, message = Notif.deliverWebhook({
                                 name = "ZENX test notification", tier = 5,
                                 location = "Webhook test", time = os.date("%H:%M:%S"),
+                                image = Cat.LIST[1] and Cat.LIST[1].image,
                         }, true)
                         Main.toast(message, ok and "success" or "error")
                 end)
@@ -4821,12 +5067,19 @@ ServerFinder.servers = ServerFinder.servers or {}
 ServerFinder.loading = false
 ServerFinder.lastFetch = ServerFinder.lastFetch or 0
 ServerFinder.maxPages = 5
-ServerFinder.minPlayers = 1
+ServerFinder.minPlayers = 0
+ServerFinder.maxPlayersAllowed = 1
 ServerFinder.skipCurrent = true
+ServerFinder.autoEnabled = false
+ServerFinder.autoThread = nil
+ServerFinder.lastError = nil
+ServerFinder.pending = false
+ServerFinder.pendingServerId = nil
+ServerFinder.pendingJobId = nil
 
-function ServerFinder.refresh()
+function ServerFinder.refresh(force)
         if ServerFinder.loading then return nil, "A server scan is already running" end
-        if ServerFinder.lastFetch > 0 and os.clock() - ServerFinder.lastFetch < 8 then
+        if not force and ServerFinder.lastFetch > 0 and os.clock() - ServerFinder.lastFetch < 8 then
                 return ServerFinder.servers, "Please wait a few seconds before refreshing again"
         end
 
@@ -4863,6 +5116,7 @@ function ServerFinder.refresh()
                                         if id and playing and maximum and maximum > 0 then
                                                 local isCurrent = id == game.JobId
                                                 if playing < maximum and playing >= ServerFinder.minPlayers
+                                                        and playing <= ServerFinder.maxPlayersAllowed
                                                         and (not ServerFinder.skipCurrent or not isCurrent) then
                                                         table.insert(collected, {
                                                                 id = id, playing = playing, maxPlayers = maximum,
@@ -4902,11 +5156,110 @@ function ServerFinder.join(server)
                 return false, "Invalid server selection"
         end
         if server.id == game.JobId then return false, "You are already in that server" end
+        if ServerFinder.pending then return false, "A teleport is already pending" end
+
+        -- TeleportToPlaceInstance is deprecated, but it remains the documented
+        -- client-side method for joining a known public JobId. TeleportAsync is
+        -- server-only and cannot be substituted from this client-only script.
+        ServerFinder.pending = true
+        ServerFinder.pendingServerId = server.id
+        ServerFinder.pendingJobId = game.JobId
+        ServerFinder.lastError = nil
+
         local ok, err = pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, server.id, LocalPlayer)
         end)
-        if not ok then return false, tostring(err) end
-        return true, "Teleport request sent"
+        if not ok then
+                ServerFinder.pending = false
+                ServerFinder.pendingServerId = nil
+                ServerFinder.lastError = "Teleport call rejected: " .. tostring(err)
+                return false, ServerFinder.lastError
+        end
+
+        -- A successful pcall only means the request was issued. Roblox can
+        -- still reject it asynchronously through TeleportInitFailed.
+        schedule(35, function()
+                if ServerFinder.pending
+                        and ServerFinder.pendingServerId == server.id
+                        and ServerFinder.pendingJobId == game.JobId then
+                        ServerFinder.pending = false
+                        ServerFinder.pendingServerId = nil
+                        ServerFinder.lastError = "No teleport transition was detected. The server may have closed, filled, or stopped accepting joins. Scan again and choose another public server."
+                        if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
+                                Pages.serverStatusLabel.Text = ServerFinder.lastError
+                                Pages.serverStatusLabel.TextColor3 = Comp.T.WARN
+                        end
+                        Main.toast("Teleport did not complete. Try another server.", "error")
+                end
+        end)
+        return true, "Teleport initiated · waiting for Roblox"
+end
+
+function ServerFinder.setAuto(enabled)
+        enabled = enabled == true
+        if enabled == ServerFinder.autoEnabled then return end
+        ServerFinder.autoEnabled = enabled
+        if not enabled then
+                if ServerFinder.autoThread then
+                        pcall(task.cancel, ServerFinder.autoThread)
+                        ServerFinder.autoThread = nil
+                end
+                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
+                        Pages.serverStatusLabel.Text = "Auto hop stopped."
+                        Pages.serverStatusLabel.TextColor3 = Comp.T.MUTED
+                end
+                if Pages.updateServerAutoButton then Pages.updateServerAutoButton() end
+                return
+        end
+
+        if Pages.updateServerAutoButton then Pages.updateServerAutoButton() end
+        ServerFinder.autoThread = task.spawn(function()
+                while alive and ServerFinder.autoEnabled do
+                        local currentCount = #Players:GetPlayers()
+                        local targetLimit = math.clamp(math.floor(tonumber(ServerFinder.maxPlayersAllowed) or 1), 0, 100)
+                        if currentCount <= targetLimit then
+                                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
+                                        Pages.serverStatusLabel.Text = ("Target met · current server %d / max %d players"):format(currentCount, targetLimit)
+                                        Pages.serverStatusLabel.TextColor3 = Comp.T.GOOD
+                                end
+                                task.wait(5)
+                        else
+                                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
+                                        Pages.serverStatusLabel.Text = ("Finding a public server with %d or fewer players..."):format(targetLimit)
+                                        Pages.serverStatusLabel.TextColor3 = Comp.T.MUTED
+                                end
+                                local servers, err = ServerFinder.refresh(true)
+                                if servers and #servers > 0 then
+                                        local target = servers[1]
+                                        if target.playing < currentCount then
+                                                local ok, message = ServerFinder.join(target)
+                                                if ok then
+                                                        ServerFinder.autoEnabled = false
+                                                        if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
+                                                                Pages.serverStatusLabel.Text = ("Teleport requested · target %d/%d players"):format(target.playing, target.maxPlayers)
+                                                                Pages.serverStatusLabel.TextColor3 = Comp.T.GOOD
+                                                        end
+                                                        Main.toast("Auto hop: " .. message, "success")
+                                                        break
+                                                else
+                                                        ServerFinder.lastError = message
+                                                end
+                                        else
+                                                ServerFinder.lastError = "No result has fewer players than this server"
+                                        end
+                                else
+                                        ServerFinder.lastError = err or "No matching servers found"
+                                end
+                                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
+                                        Pages.serverStatusLabel.Text = tostring(ServerFinder.lastError or "No target yet") .. " · retrying"
+                                        Pages.serverStatusLabel.TextColor3 = Comp.T.WARN
+                                end
+                                task.wait(12)
+                        end
+                end
+                ServerFinder.autoThread = nil
+                if Pages.updateServerAutoButton then Pages.updateServerAutoButton() end
+        end)
 end
 
 function Pages.buildServer()
@@ -4916,55 +5269,112 @@ function Pages.buildServer()
         end
 
         Comp.createSectionHeader(scroll, "Public server finder",
-                "Find low-population public servers for this experience", 1)
+                "Choose a population limit and hop to a lower-population public server", 1)
 
-        local actionCard = Comp.createCard(scroll, 60, 2)
+        local actionCard = Comp.createCard(scroll, 124, 2)
         actionCard.Name = "ServerFinderActions"
+        Comp.mk("TextLabel", {
+                Name = "ThresholdLabel", BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0.68, -8, 0, 28),
+                Font = Enum.Font.GothamMedium, Text = "Max players in target server",
+                TextColor3 = Comp.T.TEXT, TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+        }, actionCard)
+        local maxBox = Comp.mk("TextBox", {
+                Name = "MaxPlayersAllowed", BackgroundColor3 = Comp.T.CARD_H,
+                BorderSizePixel = 0, Position = UDim2.new(0.70, 0, 0, 0),
+                Size = UDim2.new(0.30, 0, 0, 28),
+                Font = Enum.Font.GothamBold, Text = tostring(ServerFinder.maxPlayersAllowed),
+                PlaceholderText = "0–100", TextColor3 = Comp.T.TEXT, TextSize = 12,
+                ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Center,
+        }, actionCard)
+        Comp.corner(Comp.R.CONTROL, maxBox)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, maxBox)
+        maxBox.FocusLost:Connect(function()
+                local value = tonumber(maxBox.Text)
+                if not value then value = 1 end
+                value = math.clamp(math.floor(value), 0, 100)
+                ServerFinder.maxPlayersAllowed = value
+                maxBox.Text = tostring(value)
+                ServerFinder.lastFetch = 0
+                ServerFinder.servers = {}
+                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
+                        Pages.serverStatusLabel.Text = ("Target server limit: %d players · current server: %d"):format(value, #Players:GetPlayers())
+                end
+        end)
+
         local refreshButton = Comp.mk("TextButton", {
                 Name = "RefreshServers", AutoButtonColor = false,
                 BackgroundColor3 = Comp.accent(), BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0.5, -5, 0, 34),
-                Font = Enum.Font.GothamMedium, Text = ServerFinder.loading and "SCANNING..." or "REFRESH LIST",
-                TextColor3 = Comp.T.WHITE, TextSize = 11,
+                Position = UDim2.new(0, 0, 0, 38), Size = UDim2.new(0.5, -5, 0, 32),
+                Font = Enum.Font.GothamBold, Text = ServerFinder.loading and "SCANNING..." or "SCAN PUBLIC SERVERS",
+                TextColor3 = Comp.T.WHITE, TextSize = 10,
                 Active = not ServerFinder.loading,
         }, actionCard)
         Comp.corner(Comp.R.CONTROL, refreshButton)
         local joinLowest = Comp.mk("TextButton", {
                 Name = "JoinLowest", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 0, 34),
-                Font = Enum.Font.GothamMedium, Text = "JOIN LOWEST",
-                TextColor3 = Comp.T.TEXT, TextSize = 11,
+                Position = UDim2.new(0.5, 5, 0, 38), Size = UDim2.new(0.5, -5, 0, 32),
+                Font = Enum.Font.GothamBold, Text = "HOP TO LOWEST",
+                TextColor3 = Comp.T.TEXT, TextSize = 10,
                 Active = #ServerFinder.servers > 0,
         }, actionCard)
         Comp.corner(Comp.R.CONTROL, joinLowest)
         Comp.stroke(Comp.T.STROKE, 0.08, 1, joinLowest)
 
-        local statusCard = Comp.createCard(scroll, 54, 3)
+        local autoButton = Comp.mk("TextButton", {
+                Name = "AutoHop", AutoButtonColor = false,
+                BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
+                Position = UDim2.new(0, 0, 0, 78), Size = UDim2.new(1, 0, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = ServerFinder.autoEnabled and "AUTO HOP  /  ON" or "AUTO HOP  /  OFF",
+                TextColor3 = ServerFinder.autoEnabled and Comp.T.GOOD or Comp.T.MUTED,
+                TextSize = 10,
+        }, actionCard)
+        Comp.corner(Comp.R.CONTROL, autoButton)
+        Comp.stroke(Comp.T.STROKE, 0.08, 1, autoButton)
+        Pages.serverAutoButton = autoButton
+        Pages.updateServerAutoButton = function()
+                if not autoButton.Parent then return end
+                autoButton.Text = ServerFinder.autoEnabled and "AUTO HOP  /  ON" or "AUTO HOP  /  OFF"
+                autoButton.TextColor3 = ServerFinder.autoEnabled and Comp.T.GOOD or Comp.T.MUTED
+                autoButton.BackgroundColor3 = ServerFinder.autoEnabled and Comp.T.SURFACE or Comp.T.CARD_H
+        end
+        autoButton.Activated:Connect(function()
+                ServerFinder.setAuto(not ServerFinder.autoEnabled)
+        end)
+
+        local statusCard = Comp.createCard(scroll, 62, 3)
         statusCard.Name = "ServerFinderStatus"
-        local statusText = ServerFinder.loading and "Scanning public servers..."
+        local currentCount = #Players:GetPlayers()
+        local statusText = ServerFinder.pending and "Teleport initiated · waiting for Roblox..."
+                or (ServerFinder.loading and "Scanning public servers..."
                 or (#ServerFinder.servers > 0 and (tostring(#ServerFinder.servers) .. " matching servers cached")
-                or "Tap Refresh List to scan public servers")
+                or ("Current server: " .. tostring(currentCount) .. " players · target: " .. tostring(ServerFinder.maxPlayersAllowed))))
         if ServerFinder.lastError then statusText = ServerFinder.lastError end
-        Comp.mk("TextLabel", {
+        local statusLabel = Comp.mk("TextLabel", {
                 Name = "ServerStatus", BackgroundTransparency = 1,
-                Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamMedium,
+                Size = UDim2.new(1, 0, 0, 24), Font = Enum.Font.GothamMedium,
                 Text = statusText, TextColor3 = ServerFinder.lastError and Comp.T.WARN or Comp.T.MUTED,
                 TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
         }, statusCard)
+        Pages.serverStatusLabel = statusLabel
         Comp.mk("TextLabel", {
                 Name = "ServerFinderNote", BackgroundTransparency = 1,
-                Position = UDim2.new(0, 0, 0, 22), Size = UDim2.new(1, 0, 0, 14),
-                Font = Enum.Font.Gotham, Text = "Sorted by player count · current server excluded",
+                Position = UDim2.new(0, 0, 0, 28), Size = UDim2.new(1, 0, 0, 14),
+                Font = Enum.Font.Gotham, Text = "Public servers only · current server excluded · auto hop stops after a teleport request",
                 TextColor3 = Comp.T.FAINT, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
         }, statusCard)
 
-        Comp.createSectionHeader(scroll, "Lowest population", "Join one of the least populated available servers", 4)
+        Comp.createSectionHeader(scroll, "Matching servers",
+                "Sorted from lowest to highest population", 4)
         if #ServerFinder.servers == 0 then
                 local empty = Comp.createCard(scroll, 70, 5)
                 Comp.mk("TextLabel", {
                         BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0),
-                        Font = Enum.Font.Gotham, Text = "No server results yet. Refresh the list to begin.",
+                        Font = Enum.Font.Gotham, Text = "No server results yet. Scan public servers to begin.",
                         TextColor3 = Comp.T.MUTED, TextSize = 11, TextWrapped = true,
                         TextXAlignment = Enum.TextXAlignment.Center,
                 }, empty)
@@ -4996,7 +5406,7 @@ function Pages.buildServer()
                                 Name = "JoinServer", AutoButtonColor = false,
                                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
                                 AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
-                                Size = UDim2.fromOffset(70, 32), Font = Enum.Font.GothamMedium,
+                                Size = UDim2.fromOffset(70, 32), Font = Enum.Font.GothamBold,
                                 Text = "JOIN", TextColor3 = Comp.T.TEXT, TextSize = 10,
                         }, row)
                         Comp.corner(Comp.R.CONTROL, joinButton)
@@ -5011,20 +5421,24 @@ function Pages.buildServer()
         refreshButton.Activated:Connect(function()
                 if ServerFinder.loading then return end
                 ServerFinder.lastError = nil
-                if statusCard:FindFirstChild("ServerStatus") then
-                        statusCard.ServerStatus.Text = "Scanning public servers..."
-                        statusCard.ServerStatus.TextColor3 = Comp.T.MUTED
+                if statusLabel and statusLabel.Parent then
+                        statusLabel.Text = "Scanning public servers..."
+                        statusLabel.TextColor3 = Comp.T.MUTED
                 end
                 task.spawn(function()
                         local servers, err = ServerFinder.refresh()
                         ServerFinder.lastError = err
                         if Shell.activePage == "server" and alive then pcall(Pages.buildServer) end
                         if err then Main.toast(err, "error")
-                        else Main.toast(tostring(#(servers or {})) .. " public servers loaded", "success") end
+                        else Main.toast(tostring(#(servers or {})) .. " matching public servers loaded", "success") end
                 end)
         end)
         joinLowest.Activated:Connect(function()
                 local target = ServerFinder.servers[1]
+                if not target then
+                        Main.toast("Scan for matching public servers first", "info")
+                        return
+                end
                 local ok, message = ServerFinder.join(target)
                 Main.toast(message, ok and "success" or "error")
         end)
@@ -5225,6 +5639,23 @@ end
 
 --]] EVENT WIRING (all tracked, event-driven) ----------------------------------------
 function Main.bindEvents()
+        -- Roblox may reject a teleport after the initial API call returns.
+        bind(TeleportService.TeleportInitFailed:Connect(function(player, result, errorMessage, targetPlaceId)
+                if player ~= LocalPlayer then return end
+                ServerFinder.pending = false
+                ServerFinder.pendingServerId = nil
+                local resultName = tostring(result)
+                pcall(function() resultName = result.Name end)
+                local detail = tostring(errorMessage or "No error details supplied")
+                ServerFinder.lastError = ("Teleport failed (%s): %s"):format(resultName, detail)
+                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
+                        Pages.serverStatusLabel.Text = ServerFinder.lastError
+                        Pages.serverStatusLabel.TextColor3 = Comp.T.WARN
+                end
+                Main.toast(ServerFinder.lastError, "error")
+                warn("[ZENX] " .. ServerFinder.lastError .. " · PlaceId " .. tostring(targetPlaceId))
+        end))
+
         -- live junkyard vehicles: the game's own tag lifecycle
         bind(CollectionService:GetInstanceAddedSignal("JunkVehicle"):Connect(function(model)
                 schedule(0.4, function()
@@ -5390,6 +5821,11 @@ end
 
 --]] CLEANUP ----------------------------------------------------------------------------
 local function cleanup()
+        ServerFinder.autoEnabled = false
+        if ServerFinder.autoThread then
+                pcall(task.cancel, ServerFinder.autoThread)
+                ServerFinder.autoThread = nil
+        end
         if not alive then return end
         alive = false
         LOOPS_STOP = true
