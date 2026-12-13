@@ -2207,7 +2207,13 @@ local function getSafeShellBounds(viewport)
         local topSafe = math.clamp(math.floor(viewport.Y * 0.13), 48, 82)
         local bottomSafe = math.clamp(math.floor(viewport.Y * 0.025), 10, 18)
         local usableHeight = math.max(200, viewport.Y - topSafe - bottomSafe)
-        local height = math.min(900, math.max(200, usableHeight * 0.92))
+        -- Use nearly all available vertical space, while keeping the window's
+        -- height tied to its width on tall screens. On short/landscape screens
+        -- the viewport remains the hard limit so the UI is never clipped.
+        local width = math.min(620, math.max(280, viewport.X - 32))
+        local proportionalHeight = width * 1.80
+        local height = math.min(900, usableHeight * 0.97, proportionalHeight)
+        height = math.max(math.min(200, usableHeight), height)
         local centerY = topSafe + (viewport.Y - topSafe - bottomSafe) * 0.5
         return height, centerY
 end
@@ -4797,7 +4803,7 @@ end
 ServerFinder.servers = ServerFinder.servers or {}
 ServerFinder.loading = false
 ServerFinder.lastFetch = ServerFinder.lastFetch or 0
-ServerFinder.maxPages = 5
+ServerFinder.maxPages = 10
 ServerFinder.minPlayers = 0
 ServerFinder.maxPlayersAllowed = 20
 ServerFinder.skipCurrent = true
@@ -4806,10 +4812,58 @@ ServerFinder.pendingTarget = nil
 ServerFinder.autoEnabled = false
 ServerFinder.autoThread = nil
 ServerFinder.lastError = nil
+ServerFinder.teleporting = false
+ServerFinder.requestRetries = 3
+ServerFinder.requestDelay = 0.25
+
+local function serverFinderStatus(message, isError)
+        ServerFinder.lastError = isError and tostring(message) or nil
+        local label = Pages.serverStatusLabel
+        if label and label.Parent then
+                label.Text = tostring(message)
+                label.TextColor3 = isError and Comp.T.WARN or Comp.T.MUTED
+        end
+end
+
+local function fetchServerPage(url)
+        local lastMessage = "Unknown request error"
+        for attempt = 1, ServerFinder.requestRetries do
+                local body, status, responseOrError = Utils.httpRequest("GET", url, nil, true)
+                status = tonumber(status) or 0
+
+                if type(body) == "string" and status >= 200 and status < 300 then
+                        local decodeOK, decoded = pcall(HttpService.JSONDecode, HttpService, body)
+                        if decodeOK and type(decoded) == "table" and type(decoded.data) == "table" then
+                                return decoded
+                        end
+                        lastMessage = "Roblox returned malformed server data"
+                else
+                        local detail = responseOrError
+                        if type(detail) == "table" then
+                                detail = detail.StatusMessage or detail.statusMessage
+                                        or detail.Body or detail.body
+                        end
+                        lastMessage = ("HTTP %d%s"):format(
+                                status,
+                                detail and (": " .. tostring(detail):sub(1, 180)) or ""
+                        )
+                end
+
+                -- Retry rate limits and transient service failures instead of
+                -- immediately aborting the entire scan.
+                if attempt < ServerFinder.requestRetries then
+                        task.wait(0.45 * attempt)
+                end
+        end
+        error("Server list request failed after retries (" .. lastMessage .. ")")
+end
 
 function ServerFinder.refresh(force)
-        if ServerFinder.loading then return nil, "A server scan is already running" end
-        if not force and ServerFinder.lastFetch > 0 and os.clock() - ServerFinder.lastFetch < 8 then
+        if ServerFinder.loading then
+                return nil, "A server scan is already running"
+        end
+        if not force and ServerFinder.lastFetch > 0
+                and os.clock() - ServerFinder.lastFetch < 8 then
                 return ServerFinder.servers, "Please wait a few seconds before refreshing again"
         end
 
@@ -4817,39 +4871,37 @@ function ServerFinder.refresh(force)
         ServerFinder.lastFetch = os.clock()
 
         local okScan, collectedOrError = pcall(function()
-                local collected, cursor = {}, nil
-                for _ = 1, ServerFinder.maxPages do
-                        local url = string.format(
-                                "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
-                                game.PlaceId
-                        )
+                local collected, seenIds, cursor = {}, {}, nil
+                local pageCount = math.clamp(math.floor(tonumber(ServerFinder.maxPages) or 10), 1, 20)
+                local playerLimit = math.clamp(
+                        math.floor(tonumber(ServerFinder.maxPlayersAllowed) or 20), 0, 100
+                )
+
+                for pageIndex = 1, pageCount do
+                        local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true")
+                                :format(game.PlaceId)
                         if cursor and cursor ~= "" then
                                 url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
                         end
 
-                        local body, status, err = Utils.httpRequest("GET", url, nil, true)
-                        if type(body) ~= "string" or status < 200 or status >= 300 then
-                                error("Server list request failed (HTTP " .. tostring(status) .. ")"
-                                        .. (err and (": " .. tostring(err)) or ""))
-                        end
-
-                        local data = HttpService:JSONDecode(body)
-                        if type(data) ~= "table" or type(data.data) ~= "table" then
-                                error("Roblox returned an invalid server-list response")
-                        end
-
+                        local data = fetchServerPage(url)
                         for _, server in ipairs(data.data) do
                                 if type(server) == "table" then
+                                        local id = type(server.id) == "string" and server.id or nil
                                         local playing = tonumber(server.playing)
                                         local maximum = tonumber(server.maxPlayers)
-                                        local id = type(server.id) == "string" and server.id or nil
-                                        if id and playing and maximum and maximum > 0 then
+                                        if id and id ~= "" and not seenIds[id]
+                                                and playing and maximum and maximum > 0
+                                                and playing >= 0 and playing < maximum then
+                                                seenIds[id] = true
                                                 local isCurrent = id == game.JobId
-                                                if playing < maximum and playing >= ServerFinder.minPlayers
-                                                        and playing <= ServerFinder.maxPlayersAllowed
+                                                if playing >= ServerFinder.minPlayers
+                                                        and playing <= playerLimit
                                                         and (not ServerFinder.skipCurrent or not isCurrent) then
                                                         table.insert(collected, {
-                                                                id = id, playing = playing, maxPlayers = maximum,
+                                                                id = id,
+                                                                playing = math.floor(playing),
+                                                                maxPlayers = math.floor(maximum),
                                                         })
                                                 end
                                         end
@@ -4857,15 +4909,24 @@ function ServerFinder.refresh(force)
                         end
 
                         cursor = data.nextPageCursor
-                        if not cursor or cursor == "" then break end
+                        if type(cursor) ~= "string" or cursor == "" then
+                                break
+                        end
+                        if pageIndex < pageCount then
+                                task.wait(ServerFinder.requestDelay)
+                        end
                 end
 
                 table.sort(collected, function(a, b)
                         if a.playing ~= b.playing then
-                                if ServerFinder.sortMode == "highest" then return a.playing > b.playing end
+                                if ServerFinder.sortMode == "highest" then
+                                        return a.playing > b.playing
+                                end
                                 return a.playing < b.playing
                         end
-                        if a.maxPlayers ~= b.maxPlayers then return a.maxPlayers < b.maxPlayers end
+                        if a.maxPlayers ~= b.maxPlayers then
+                                return a.maxPlayers < b.maxPlayers
+                        end
                         return a.id < b.id
                 end)
                 return collected
@@ -4874,10 +4935,12 @@ function ServerFinder.refresh(force)
         ServerFinder.loading = false
         if not okScan then
                 local message = "Server scan failed: " .. tostring(collectedOrError)
+                ServerFinder.lastError = message
                 return nil, message
         end
 
         ServerFinder.servers = collectedOrError
+        ServerFinder.lastError = nil
         if #ServerFinder.servers == 0 then
                 return ServerFinder.servers, "No matching public servers were found"
         end
@@ -4888,25 +4951,43 @@ function ServerFinder.join(server)
         if type(server) ~= "table" or type(server.id) ~= "string" or server.id == "" then
                 return false, "Invalid server selection"
         end
-        if server.id == game.JobId then return false, "You are already in that server" end
-        if not LocalPlayer or not LocalPlayer.Parent then return false, "Local player is not ready" end
-        if ServerFinder.teleporting then return false, "A teleport is already in progress" end
+        if server.id == game.JobId then
+                return false, "You are already in that server"
+        end
+        if not LocalPlayer or not LocalPlayer.Parent then
+                return false, "Local player is not ready"
+        end
+        if ServerFinder.teleporting then
+                return false, "A teleport is already in progress"
+        end
+        if not game:IsLoaded() then
+                return false, "Roblox is still loading this session"
+        end
 
         ServerFinder.teleporting = true
         ServerFinder.pendingTarget = server.id
         ServerFinder.lastError = nil
+        server.playing = tonumber(server.playing) or 0
+        server.maxPlayers = tonumber(server.maxPlayers) or 0
+
         local ok, err = pcall(function()
-                TeleportService:TeleportToPlaceInstance(game.PlaceId, server.id, LocalPlayer)
+                TeleportService:TeleportToPlaceInstance(
+                        game.PlaceId, server.id, LocalPlayer
+                )
         end)
+
         if not ok then
                 ServerFinder.teleporting = false
                 ServerFinder.pendingTarget = nil
-                ServerFinder.lastError = tostring(err)
-                return false, "Teleport request failed: " .. tostring(err)
+                local message = "Teleport request failed: " .. tostring(err)
+                ServerFinder.lastError = message
+                return false, message
         end
+
         if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                Pages.serverStatusLabel.Text = ("Connecting to selected server · %d/%d players"):format(
-                        tonumber(server.playing) or 0, tonumber(server.maxPlayers) or 0)
+                Pages.serverStatusLabel.Text = ("Connecting · %d/%d players"):format(
+                        server.playing, server.maxPlayers
+                )
                 Pages.serverStatusLabel.TextColor3 = Comp.T.GOOD
         end
         return true, "Teleport started. Waiting for Roblox..."
@@ -4914,18 +4995,24 @@ end
 
 if not ServerFinder.teleportFailureBound then
         ServerFinder.teleportFailureBound = true
-        bind(TeleportService.TeleportInitFailed:Connect(function(player, result, errorMessage, placeId)
+        bind(TeleportService.TeleportInitFailed:Connect(function(
+                player, result, errorMessage, placeId
+        )
                 if player ~= LocalPlayer then return end
+                if placeId and placeId ~= game.PlaceId then return end
+
                 ServerFinder.teleporting = false
                 ServerFinder.pendingTarget = nil
                 local detail = tostring(errorMessage or result or "Unknown teleport error")
-                ServerFinder.lastError = "Teleport failed: " .. detail
+                local message = "Teleport failed: " .. detail
+                ServerFinder.lastError = message
+
                 if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                        Pages.serverStatusLabel.Text = ServerFinder.lastError
+                        Pages.serverStatusLabel.Text = message
                         Pages.serverStatusLabel.TextColor3 = Comp.T.WARN
                 end
                 if alive and Main and type(Main.toast) == "function" then
-                        Main.toast(ServerFinder.lastError, "error")
+                        Main.toast(message, "error")
                 end
         end))
 end
@@ -4934,15 +5021,13 @@ function ServerFinder.setAuto(enabled)
         enabled = enabled == true
         if enabled == ServerFinder.autoEnabled then return end
         ServerFinder.autoEnabled = enabled
+
         if not enabled then
                 if ServerFinder.autoThread then
                         pcall(task.cancel, ServerFinder.autoThread)
                         ServerFinder.autoThread = nil
                 end
-                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                        Pages.serverStatusLabel.Text = "Auto hop stopped."
-                        Pages.serverStatusLabel.TextColor3 = Comp.T.MUTED
-                end
+                serverFinderStatus("Auto hop stopped.", false)
                 if Pages.updateServerAutoButton then Pages.updateServerAutoButton() end
                 return
         end
@@ -4950,48 +5035,71 @@ function ServerFinder.setAuto(enabled)
         if Pages.updateServerAutoButton then Pages.updateServerAutoButton() end
         ServerFinder.autoThread = task.spawn(function()
                 while alive and ServerFinder.autoEnabled do
-                        local currentCount = #Players:GetPlayers()
-                        local targetLimit = math.clamp(math.floor(tonumber(ServerFinder.maxPlayersAllowed) or 1), 0, 100)
-                        if currentCount <= targetLimit then
-                                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                                        Pages.serverStatusLabel.Text = ("Target met · current server %d / max %d players"):format(currentCount, targetLimit)
-                                        Pages.serverStatusLabel.TextColor3 = Comp.T.GOOD
-                                end
-                                task.wait(5)
+                        if ServerFinder.teleporting then
+                                task.wait(2)
                         else
-                                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                                        Pages.serverStatusLabel.Text = ("Finding a public server with %d or fewer players..."):format(targetLimit)
-                                        Pages.serverStatusLabel.TextColor3 = Comp.T.MUTED
-                                end
-                                local servers, err = ServerFinder.refresh(true)
-                                if servers and #servers > 0 then
-                                        local target = servers[1]
-                                        if target.playing < currentCount then
-                                                local ok, message = ServerFinder.join(target)
-                                                if ok then
-                                                        ServerFinder.autoEnabled = false
-                                                        if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                                                                Pages.serverStatusLabel.Text = ("Teleport requested · target %d/%d players"):format(target.playing, target.maxPlayers)
-                                                                Pages.serverStatusLabel.TextColor3 = Comp.T.GOOD
+                                local currentCount = #Players:GetPlayers()
+                                local targetLimit = math.clamp(
+                                        math.floor(tonumber(ServerFinder.maxPlayersAllowed) or 20), 0, 100
+                                )
+
+                                if currentCount <= targetLimit then
+                                        serverFinderStatus(
+                                                ("Current server has %d players (limit %d). Waiting..."):format(
+                                                        currentCount, targetLimit
+                                                ), false
+                                        )
+                                        task.wait(8)
+                                else
+                                        serverFinderStatus(
+                                                ("Searching for a public server with %d or fewer players..."):format(
+                                                        targetLimit
+                                                ), false
+                                        )
+
+                                        local servers, err = ServerFinder.refresh(true)
+                                        if servers and #servers > 0 then
+                                                local target
+                                                for _, candidate in ipairs(servers) do
+                                                        if candidate.id ~= game.JobId
+                                                                and candidate.playing < currentCount then
+                                                                target = candidate
+                                                                break
                                                         end
-                                                        Main.toast("Auto hop: " .. message, "success")
-                                                        break
+                                                end
+
+                                                if target then
+                                                        local joined, message = ServerFinder.join(target)
+                                                        if joined then
+                                                                ServerFinder.autoEnabled = false
+                                                                if Pages.updateServerAutoButton then
+                                                                        Pages.updateServerAutoButton()
+                                                                end
+                                                                serverFinderStatus(
+                                                                        ("Teleport requested · target %d/%d players"):format(
+                                                                                target.playing, target.maxPlayers
+                                                                        ), false
+                                                                )
+                                                                if Main and Main.toast then
+                                                                        Main.toast("Auto hop: " .. message, "success")
+                                                                end
+                                                                break
+                                                        else
+                                                                serverFinderStatus(message, true)
+                                                        end
                                                 else
-                                                        ServerFinder.lastError = message
+                                                        serverFinderStatus(
+                                                                "No matching server has fewer players than this server.", true
+                                                        )
                                                 end
                                         else
-                                                ServerFinder.lastError = "No result has fewer players than this server"
+                                                serverFinderStatus(err or "No matching public servers found.", true)
                                         end
-                                else
-                                        ServerFinder.lastError = err or "No matching servers found"
+                                        task.wait(12)
                                 end
-                                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                                        Pages.serverStatusLabel.Text = tostring(ServerFinder.lastError or "No target yet") .. " · retrying"
-                                        Pages.serverStatusLabel.TextColor3 = Comp.T.WARN
-                                end
-                                task.wait(12)
                         end
                 end
+
                 ServerFinder.autoThread = nil
                 if Pages.updateServerAutoButton then Pages.updateServerAutoButton() end
         end)
@@ -5027,12 +5135,13 @@ function Pages.buildServer()
         Comp.stroke(Comp.T.STROKE, 0.08, 1, maxBox)
         maxBox.FocusLost:Connect(function()
                 local value = tonumber(maxBox.Text)
-                if not value then value = 20 end
+                if not value or value ~= value then value = 20 end
                 value = math.clamp(math.floor(value), 0, 100)
                 ServerFinder.maxPlayersAllowed = value
                 maxBox.Text = tostring(value)
                 ServerFinder.lastFetch = 0
                 ServerFinder.servers = {}
+                ServerFinder.lastError = nil
                 if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
                         Pages.serverStatusLabel.Text = ("Target server limit: %d players · current server: %d"):format(value, #Players:GetPlayers())
                 end
