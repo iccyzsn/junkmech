@@ -1,3 +1,90 @@
+--[=[
+================================================================================
+ ZENX — PREMIUM VEHICLE INTELLIGENCE  ·  v2.13.0
+ Game: [UPD] Junk Mechanics · PlaceId 70435795041539
+================================================================================
+ SINGLE-FILE EXECUTOR SCRIPT (client-side only, authorized game interfaces).
+
+ WHAT IS REAL DATA vs WHAT IS NOT ACCESSIBLE (read this first):
+ - Player money / net worth / owned vehicles / owned garages / playtime /
+   XP / cars sold  -> read from the game's OWN replicated player profile
+   (ReplicaService "ReplicaClient" profile replica) exactly like the game's
+   own HUD does. 100% server-authoritative, replicated to the client.
+ - Net worth is computed with the game's own Analytics.Networth module
+   (sources: Cash / Trade Tokens / Vehicles / Garages) — identical numbers
+   to the in-game "Networth" frame.
+ - Live junkyard vehicles are discovered via the game's own CollectionService
+   tag "JunkVehicle" with attributes VehicleName / JunkTier / JunkPrice /
+   Grade / JunkSpawnId / JunkSpawnedAt — the same contract the game's
+   JunkSpawn controller uses. Junkyard names come from the game's own
+   Junkyards module (Roadside / Industrial / Regional / Elite Junkyard).
+ - Vehicle catalog (74 cars, tiers 1-5, prices, image ids) mirrors the
+   game's own ReplicatedStorage.Shared.Data.Vehicles.Data module.
+ - Spawn notifications are driven by CollectionService events (no polling,
+   no fabricated chat reading): the game itself sets AnnounceInChat for
+   tiers 1-5; we surface tiers 3-5 as styled cards, deduped by JunkSpawnId.
+
+ NOT ACCESSIBLE TO ANY CLIENT SCRIPT (displayed as UNAVAILABLE, never faked):
+ - Lifetime totals money earned / spent (server analytics only)
+ - Total cars purchased (lifetime) — only CarsSold is replicated in Stats
+ - Properties owned (no replicated source; this game has no property system)
+ - Historical net worth % change before this session (no historical series)
+
+ TELEPORTS use the same movement the game allows for the local character
+ (PivotTo + velocity zeroing) to stand next to a junkyard vehicle, with
+ re-validation of the target instance right before the move.
+
+ CONFIG persistence uses writefile/readfile when the executor provides it;
+ otherwise it falls back to safe session-only defaults (status shown in
+ Settings). All loops are event-driven or throttled; every connection is
+ tracked and disconnected on cleanup. Press P / RightShift to toggle,
+ Escape closes. Tool "Car Tracker" appears in your Backpack.
+
+ v2.4: mobile-first glass shell; compact profile/cash/XP header; portrait
+       bottom dock with gesture-safe padding; landscape 70px navigation rail;
+       no desktop window controls; single accent and consistent hairline strokes.
+ v2.5: wider 480px overlay cap; softer glass corners and hairline borders;
+       dashboard analytics consolidated into a clean quick-stats list; removed
+       collection value, vehicle extremes, and session earned/spent dashboard stats.
+ v2.6: expanded responsive overlay cap to 560px; moderately tightened spacing,
+       card heights, and internal padding while preserving readable type and touch targets.
+ v2.7: refined panel gutters/radii, increased responsive width to 640px,
+       debounced touch toggles/navigation, added slider drag threshold, and
+       expanded ESP maximum distance to 10,000 studs.
+ v2.8: authoritative catalog sync (current game dump: 74 keyed vehicle records),
+       map-safe garage iteration, trading-listed car inclusion, exact game price
+       key resolution, richer profile stats, resilient replica binding/retry,
+       top-three owned cars by tier, separate content scale, minimize-to-pill,
+       overlay dropdowns, unified surface radii, and 620px responsive width.
+ v2.9: true shared radius tiers and continuous surface strokes; fixed
+       viewport-compensated content scale; right-anchored minimize control;
+       direct logo asset support and backpack texture; redesigned Stock and Alerts.
+ v2.10: Unslop design pass: deliberate 4px spacing rhythm, graphite surfaces,
+        quiet hairlines, nested radius tokens, restrained type and sentence-case
+        labels; vehicle imagery is no longer overlaid with gradients; logo and
+        Car Tracker use the supplied Roblox image asset ID.
+ v2.11: refined dashboard composition, horizontal featured-car rail, four key
+        account metrics, native halftone atmosphere, draggable restore pill,
+        consistent glass layering and a safer touch drag/click distinction.
+ v2.12: repaired clipped card strokes with scroll gutters and overflow-safe
+        card surfaces; fixed featured-car values and expanded the rail to six;
+        added optional session-only Discord/Telegram delivery and a Server tab.
+ UI design principles adapted from Unslop by Damir Sokolovsky, CC BY 4.0:
+ https://github.com/heydamir/unslop
+ UI process: evidence-led requirements, semantic tokens, screenshot inspection,
+ responsive layout checks, interaction lifecycle review and explicit limitations.
+ v2.13: six cars in a 3 × 2 grid; safe-area shell position; inset shell edge;
+         glyph-free dropdowns; adaptive Stock filters; image-ready webhooks;
+         player-limit and auto-hop controls in the Server page.
+ TELEPORT defaults to LIVE STOCK — only vehicles actually in the world
+ right now, available ones first, with live distance / price / location
+ per card (FULL CATALOG view still one click away); ESP adds a neon
+ Highlight outline, junkyard location on billboards and per-tier live
+ counts; notification history auto-refreshes while the page is open.
+================================================================================
+]=]
+
+-- Services -------------------------------------------------------------------
 local Players            = game:GetService("Players")
 local RunService         = game:GetService("RunService")
 local TweenService       = game:GetService("TweenService")
@@ -14,6 +101,7 @@ while LocalPlayer == nil do
 end
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
 
+-- Environment guards ----------------------------------------------------------
 local genv = _G
 do
         local ok = pcall(function() genv = getgenv and getgenv() or _G end)
@@ -26,6 +114,8 @@ pcall(function()
         if type(readfile) == "function"  then HAS_READFILE  = true end
 end)
 
+-- Reload / duplicate-instance protection ---------------------------------------
+-- If a previous copy of this hub is alive, ask it to clean itself up first.
 if type(genv.__ZENX_CAR_TRACKER_CLEANUP) == "function" then
         pcall(genv.__ZENX_CAR_TRACKER_CLEANUP)
         genv.__ZENX_CAR_TRACKER_CLEANUP = nil
@@ -48,10 +138,14 @@ pcall(function()
         end
 end)
 
+-- Namespace forward declarations (order-free wiring) --------------------------
 local Utils, Conf, Cat, Profile, LiveV = {}, {}, {}, {}, {}
 local ESPSys, Notif, Comp, Shell, Pages, Main, ServerFinder = {}, {}, {}, {}, {}, {}, {}
-local CONFIG_FILE = "zct_config.json"
 
+local VERSION   = "2.13.0"
+local BUILD     = "Junk Mechanics · PlaceId 70435795041539"
+local CONFIG_FILE = "zct_config.json"
+-- User-provided Roblox image asset used for both the ZENX brand mark and tool icon.
 local LOGO_IMAGE_ID = "rbxassetid://79574630624088"
 local TOOL_TEXTURE_ID = "rbxassetid://79574630624088"
 
@@ -61,9 +155,9 @@ local function hasUsableLogoImageId(value)
                 and value ~= "rbxassetid://0"
 end
 
-local CONNS = {}
-local SHELL_CONNS = {}
-local LOOPS_STOP = false
+local CONNS = {}          -- application-lifetime RBXScriptConnections
+local SHELL_CONNS = {}    -- global-input listeners tied to the rebuildable UI shell
+local LOOPS_STOP = false  -- set true by cleanup; loops exit
 local alive = true
 
 local function bind(conn)
@@ -84,6 +178,7 @@ local function clearShellConnections()
         end
 end
 
+-- Delayed callbacks are owned by the app lifecycle and cancelled on cleanup.
 local TASKS = {}
 local function schedule(delaySeconds, callback)
         local thread
@@ -99,19 +194,20 @@ local function schedule(delaySeconds, callback)
         return thread
 end
 
+--]] CONFIG ---------------------------------------------------------------------
 local CONFIG_DEFAULT = {
-
+        -- interface
         uiScale         = 1,
-        contentScale    = 1.0,
-        accent          = "orange",
+        contentScale    = 1.0, -- independent inner scale; default fills the page canvas
+        accent          = "orange",   -- fixed Signal Orange theme accent
         uiThemeVersion  = 3,
-        blurEnabled     = true,
+        blurEnabled     = true, -- native Roblox BlurEffect used as the glass backdrop
         animations      = true,
         sidebarCollapsed= false,
         atmosphereEnabled = true,
         miniX = -1,
         miniY = -1,
-
+        -- esp / tracker
         espGlobal       = true,
         espT1 = false, espT2 = false, espT3 = true, espT4 = true, espT5 = true,
         espShowName     = true,
@@ -122,18 +218,18 @@ local CONFIG_DEFAULT = {
         espHighlight    = true,
         espMaxDist      = 2000,
         espMaxLabels    = 30,
-        espColorMode    = "tier",
+        espColorMode    = "tier",     -- tier | custom
         espCustomColor  = "violet",
         espSortDist     = true,
-
+        -- notifier
         notifEnabled    = true,
         notifSound      = true,
         notifDuration   = 6,
         notifMax        = 4,
-        notifPosition    = "Right",
+        notifPosition    = "Right",   -- Right | Left
         notifT3 = true, notifT4 = true, notifT5 = true,
-
-        teleMode       = "live",
+        -- teleport page
+        teleMode       = "live",    -- live | catalog
         teleAvailable  = true,
         teleTier       = "all",
         teleLocation   = "all",
@@ -147,6 +243,7 @@ function Utils.shallowCopy(t)
         return out
 end
 
+-- Executor HTTP adapter. Secrets are never included in logs or config files.
 function Utils.httpRequest(method, url, payload, allowGetFallback)
         method = string.upper(tostring(method or "GET"))
         local requestFn
@@ -221,7 +318,7 @@ function Conf.load()
                                 if legacyGlassTheme then CONFIG.blurEnabled = true end
                                 if legacyContentLayout then CONFIG.contentScale = 1.0 end
                                 CONFIG.uiThemeVersion = 3
-
+                                -- sanitize critical numeric ranges
                                 CONFIG.uiScale       = math.clamp(tonumber(CONFIG.uiScale) or 1, 0.75, 1.0)
                                 CONFIG.contentScale  = math.clamp(tonumber(CONFIG.contentScale) or 1.0, 0.96, 1.0)
                                 CONFIG.espMaxDist    = math.clamp(tonumber(CONFIG.espMaxDist) or 2000, 200, 10000)
@@ -229,6 +326,7 @@ function Conf.load()
                                 CONFIG.notifDuration = math.clamp(tonumber(CONFIG.notifDuration) or 6, 2, 20)
                                 CONFIG.notifMax      = math.clamp(tonumber(CONFIG.notifMax) or 4, 1, 10)
 
+                                -- Migrate legacy visual preferences into the new ZENX palette.
                                 if CONFIG.accent == "violet" then CONFIG.accent = "orange" end
                                 if CONFIG.accent == "emerald" then CONFIG.accent = "silver" end
                                 local validAccents = {orange = true, silver = true, crimson = true}
@@ -253,8 +351,9 @@ function Conf.reset()
         Conf.save()
 end
 
+--]] CATALOG: 74 vehicles of Junk Mechanics (mirrors Shared.Data.Vehicles.Data)
 Cat.LIST = {
-
+        -- Tier 1 (7)
         {name="Volkswald Bite Classic", tier=1, price=8500,    engine="L4",    profit=0.7,   slug="volkswald-bite-classic", image=90490327688239},
         {name="Chevlon Sparc",           tier=1, price=9000,    engine="L4",    profit=0.7,   slug="chevy",                  image=114725225189613},
         {name="Volkswald Vetta MK4",     tier=1, price=10500,   engine="L4",    profit=0.7,   slug="volkswagen-mk4",        image=120721031885487},
@@ -262,7 +361,7 @@ Cat.LIST = {
         {name="Deep Warner",             tier=1, price=13500,   engine="L4",    profit=0.7,   slug="deep-warner",           image=125028876910625},
         {name="Hondo Civix",             tier=1, price=14000,   engine="L4",    profit=0.7,   slug="civic",                 image=101341361938385},
         {name="Tonyoda Camrio",          tier=1, price=16200,   engine="L4",    profit=0.65,  slug="camry",                 image=122779778427601},
-
+        -- Tier 2 (13)
         {name="Chevlon Cobble",          tier=2, price=23400,   engine="L4",    profit=0.6,   slug="cobalt",                image=76773315487829},
         {name="Avanti A4",               tier=2, price=30500,   engine="L6",    profit=0.5,   slug="audi",                  image=86405409532989},
         {name="Bavari 320i",             tier=2, price=37700,   engine="L6",    profit=0.5,   slug="bmw-320i",              image=107687023500535},
@@ -276,7 +375,7 @@ Cat.LIST = {
         {name="Mizdo XR-8",              tier=2, price=52700,   engine="L6",    profit=0.5,   slug="rx8",                   image=112462250609828},
         {name="Hondo Integral",         tier=2, price=55700,   engine="L4",    profit=0.5,   slug="hondo-integral",        image=77162175573994},
         {name="Revolution",              tier=2, price=56500,   engine="L4",    profit=0.5,   slug="revolution",            image=90373620932824},
-
+        -- Tier 3 (17)
         {name="Subari WRX",              tier=3, price=60600,   engine="L4",    profit=0.651, slug="subaru",                image=133330639153070},
         {name="Toyoda GR Corolo",        tier=3, price=60600,   engine="L4",    profit=0.651, slug="toyota-gr-corolla",     image=133330639153070},
         {name="Falcon Foco RS",          tier=3, price=75500,   engine="L4",    profit=0.5301,slug="ford",                  image=80578885100909},
@@ -294,7 +393,7 @@ Cat.LIST = {
         {name="Bavari 346 Junk Edition", tier=3, price=150000,  engine="V6",    profit=0.5,   slug="bavari-346-je",        image=139220491744464},
         {name="Mercer 190i",             tier=3, price=150000,  engine="V6",    profit=0.5,   slug="mercer-190i",           image=115286006625327},
         {name="Bavari W2",               tier=3, price=175000,  engine="L6",    profit=0.4278,slug="bavaris-w2",           image=131882136824848},
-
+        -- Tier 4 (17)
         {name="Chevlon Corbeta S6",      tier=4, price=167500,  engine="V8",    profit=0.55,  slug="corbeta-s6",           image=120149052347040},
         {name="Phoenix Firehawk",        tier=4, price=167500,  engine="V8",    profit=0.55,  slug="phoenix-firehawk",      image=131209001207433},
         {name="Anto Marto",              tier=4, price=196000,  engine="V8",    profit=0.5,   slug="aston-2018",           image=93902148470398},
@@ -312,7 +411,7 @@ Cat.LIST = {
         {name="Nitson GR-T",             tier=4, price=394000,  engine="V6",    profit=0.33,  slug="nissan-gtr",           image=139657469813404},
         {name="Vipz-16",                 tier=4, price=450000,  engine="V8",    profit=0.33,  slug="viper-2016",           image=121135002259948},
         {name="Chevlon Camero Priest",   tier=4, price=525000,  engine="V8",    profit=0.56,  slug="camero-priest",        image=106235580959089},
-
+        -- Tier 5 (20)
         {name="Mercer AMV TG-S",         tier=5, price=619800,  engine="V8",    profit=0.3,   slug="mercedes",             image=113460298631877},
         {name="Falcon Stallion Cobra RT500",tier=5,price=705000,engine="V8",    profit=0.3,   slug="cobra-rt500",          image=92990563806321},
         {name="Avanti R8",               tier=5, price=728000,  engine="V10",   profit=0.3,   slug="avanti-r8",            image=133483039634133},
@@ -343,6 +442,7 @@ function Utils.norm(s)
         return s
 end
 
+-- Catalog indexes
 Cat.byName = {}
 Cat.byNorm = {}
 Cat.bySlug = {}
@@ -360,12 +460,13 @@ for i = 1, #Cat.LIST do
         Cat.TIER_COUNTS[e.tier] = Cat.TIER_COUNTS[e.tier] + 1
 end
 
-Cat.GameVehicles  = nil
-Cat.GamePricing   = nil
-Cat.GameNetworth  = nil
-Cat.GameGarageOwnership = nil
-Cat.GameJunkyards = nil
-Cat.GameTierColors= nil
+-- Game-owned live modules (real data sources; all optional + pcall-guarded) ----
+Cat.GameVehicles  = nil  -- Shared.Data.Vehicles.Data
+Cat.GamePricing   = nil  -- Shared.Data.Vehicles.Pricing
+Cat.GameNetworth  = nil  -- Shared.Data.Analytics.Networth
+Cat.GameGarageOwnership = nil -- Shared.Data.Garages.Ownership
+Cat.GameJunkyards = nil  -- Shared.Data.Junk.Junkyards
+Cat.GameTierColors= nil  -- Shared.Data.Vehicles.TierColors
 do
         local RS = game:GetService("ReplicatedStorage")
         local function safeRequire(sharedData, path, store)
@@ -380,7 +481,7 @@ do
                 end)
                 if ok and type(mod) == "table" then store(mod) end
         end
-
+        -- resolve the game's Shared.Data root ONCE (fast bail-out in any other game)
         local ok, sharedData = pcall(function()
                 local shared = RS:FindFirstChild("Shared") or RS:WaitForChild("Shared", 4)
                 if not shared then return nil end
@@ -412,6 +513,7 @@ function Cat.rebuildIndexes()
         end
 end
 
+-- Prefer the live game catalog. Its records are keyed by slug, not display name.
 function Cat.syncFromGame()
         if type(Cat.GameVehicles) ~= "table" then return false end
         local live = {}
@@ -468,6 +570,7 @@ end
 
 Cat.syncFromGame()
 
+-- Correct game data lookup: Vehicles.Data is keyed by slug, not DisplayName.
 function Cat.price(entry)
         if entry then
                 if type(Cat.GameVehicles) == "table" then
@@ -483,6 +586,7 @@ function Cat.price(entry)
         return 0
 end
 
+-- Junkyard display names (game's own Junkyards module; static fallbacks match)
 Cat.JUNKYARD_NAMES = {
         [1] = "Roadside Junkyard",
         [2] = "Industrial Junkyard",
@@ -501,6 +605,7 @@ function Cat.junkyardName(grade)
         return Cat.JUNKYARD_NAMES[grade] or ("Junkyard " .. tostring(grade or "?"))
 end
 
+-- Tier colors (game's own TierColors module; static fallbacks match the dump)
 Cat.TIER_COLOR = {
         [1] = Color3.fromRGB(200, 200, 200),
         [2] = Color3.fromRGB(140, 255, 140),
@@ -520,7 +625,7 @@ do
                 end
         end
 end
-
+--]] PROFILE — the game's own ReplicaService player profile -----------------------
 Profile.replica = nil
 Profile.sources = {}
 Profile.sessionMoneyBase = nil
@@ -554,6 +659,7 @@ function Profile.connect()
                 assert(ReplicaClient and type(ReplicaClient.OnNew) == "function", "ReplicaClient.OnNew unavailable")
                 assert(Schema and Schema.ReplicaToken == "PlayerProfile", "Unexpected PlayerProfile replica token")
 
+                -- Game client modules use this same OnNew(token, callback) contract.
                 local connection = ReplicaClient.OnNew(Schema.ReplicaToken, function(replica)
                         if not alive or not replica then return end
                         Profile.replica = replica
@@ -676,6 +782,8 @@ local function vehicleRecordValue(vehicleName, record, entry)
         return entry and Cat.price(entry) or 0
 end
 
+-- Vehicle records are keyed maps in the game profile; use pairs, not ipairs.
+-- Trading.Listed.Car is also included because the game's net-worth module counts listed cars.
 function Profile.ownedVehicles()
         local r = Profile.replica
         if not r or type(r.Data) ~= "table" then return nil end
@@ -769,6 +877,7 @@ function Profile.extraGarageSlots()
         return count
 end
 
+-- Exact same source list and source Compute functions used by the game's Networth frame.
 function Profile.netWorth()
         local r = Profile.replica
         if not r or type(r.Data) ~= "table" then return nil end
@@ -811,8 +920,12 @@ function Profile.trackMoney()
         history.last = money
 end
 
-LiveV.tracked = {}
-LiveV.entryInstances = {}
+--]] LIVE VEHICLES — the game's own "JunkVehicle" CollectionService tag ---------
+-- Attribute contract (from Shared.Data.Junk.Constants):
+--   VehicleName, JunkTier, JunkPrice, JunkChance, Grade, JunkSpawnId,
+--   JunkSpawnedAt, JunkSpawnCFrame
+LiveV.tracked = {}      -- [model] = entry-state
+LiveV.entryInstances = {} -- [catalog entry] = {models...}
 LiveV.baselineDone = false
 LiveV.notifiedSpawnIds = {}
 
@@ -860,7 +973,7 @@ local function readVehicle(model)
 
         local entry = Cat.byName[vname] or Cat.byNorm[Utils.norm(vname)]
         if entry == nil then
-
+                -- name not in catalog: still trackable with raw data
                 entry = {name = vname, tier = tier, price = 0, engine = "?", profit = 0,
                         slug = Utils.norm(vname), image = nil, unknown = true,
                         norm = Utils.norm(vname), idx = 999}
@@ -868,7 +981,7 @@ local function readVehicle(model)
 
         local grade = model:GetAttribute(GRADE_ATTR)
         if type(grade) ~= "number" then
-
+                -- resolve grade from the junkyard zone ancestor
                 local anc = model.Parent
                 local steps = 0
                 while anc and anc ~= Workspace and steps < 6 do
@@ -907,7 +1020,7 @@ function LiveV.register(model, viaEvent)
 
         local existing = LiveV.tracked[model]
         if existing then
-
+                -- Refresh the record in place so consumers keep a stable reference.
                 if existing.entry ~= info.entry then
                         local oldList = LiveV.entryInstances[existing.entry]
                         if oldList then
@@ -934,6 +1047,7 @@ function LiveV.register(model, viaEvent)
         end
         table.insert(list, model)
 
+        -- Event-driven spawn notification (tiers 3-5 only, deduped by spawnId)
         if viaEvent and LiveV.baselineDone then
                 local tier = info.tier
                 local tierKey = "notifT" .. tostring(tier)
@@ -965,12 +1079,12 @@ function LiveV.rescan()
                 for _, model in ipairs(CollectionService:GetTagged("JunkVehicle")) do
                         LiveV.register(model, false)
                 end
-
+                -- prune models that vanished without a removal event
                 for model, info in pairs(LiveV.tracked) do
                         if model.Parent == nil or not Workspace:IsAncestorOf(model) then
                                 LiveV.unregister(model)
                         else
-
+                                -- refresh cheap dynamic fields
                                 pcall(function()
                                         info.root = LiveV.vehicleRoot(model)
                                         info.occupied = LiveV.isOccupied(model)
@@ -984,6 +1098,7 @@ function LiveV.rescan()
         return ok
 end
 
+-- Availability: honest, freshly validated, never inferred from old notifications
 function LiveV.availability(info)
         if info == nil then return "NOT SPAWNED", false end
         local model = info.model
@@ -1031,6 +1146,7 @@ function LiveV.countByTier()
         return counts
 end
 
+-- Live totals: (vehicles in world, currently available) — honest occupancy counts
 function LiveV.liveTotals()
         local n, avail = 0, 0
         for _, info in pairs(LiveV.tracked) do
@@ -1042,6 +1158,7 @@ function LiveV.liveTotals()
         return n, avail
 end
 
+-- Per-entry live summary: {count, avail, nearestDist, price, locs}
 function LiveV.entryLiveSummary(entry)
         local list = LiveV.entryInstances[entry]
         if not list or #list == 0 then return nil end
@@ -1074,6 +1191,8 @@ function LiveV.entryLiveSummary(entry)
         return sum
 end
 
+-- Best teleport target: nearest AVAILABLE instance; falls back to the nearest
+-- instance overall (flagged IN USE) so the player can still go and wait.
 function LiveV.bestInstance(entry)
         local list = LiveV.entryInstances[entry]
         if not list or #list == 0 then return nil, math.huge, nil, false end
@@ -1104,6 +1223,7 @@ function LiveV.bestInstance(entry)
         return bestAny, bestAnyDist, nil, false
 end
 
+-- Teleport: validated, re-validated, anti-rubberband re-assert (PivotTo)
 local function tpFail(msg)
         Main.toast(msg, "error")
         return false, msg
@@ -1131,7 +1251,7 @@ function LiveV.teleportTo(entry)
         end
 
         local function apply()
-
+                -- Re-resolve the target and character immediately before each move.
                 if not alive or model.Parent == nil or not Workspace:IsAncestorOf(model) then return false end
                 local currentRoot = LiveV.vehicleRoot(model)
                 local currentCharacter = LocalPlayer.Character
@@ -1155,7 +1275,7 @@ function LiveV.teleportTo(entry)
         if not apply() then
                 return tpFail("The vehicle or character changed before the move could be applied.")
         end
-
+        -- Reassert only while the original target and living character remain valid.
         schedule(0.25, apply)
         schedule(0.6, apply)
 
@@ -1169,9 +1289,9 @@ function LiveV.teleportTo(entry)
         if Pages.refreshTeleportStatuses then Pages.refreshTeleportStatuses() end
         return true, nil
 end
-
+--]] THEME -----------------------------------------------------------------------
 Comp.T = {
-
+        -- Graphite surfaces stay quiet; signal orange marks selection and action only.
         BG        = Color3.fromRGB(9, 9, 10),
         BG2       = Color3.fromRGB(15, 15, 16),
         SURFACE   = Color3.fromRGB(20, 20, 21),
@@ -1203,6 +1323,7 @@ function Comp.accent()
         return Comp.T.ACCENTS.orange[1], Comp.T.ACCENTS.orange[2]
 end
 
+-- Instance construction helpers -------------------------------------------------
 function Comp.mk(className, props, parent)
         local inst = Instance.new(className)
         if props then
@@ -1228,7 +1349,7 @@ function Comp.corner(r, parent)
                 or name:match("Card$") or name:match("Panel$") then
                 radius = Comp.R.CARD
         elseif name == "Pill" then
-                radius = 12
+                radius = 12 -- switch track
         elseif name == "Knob" then
                 radius = 9
         elseif name == "Track" or name == "Fill" or name == "ActiveDot" then
@@ -1247,10 +1368,10 @@ function Comp.corner(r, parent)
         elseif parent:IsA("ImageLabel") then
                 radius = 8
         elseif tonumber(r) and tonumber(r) <= 5 then
-
+                -- Thin dividers, dots and slider tracks keep a small geometric radius.
                 radius = 3
         else
-
+                -- One shared control radius replaces ad-hoc 8/10/11/12/14/16px values.
                 radius = Comp.R.CONTROL
         end
         local existing = parent:FindFirstChildOfClass("UICorner")
@@ -1292,7 +1413,7 @@ function Comp.normalizeCorners(root)
         end
 end
 function Comp.stroke(color, opacity, thickness, parent)
-
+        -- Hairlines are deliberately quiet: depth comes from surface steps, not bright outlines.
         local alpha = math.clamp(tonumber(opacity) or 0.08, 0.06, 0.10)
         return Comp.mk("UIStroke", {
                 Color = color or Comp.T.STROKE,
@@ -1315,8 +1436,9 @@ function Comp.hoverable(frame, normalColor, hoverColor)
         frame.MouseLeave:Connect(function() frame.BackgroundColor3 = normalColor end)
 end
 
-Comp.onChange = {}
-Comp.onChangeKeys = {}
+-- Config-change plumbing ----------------------------------------------------------
+Comp.onChange = {}      -- key -> ordered callback entries
+Comp.onChangeKeys = {}   -- key -> stable source-id -> callback entry
 function Comp.onConfigChanged(key, fn, sourceId)
         if not Comp.onChange[key] then Comp.onChange[key] = {} end
         if sourceId ~= nil then
@@ -1353,13 +1475,16 @@ function Comp.set(key, value, doSave)
         Comp.fire(key, value)
 end
 
+--] COMPONENTS (the required component system) --------------------------------------
+
+-- createCard(parent, height, order) -> Frame
 function Comp.createCard(parent, height, order)
         local card = Comp.mk("Frame", {
                 Name = "Card",
                 BackgroundColor3 = Comp.T.CARD,
                 BackgroundTransparency = 0.10,
                 BorderSizePixel = 0,
-                ClipsDescendants = false,
+                ClipsDescendants = false, -- keep the full UIStroke perimeter visible
                 Size = UDim2.new(1, 0, 0, height),
                 LayoutOrder = order or 0,
         }, parent)
@@ -1369,6 +1494,7 @@ function Comp.createCard(parent, height, order)
         return card
 end
 
+-- createSectionHeader(parent, title, subtitle, order) -> Frame
 function Comp.createSectionHeader(parent, title, subtitle, order)
         local head = Comp.mk("Frame", {
                 Name = "SectionHeader",
@@ -1411,6 +1537,7 @@ function Comp.createSectionHeader(parent, title, subtitle, order)
         return head
 end
 
+-- createStatCard(parent, label, value, description, icon, order) -> handle
 function Comp.createStatCard(parent, label, value, description, icon, order)
         local card = Comp.mk("Frame", {
                 Name = "StatCard",
@@ -1482,8 +1609,10 @@ function Comp.createStatCard(parent, label, value, description, icon, order)
         return handle
 end
 
+-- createToggle(parent, key, title, description) -> handle
 function Comp.createToggle(parent, key, title, description)
-
+        -- The whole setting row is a TextButton, so title, subtitle, empty space,
+        -- and the visual switch all share one forgiving mobile tap target.
         local row = Comp.mk("TextButton", {
                 Name = "Toggle_" .. key,
                 AutoButtonColor = false,
@@ -1498,7 +1627,7 @@ function Comp.createToggle(parent, key, title, description)
         Comp.stroke(Comp.T.STROKE, 0.08, 1, row)
         Comp.padding(12, row)
 
-        Comp.mk("TextLabel", {
+        local titleLabel = Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
                 Size = UDim2.new(1, -82, 0, 19),
@@ -1525,6 +1654,7 @@ function Comp.createToggle(parent, key, title, description)
                 }, row)
         end
 
+        -- Decorative switch: the parent row owns all click/touch input.
         local pill = Comp.mk("Frame", {
                 Name = "Pill",
                 BackgroundColor3 = Comp.T.CARD_H,
@@ -1575,6 +1705,7 @@ function Comp.createToggle(parent, key, title, description)
         return handle
 end
 
+-- createSlider(parent, key, minimum, maximum, step, title, fmt, callback) -> handle
 function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, callback)
         local row = Comp.mk("Frame", {
                 Name = "Slider_" .. key,
@@ -1672,7 +1803,7 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
                 if io.UserInputType == Enum.UserInputType.MouseButton1
                         or io.UserInputType == Enum.UserInputType.Touch then
                         if io.UserInputType == Enum.UserInputType.Touch then
-
+                                -- Ignore tiny finger jitter; only begin changing after a deliberate drag.
                                 touchStartX = io.Position.X
                                 touchDragging = false
                                 dragging = true
@@ -1715,6 +1846,9 @@ function Comp.createSlider(parent, key, minimum, maximum, step, title, fmt, call
         return handle
 end
 
+-- createDropdown(parent, key, options, title, callback) -> handle
+-- Menus are rendered above the scroll/card layer, never expand the filter card,
+-- and use Activated so taps and mouse clicks follow the same selection path.
 function Comp.createDropdown(parent, key, options, title, callback)
         local holder = Comp.mk("Frame", {
                 Name = "Dropdown_" .. key, BackgroundColor3 = Comp.T.CARD,
@@ -1751,7 +1885,7 @@ function Comp.createDropdown(parent, key, options, title, callback)
                 Name = "DropdownPopup_" .. key, BackgroundColor3 = Comp.T.CARD_H,
                 BackgroundTransparency = 0, BorderSizePixel = 0, Visible = false,
                 Size = UDim2.fromOffset(180, 160), ZIndex = 500,
-                ClipsDescendants = false,
+                ClipsDescendants = false, -- preserve the complete rounded popup stroke
         }, Shell.popupLayer or Shell.root)
         Comp.corner(12, panel)
         Comp.stroke(Comp.T.STROKE, 0.08, 1, panel)
@@ -1762,10 +1896,10 @@ function Comp.createDropdown(parent, key, options, title, callback)
                 ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
                 ScrollBarImageColor3 = Comp.T.MUTED, ZIndex = 501,
         }, panel)
-        Comp.mk("UIListLayout", {
+        local optionLayout = Comp.mk("UIListLayout", {
                 Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder,
         }, optionScroll)
-        Comp.mk("UIPadding", {
+        local optionPadding = Comp.mk("UIPadding", {
                 PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 2),
         }, optionScroll)
 
@@ -1857,6 +1991,7 @@ function Comp.createDropdown(parent, key, options, title, callback)
         return handle
 end
 
+-- createNavigationButton(parent, page) -> handle
 function Comp.createNavigationButton(parent, page, variant)
         local isRail = variant == "rail"
         local btn = Comp.mk("TextButton", {
@@ -1933,6 +2068,7 @@ function Comp.createNavigationButton(parent, page, variant)
         return handle
 end
 
+-- createToast(message, type) — top-center stack in the overlay gui
 function Comp.createToast(message, toastType)
         if not (Shell.toastLayer and Shell.toastLayer.Parent) then return end
         local color = Comp.T.MUTED
@@ -1983,6 +2119,7 @@ function Comp.createToast(message, toastType)
         end
 end
 
+-- createModal(parent, config{title, rows, buttons}) — in-window modal
 function Comp.createModal(parent, config)
         local overlay = Comp.mk("TextButton", {
                 Name = "ModalOverlay",
@@ -2100,7 +2237,7 @@ function Comp.createModal(parent, config)
         end)
         return overlay
 end
-
+--]] SHELL — main window, sidebar, header, pages --------------------------------
 Shell.gui = nil
 Shell.root = nil
 Shell.scale = nil
@@ -2118,6 +2255,7 @@ function Shell.isOpen()
         return Shell.open and Shell.root and Shell.root.Parent ~= nil
 end
 
+-- page registry (filled by Pages modules below)
 Shell.PAGE_DEFS = {}
 
 function Shell.pageScroll(parent)
@@ -2141,7 +2279,8 @@ function Shell.pageScroll(parent)
                 SortOrder = Enum.SortOrder.LayoutOrder,
         }, sf)
         list.Parent = sf
-
+        -- UIStroke is centered on the card edge. Keep a real inset between that
+        -- edge and the ScrollingFrame clip boundary on both sides.
         Comp.mk("UIPadding", {
                 PaddingLeft = UDim.new(0, 4),
                 PaddingRight = UDim.new(0, 6),
@@ -2156,7 +2295,8 @@ function Shell.createAtmosphere(parent)
                 Size = UDim2.fromScale(1, 1), ClipsDescendants = true,
                 Active = false, Selectable = false, ZIndex = 1,
         }, parent)
-
+        -- Procedural halftone: brighter near the outer edges, fading toward the
+        -- readable center. Native Frames avoid remote-image and executor loaders.
         local columns, rows = 24, 13
         for row = 1, rows do
                 local ny = (row - 0.5) / rows
@@ -2184,7 +2324,8 @@ function Shell.createAtmosphere(parent)
                         end
                 end
         end
-
+        -- Two restrained glints echo the supplied monochrome reference without
+        -- placing a large decorative symbol behind important information.
         local function glint(x, y, length, rotation, opacity)
                 local ray = Comp.mk("Frame", {
                         Name = "AtmosphereGlint", AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2203,7 +2344,7 @@ function Shell.createAtmosphere(parent)
 end
 
 local function getSafeShellBounds(viewport)
-
+        -- Keep the shell below Roblox's mobile status/top-bar region.
         local topSafe = math.clamp(math.floor(viewport.Y * 0.13), 48, 82)
         local bottomSafe = math.clamp(math.floor(viewport.Y * 0.025), 10, 18)
         local usableHeight = math.max(200, viewport.Y - topSafe - bottomSafe)
@@ -2213,9 +2354,9 @@ local function getSafeShellBounds(viewport)
 end
 
 function Shell.build()
-
+        -- Rebuild-safe cleanup: disconnect mini-pill input listeners before replacing it.
         Shell.destroyMiniPill()
-
+        -- Rebuild-safe cleanup: only owned overlays are removed.
         pcall(function()
                 for _, guiName in ipairs({"ZCT_Hub", "ZCT_Toasts", "ZCT_Notifs", "ZCT_Mini"}) do
                         local old = PlayerGui:FindFirstChild(guiName)
@@ -2228,6 +2369,7 @@ function Shell.build()
         Shell.pill = nil
         Shell.miniGui = nil
 
+        -- Independent toast layer.
         local toastGui = Comp.mk("ScreenGui", {
                 Name = "ZCT_Toasts", IgnoreGuiInset = true, ResetOnSpawn = false,
                 ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 2000,
@@ -2243,6 +2385,7 @@ function Shell.build()
                 VerticalAlignment = Enum.VerticalAlignment.Top,
         }, Shell.toastLayer)
 
+        -- Independent spawn-notification layer.
         local notifGui = Comp.mk("ScreenGui", {
                 Name = "ZCT_Notifs", IgnoreGuiInset = true, ResetOnSpawn = false,
                 ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1900,
@@ -2260,6 +2403,8 @@ function Shell.build()
         }, Shell.notifStack)
         Shell.applyNotifPosition()
 
+        -- Main mobile-first glass container. Portrait uses bottom navigation;
+        -- landscape uses a 70px left rail with 54px controls (44px minimum target).
         local gui = Comp.mk("ScreenGui", {
                 Name = "ZCT_Hub", IgnoreGuiInset = true, ResetOnSpawn = false,
                 ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1000,
@@ -2290,6 +2435,7 @@ function Shell.build()
         Shell.scale = root:FindFirstChild("Scale")
         Shell.atmosphere = Shell.createAtmosphere(root)
 
+        -- Header: identity/status on the left; current cash and XP on the right.
         local header = Comp.mk("Frame", {
                 Name = "Header", BackgroundColor3 = Comp.T.BG2,
                 BackgroundTransparency = 0.14, BorderSizePixel = 0,
@@ -2366,7 +2512,7 @@ function Shell.build()
         end
         Shell.moneyChip = makeHeaderStat("CashStat", "Cash", "Unavailable", 0, 84)
         Shell.xpChip = makeHeaderStat("XPStat", "XP", "Unavailable", 0, 0)
-
+        -- Place the XP stat in the right half of the stats group.
         local xpBlock = stats:FindFirstChild("XPStat")
         if xpBlock then
                 xpBlock.Position = UDim2.new(0, 92, 0, 0)
@@ -2386,6 +2532,7 @@ function Shell.build()
         minimizeButton.Activated:Connect(function() Shell.minimize() end)
         Shell.minimizeButton = minimizeButton
 
+        -- Scrollable pages are built once; page selection only switches visibility.
         local content = Comp.mk("Frame", {
                 Name = "Content", BackgroundTransparency = 1,
                 Position = UDim2.new(0, 0, 0, 80), Size = UDim2.new(1, 0, 1, -160),
@@ -2396,7 +2543,7 @@ function Shell.build()
                 Name = "ContentScale", Scale = math.clamp(tonumber(CONFIG.contentScale) or 1.0, 0.96, 1.0),
         }, content)
         Shell.innerScale = innerScale
-
+        -- Dropdowns render in a shell-level overlay so they are never clipped by cards/scroll frames.
         Shell.popupLayer = Comp.mk("Frame", {
                 Name = "PopupLayer", BackgroundTransparency = 1, BorderSizePixel = 0,
                 Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 1, 0),
@@ -2413,6 +2560,7 @@ function Shell.build()
                 def.build()
         end
 
+        -- Portrait bottom dock: 24px reserved at the bottom for gesture-safe padding.
         local navDock = Comp.mk("Frame", {
                 Name = "NavigationDock", BackgroundColor3 = Comp.T.BG2,
                 BackgroundTransparency = 0.18, BorderSizePixel = 0,
@@ -2440,6 +2588,7 @@ function Shell.build()
         }, navHolder)
         Shell.navGrid = navGrid
 
+        -- Landscape side rail; each control is 54x54 and centered in a 70px rail.
         local sidebar = Comp.mk("Frame", {
                 Name = "NavigationRail", BackgroundColor3 = Comp.T.BG2,
                 BackgroundTransparency = 0.18, BorderSizePixel = 0,
@@ -2489,7 +2638,8 @@ end
 function Shell.applyInnerScale(v)
         local scale = math.clamp(tonumber(v) or 1.0, 0.96, 1.0)
         if Shell.innerScale then Shell.innerScale.Scale = scale end
-
+        -- UIScale shrinks descendants around the content center. Expand the page
+        -- canvases inversely so scroll surfaces continue to meet the same edges.
         if Shell.PAGE_DEFS then
                 for _, def in ipairs(Shell.PAGE_DEFS) do
                         if def.frame then
@@ -2612,7 +2762,8 @@ function Shell.createMiniPill()
         end)
 end
 function Shell.applyCollapsed(_collapsed)
-
+        -- Kept as a compatibility adapter for older saved configurations.
+        -- ZENX 2.4 selects a portrait dock or landscape rail automatically.
         Shell.currentCollapsed = false
 end
 function Shell.applyBlur(on)
@@ -2712,7 +2863,9 @@ function Shell.close()
         Shell.destroyMiniPill()
 end
 function Shell.minimize()
-
+        -- The floating restore pill was removed per the UI specification.
+        -- Keep this compatibility entry point so the existing header control
+        -- and any older callers continue to work without creating UI debris.
         Shell.close()
 end
 function Shell.toggle()
@@ -2792,6 +2945,7 @@ function Shell.checkViewport()
         Shell.currentCollapsed = false
 end
 
+--]] FORMAT HELPERS --------------------------------------------------------------
 function Utils.fmtMoney(n)
         if type(n) ~= "number" then return "UNAVAILABLE" end
         local neg = n < 0
@@ -2826,6 +2980,7 @@ function Utils.unavailable(note)
         return "UNAVAILABLE", note or "Requires server-side data"
 end
 
+--]] PAGE 1 · DASHBOARD ----------------------------------------------------------
 function Pages.buildDashboard()
         local scroll = Shell.PAGE_DEFS[1].scroll
         for _, c in ipairs(scroll:GetChildren()) do
@@ -2839,6 +2994,7 @@ function Pages.buildDashboard()
 
         Comp.createSectionHeader(scroll, "Player profile", "Live profile data from the game", nextOrder())
 
+        -- ===== Net worth hero =====
         local hero = Comp.createCard(scroll, 148, nextOrder())
         hero.Name = "NetWorthHero"
         hero.BackgroundTransparency = 0.08
@@ -2889,7 +3045,7 @@ function Pages.buildDashboard()
                 Position = UDim2.new(0, 62, 0, 94),
                 Size = UDim2.new(1, -74, 0, 32),
         }, hero)
-        Comp.mk("UIGridLayout", {
+        local legendLayout = Comp.mk("UIGridLayout", {
                 CellSize = UDim2.new(0.5, -4, 0, 16),
                 CellPadding = UDim2.new(0, 8, 0, 0),
                 FillDirectionMaxCells = 2,
@@ -2931,6 +3087,7 @@ function Pages.buildDashboard()
                 Comp.createModal(Shell.content, {title = "Asset Breakdown (game's own Networth module)", rows = rows})
         end)
 
+        -- ===== 2x2 account overview =====
         local grid = Comp.mk("Frame", {
                 Name = "StatGrid", BackgroundTransparency = 1,
                 Size = UDim2.new(1, 0, 0, 190), LayoutOrder = nextOrder(),
@@ -3049,13 +3206,14 @@ function Pages.buildDashboard()
                 }})
         end)
 
+        -- ===== Featured cars =====
         Comp.createSectionHeader(scroll, "Your vehicles", "Up to six highest-tier cars in your garage", nextOrder())
         local featGrid = Comp.mk("Frame", {
                 Name = "Featured", BackgroundTransparency = 1, BorderSizePixel = 0,
                 Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
                 LayoutOrder = nextOrder(), ClipsDescendants = false,
         }, scroll)
-        Comp.mk("UIGridLayout", {
+        local fgl = Comp.mk("UIGridLayout", {
                 CellSize = UDim2.new(1 / 3, -8, 0, 154),
                 CellPadding = UDim2.fromOffset(8, 10),
                 SortOrder = Enum.SortOrder.LayoutOrder,
@@ -3064,6 +3222,7 @@ function Pages.buildDashboard()
         }, featGrid)
         Pages.renderFeatured(featGrid)
 
+        -- ===== Compact player stats: one glass surface, no individual stat cards =====
         Comp.createSectionHeader(scroll, "Player stats", "Profile and world activity", nextOrder())
         local quickStats = Comp.mk("Frame", {
                 Name = "QuickStats", BackgroundColor3 = Comp.T.CARD,
@@ -3143,6 +3302,7 @@ function Pages.buildDashboard()
         }, quickStats)
         garageInfoButton.MouseButton1Click:Connect(showGarageInfo)
 
+        -- ===== refresh callback (reused by the 2s data loop) =====
         Pages.refreshDashboard = function()
                 local money = Profile.money()
                 moneyCard.setValue(money and Utils.fmtMoney(money) or "UNAVAILABLE",
@@ -3159,7 +3319,7 @@ function Pages.buildDashboard()
                         end
                         nwSub.Text = table.concat(parts, "  ·  ")
                         renderNetWorthComposition(nw)
-
+                        -- session delta (only if we have a session baseline = honest history)
                         if Main.nwBaseline == nil and nw.total > 0 then Main.nwBaseline = nw.total end
                         if Main.nwBaseline and Main.nwBaseline > 0 then
                                 local d = (nw.total - Main.nwBaseline) / Main.nwBaseline * 100
@@ -3238,7 +3398,7 @@ function Comp.createFeaturedVehicleCard(parent, item, order)
                 Name = "FeaturedVehicle_" .. tostring(order),
                 BackgroundColor3 = Comp.T.CARD, BackgroundTransparency = 0.08,
                 BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 154),
-                LayoutOrder = order or 0, ClipsDescendants = false,
+                LayoutOrder = order or 0, ClipsDescendants = false, -- preserve the complete outer stroke
         }, parent)
         Comp.corner(Comp.R.CARD, card)
         Comp.stroke(Comp.T.STROKE, 0.09, 1, card)
@@ -3335,6 +3495,7 @@ function Pages.renderFeatured(grid)
         }, empty)
 end
 
+--]] VEHICLE CARD (grid cell used by Dashboard featured + Teleport grid) ----------
 function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         local entry = vehicle
         local tag = type(callbackOrTag) == "string" and callbackOrTag or nil
@@ -3352,7 +3513,8 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         Comp.hoverable(card, Comp.T.CARD, Comp.T.CARD_H)
 
         local tierColor = Cat.TIER_COLOR[entry.tier] or Comp.T.MUTED
-
+        -- showcase panel: brighter backdrop + brightened render so the car
+        -- image pops instead of sinking into the dark card background
         local img = Comp.mk("ImageLabel", {
                 Name = "Image",
                 BackgroundColor3 = Comp.T.SHOWCASE,
@@ -3365,7 +3527,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         }, card)
         Comp.corner(8, img)
         Comp.stroke(Comp.T.STROKE, 0.08, 1, img)
-
+        -- studio vignette: bright at the top, dimmed floor at the bottom
         local tierChip = Comp.mk("TextLabel", {
                 Name = "TierChip",
                 BackgroundColor3 = tierColor,
@@ -3460,6 +3622,7 @@ function Comp.createVehicleCard(parent, vehicle, order, callbackOrTag)
         return handle
 end
 
+--]] PAGE 2 · TELEPORT ------------------------------------------------------------
 Pages.vehicleCards = {}
 Pages.teleportFilter = {query = "", tier = "all", location = "all", sort = "tier"}
 
@@ -3751,7 +3914,7 @@ function Pages.applyTeleportFilters()
                 end
                 h.card.Visible = ok
                 if ok then shown = shown + 1 end
-
+                -- sort order
                 local key
                 if f.sort == "name" then key = string.format("%04d", entry.idx)
                 elseif f.sort == "price" then key = string.format("%012d", 999999999999 - Cat.price(entry))
@@ -3802,6 +3965,8 @@ function Pages.liveSignature()
         return table.concat(parts, "|")
 end
 
+-- Rebuild the teleport grid from the CURRENT world state.
+-- Live mode: only vehicles actually in the world right now.
 function Pages.rebuildTeleportGrid()
         if not (Pages.teleGrid and Pages.teleGrid.Parent) then return end
         Pages.lastLiveSig = Pages.liveSignature()
@@ -3897,7 +4062,7 @@ function Pages.refreshTeleportStatuses(skipRebuild)
                 Pages.applyTeleportFilters()
                 return
         end
-
+        -- live mode: rebuild whenever the world set actually changed
         local sig = Pages.liveSignature()
         if not skipRebuild and sig ~= Pages.lastLiveSig then
                 Pages.rebuildTeleportGrid()
@@ -3909,7 +4074,7 @@ function Pages.refreshTeleportStatuses(skipRebuild)
         end
         Pages.applyTeleportFilters()
 end
-
+--]] PAGE 3 · TRACKER (TIER ESP) --------------------------------------------------
 function Pages.buildTracker()
         local scroll = Shell.PAGE_DEFS[3].scroll
         for _, c in ipairs(scroll:GetChildren()) do
@@ -4001,13 +4166,14 @@ function Pages.refreshTrackerCounts()
         end
 end
 
-ESPSys.track = {}
+--]] ESP ENGINE -------------------------------------------------------------------
+ESPSys.track = {}          -- [model] = {bb, label}
 ESPSys.CUSTOM = {
         violet = Color3.fromRGB(167, 139, 250), blue = Color3.fromRGB(96, 165, 250),
         green = Color3.fromRGB(52, 211, 153), red = Color3.fromRGB(248, 113, 113),
         gold = Color3.fromRGB(255, 196, 80), white = Color3.fromRGB(235, 231, 247),
 }
-ESPSys.SPACES = {}
+ESPSys.SPACES = {}        -- [tier] = count, for the tracker page counter
 
 function ESPSys.nameColor(tier)
         if CONFIG.espColorMode == "custom" then
@@ -4031,6 +4197,7 @@ function ESPSys.clearAll()
         end
 end
 
+-- neon outline around the whole vehicle (game's own Highlight instance)
 function ESPSys.makeHighlight(model, tier)
         local hl = Instance.new("Highlight")
         hl.Name = "ZCT_ESP_HL"
@@ -4046,7 +4213,7 @@ end
 function ESPSys.ensure(model, info)
         local t = ESPSys.track[model]
         if t then
-
+                -- keep the outline in sync with the config while tracked
                 if CONFIG.espHighlight == true and not t.hl and info.model then
                         pcall(function() t.hl = ESPSys.makeHighlight(info.model, info.tier) end)
                 elseif CONFIG.espHighlight ~= true and t.hl then
@@ -4124,7 +4291,7 @@ function ESPSys.update()
                 ESPSys.clearAll()
                 return
         end
-
+        -- drop indicators for vehicles that disappeared
         for model in pairs(ESPSys.track) do
                 if not LiveV.tracked[model] then
                         ESPSys.remove(model)
@@ -4185,10 +4352,11 @@ function ESPSys.update()
         end
 end
 
+--]] PAGE 4 · NOTIFIER --------------------------------------------------------------
 Notif.HISTORY = {}
 Notif.count = 0
 Notif.lastPageRebuild = 0
-Notif.SPawnsoundId = "rbxassetid://118199862616504"
+Notif.SPawnsoundId = "rbxassetid://118199862616504"  -- the game's own T4/T5 spawn sound
 
 Notif.webhooks = {
         discordUrl = "", telegramToken = "", telegramChatId = "", imageUrl = "",
@@ -4262,7 +4430,6 @@ function Notif.deliverWebhook(info, isTest)
                                         {name = "LOCATION", value = location, inline = true},
                                         {name = "DETECTED", value = timeText, inline = true},
                                 },
-                                thumbnail = imageUrl and {url = imageUrl} or nil,
                                 footer = {text = "ZENX  •  Junk Mechanics  •  Live Spawn Monitor"},
                                 timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
                         }
@@ -4344,15 +4511,16 @@ function Notif.playSound()
         end)
 end
 
+-- createNotification(parent, notification) — history row / live card
 function Comp.createNotification(parent, notification)
         local tierColor = Cat.TIER_COLOR[notification.tier] or Comp.T.MUTED
         local card = Comp.mk("Frame", {
                 Name = "NotifCard",
                 BackgroundColor3 = Comp.T.CARD,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 116),
+                Size = UDim2.new(1, 0, 0, 108),
                 LayoutOrder = notification.order or 0,
-                ClipsDescendants = false,
+                ClipsDescendants = false, -- preserve the complete rounded notification stroke
         }, parent)
         Comp.corner(12, card)
         Comp.stroke(Comp.T.STROKE, 0.08, 1, card)
@@ -4360,7 +4528,7 @@ function Comp.createNotification(parent, notification)
         if notification.image then
                 local img = Comp.mk("ImageLabel", {
                         BackgroundColor3 = Comp.T.SHOWCASE, BorderSizePixel = 0,
-                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 96, 0, 96),
+                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 88, 0, 88),
                         Image = "rbxassetid://" .. tostring(notification.image),
                         ImageColor3 = Color3.new(1, 1, 1),
                         ScaleType = Enum.ScaleType.Fit,
@@ -4369,7 +4537,7 @@ function Comp.createNotification(parent, notification)
                 else
                 local img = Comp.mk("Frame", {
                         BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 96, 0, 96),
+                        Position = UDim2.new(0, 10, 0, 10), Size = UDim2.new(0, 88, 0, 88),
                 }, card)
                 Comp.corner(10, img)
                 Comp.mk("TextLabel", {
@@ -4382,7 +4550,7 @@ function Comp.createNotification(parent, notification)
         Comp.mk("TextLabel", {
                 Name = "Title",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 118, 0, 10), Size = UDim2.new(1, -128, 0, 20),
+                Position = UDim2.new(0, 110, 0, 10), Size = UDim2.new(1, -120, 0, 18),
                 Font = Enum.Font.GothamBold,
                 Text = ("Tier %d vehicle spotted"):format(notification.tier),
                 TextColor3 = tierColor, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
@@ -4390,7 +4558,7 @@ function Comp.createNotification(parent, notification)
         Comp.mk("TextLabel", {
                 Name = "Vehicle",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 118, 0, 34), Size = UDim2.new(1, -128, 0, 18),
+                Position = UDim2.new(0, 110, 0, 31), Size = UDim2.new(1, -120, 0, 17),
                 Font = Enum.Font.GothamMedium, Text = notification.name,
                 TextColor3 = Comp.T.TEXT, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
@@ -4398,7 +4566,7 @@ function Comp.createNotification(parent, notification)
         Comp.mk("TextLabel", {
                 Name = "Location",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 118, 0, 58), Size = UDim2.new(1, -128, 0, 16),
+                Position = UDim2.new(0, 110, 0, 52), Size = UDim2.new(1, -120, 0, 14),
                 Font = Enum.Font.Gotham, Text = notification.location or "?",
                 TextColor3 = Comp.T.MUTED, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
@@ -4406,13 +4574,14 @@ function Comp.createNotification(parent, notification)
         Comp.mk("TextLabel", {
                 Name = "Time",
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 118, 0, 82), Size = UDim2.new(1, -128, 0, 16),
+                Position = UDim2.new(0, 110, 0, 72), Size = UDim2.new(1, -120, 0, 14),
                 Font = Enum.Font.Code, Text = notification.time or "",
                 TextColor3 = Comp.T.FAINT, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         }, card)
         return card
 end
 
+-- live spawn alert card (in the corner stack)
 function Notif.push(info)
         table.insert(Notif.HISTORY, 1, {
                 name = info.entry.name,
@@ -4453,6 +4622,7 @@ function Notif.push(info)
                 TweenService:Create(sc, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 1}):Play()
         end
 
+        -- cap on-screen notifications: drop the oldest
         local kids = {}
         for _, c in ipairs(Shell.notifStack:GetChildren()) do
                 if c.Name == "NotifCard" then table.insert(kids, c) end
@@ -4462,6 +4632,7 @@ function Notif.push(info)
                 pcall(function() oldest:Destroy() end)
         end
 
+        -- keep the notifier page's history list live while it is open
         if Shell.isOpen() and Shell.activePage == "notifier"
                 and os.clock() - (Notif.lastPageRebuild or 0) > 1 then
                 Notif.lastPageRebuild = os.clock()
@@ -4470,6 +4641,7 @@ function Notif.push(info)
                 end)
         end
 
+        -- auto dismiss
         local dur = CONFIG.notifDuration or 6
         schedule(dur, function()
                 if alive and card.Parent then
@@ -4585,6 +4757,8 @@ function Pages.buildNotifier()
                 end, "alerts-summary-status")
         end
 
+        -- Optional Discord / Telegram delivery. Credentials stay in memory only
+        -- and are intentionally excluded from CONFIG persistence.
         Comp.createSectionHeader(scroll, "Webhook delivery",
                 "Optional image-rich Discord embeds and Telegram photo alerts", 10)
         local webhookCard = Comp.createCard(scroll, 390, 11)
@@ -4783,15 +4957,14 @@ function Pages.buildNotifier()
         end
 end
 
+--]] PAGE 5 · SERVER FINDER -----------------------------------------------------------
 ServerFinder.servers = ServerFinder.servers or {}
 ServerFinder.loading = false
 ServerFinder.lastFetch = ServerFinder.lastFetch or 0
 ServerFinder.maxPages = 5
 ServerFinder.minPlayers = 0
-ServerFinder.maxPlayersAllowed = 20
+ServerFinder.maxPlayersAllowed = 1
 ServerFinder.skipCurrent = true
-ServerFinder.sortMode = ServerFinder.sortMode or "lowest"
-ServerFinder.pendingTarget = nil
 ServerFinder.autoEnabled = false
 ServerFinder.autoThread = nil
 ServerFinder.lastError = nil
@@ -4809,7 +4982,7 @@ function ServerFinder.refresh(force)
                 local collected, cursor = {}, nil
                 for _ = 1, ServerFinder.maxPages do
                         local url = string.format(
-                                "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true",
+                                "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
                                 game.PlaceId
                         )
                         if cursor and cursor ~= "" then
@@ -4850,10 +5023,7 @@ function ServerFinder.refresh(force)
                 end
 
                 table.sort(collected, function(a, b)
-                        if a.playing ~= b.playing then
-                                if ServerFinder.sortMode == "highest" then return a.playing > b.playing end
-                                return a.playing < b.playing
-                        end
+                        if a.playing ~= b.playing then return a.playing < b.playing end
                         if a.maxPlayers ~= b.maxPlayers then return a.maxPlayers < b.maxPlayers end
                         return a.id < b.id
                 end)
@@ -4878,45 +5048,11 @@ function ServerFinder.join(server)
                 return false, "Invalid server selection"
         end
         if server.id == game.JobId then return false, "You are already in that server" end
-        if not LocalPlayer or not LocalPlayer.Parent then return false, "Local player is not ready" end
-        if ServerFinder.teleporting then return false, "A teleport is already in progress" end
-
-        ServerFinder.teleporting = true
-        ServerFinder.pendingTarget = server.id
-        ServerFinder.lastError = nil
         local ok, err = pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, server.id, LocalPlayer)
         end)
-        if not ok then
-                ServerFinder.teleporting = false
-                ServerFinder.pendingTarget = nil
-                ServerFinder.lastError = tostring(err)
-                return false, "Teleport request failed: " .. tostring(err)
-        end
-        if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                Pages.serverStatusLabel.Text = ("Connecting to selected server · %d/%d players"):format(
-                        tonumber(server.playing) or 0, tonumber(server.maxPlayers) or 0)
-                Pages.serverStatusLabel.TextColor3 = Comp.T.GOOD
-        end
-        return true, "Teleport started. Waiting for Roblox..."
-end
-
-if not ServerFinder.teleportFailureBound then
-        ServerFinder.teleportFailureBound = true
-        bind(TeleportService.TeleportInitFailed:Connect(function(player, result, errorMessage, placeId)
-                if player ~= LocalPlayer then return end
-                ServerFinder.teleporting = false
-                ServerFinder.pendingTarget = nil
-                local detail = tostring(errorMessage or result or "Unknown teleport error")
-                ServerFinder.lastError = "Teleport failed: " .. detail
-                if Pages.serverStatusLabel and Pages.serverStatusLabel.Parent then
-                        Pages.serverStatusLabel.Text = ServerFinder.lastError
-                        Pages.serverStatusLabel.TextColor3 = Comp.T.WARN
-                end
-                if alive and Main and type(Main.toast) == "function" then
-                        Main.toast(ServerFinder.lastError, "error")
-                end
-        end))
+        if not ok then return false, tostring(err) end
+        return true, "Teleport request sent"
 end
 
 function ServerFinder.setAuto(enabled)
@@ -4995,7 +5131,7 @@ function Pages.buildServer()
         Comp.createSectionHeader(scroll, "Public server finder",
                 "Choose a population limit and hop to a lower-population public server", 1)
 
-        local actionCard = Comp.createCard(scroll, 164, 2)
+        local actionCard = Comp.createCard(scroll, 124, 2)
         actionCard.Name = "ServerFinderActions"
         Comp.mk("TextLabel", {
                 Name = "ThresholdLabel", BackgroundTransparency = 1,
@@ -5016,7 +5152,7 @@ function Pages.buildServer()
         Comp.stroke(Comp.T.STROKE, 0.08, 1, maxBox)
         maxBox.FocusLost:Connect(function()
                 local value = tonumber(maxBox.Text)
-                if not value then value = 20 end
+                if not value then value = 1 end
                 value = math.clamp(math.floor(value), 0, 100)
                 ServerFinder.maxPlayersAllowed = value
                 maxBox.Text = tostring(value)
@@ -5027,39 +5163,10 @@ function Pages.buildServer()
                 end
         end)
 
-        local presetValues = {
-                {label = "LOW · 5", value = 5},
-                {label = "CASUAL · 20", value = 20},
-                {label = "BUSY · 40", value = 40},
-                {label = "ANY · 100", value = 100},
-        }
-        for index, preset in ipairs(presetValues) do
-                local presetButton = Comp.mk("TextButton", {
-                        Name = "PopulationPreset" .. tostring(index), AutoButtonColor = false,
-                        BackgroundColor3 = ServerFinder.maxPlayersAllowed == preset.value and Comp.T.SURFACE or Comp.T.CARD_H,
-                        BorderSizePixel = 0,
-                        Position = UDim2.new((index - 1) * 0.25, index == 1 and 0 or 3, 0, 38),
-                        Size = UDim2.new(0.25, -5, 0, 28),
-                        Font = Enum.Font.GothamBold, Text = preset.label,
-                        TextColor3 = ServerFinder.maxPlayersAllowed == preset.value and Comp.T.TEXT or Comp.T.MUTED,
-                        TextSize = 9,
-                }, actionCard)
-                Comp.corner(Comp.R.CONTROL, presetButton)
-                Comp.stroke(Comp.T.STROKE, 0.08, 1, presetButton)
-                presetButton.Activated:Connect(function()
-                        ServerFinder.maxPlayersAllowed = preset.value
-                        maxBox.Text = tostring(preset.value)
-                        ServerFinder.lastFetch = 0
-                        ServerFinder.servers = {}
-                        ServerFinder.lastError = nil
-                        if Shell.activePage == "server" then Pages.buildServer() end
-                end)
-        end
-
         local refreshButton = Comp.mk("TextButton", {
                 Name = "RefreshServers", AutoButtonColor = false,
                 BackgroundColor3 = Comp.accent(), BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 78), Size = UDim2.new(0.5, -5, 0, 32),
+                Position = UDim2.new(0, 0, 0, 38), Size = UDim2.new(0.5, -5, 0, 32),
                 Font = Enum.Font.GothamBold, Text = ServerFinder.loading and "SCANNING..." or "SCAN PUBLIC SERVERS",
                 TextColor3 = Comp.T.WHITE, TextSize = 10,
                 Active = not ServerFinder.loading,
@@ -5068,7 +5175,7 @@ function Pages.buildServer()
         local joinLowest = Comp.mk("TextButton", {
                 Name = "JoinLowest", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                Position = UDim2.new(0.5, 5, 0, 78), Size = UDim2.new(0.5, -5, 0, 32),
+                Position = UDim2.new(0.5, 5, 0, 38), Size = UDim2.new(0.5, -5, 0, 32),
                 Font = Enum.Font.GothamBold, Text = "HOP TO LOWEST",
                 TextColor3 = Comp.T.TEXT, TextSize = 10,
                 Active = #ServerFinder.servers > 0,
@@ -5079,7 +5186,7 @@ function Pages.buildServer()
         local autoButton = Comp.mk("TextButton", {
                 Name = "AutoHop", AutoButtonColor = false,
                 BackgroundColor3 = Comp.T.CARD_H, BorderSizePixel = 0,
-                Position = UDim2.new(0, 0, 0, 118), Size = UDim2.new(1, 0, 0, 30),
+                Position = UDim2.new(0, 0, 0, 78), Size = UDim2.new(1, 0, 0, 30),
                 Font = Enum.Font.GothamBold,
                 Text = ServerFinder.autoEnabled and "AUTO HOP  /  ON" or "AUTO HOP  /  OFF",
                 TextColor3 = ServerFinder.autoEnabled and Comp.T.GOOD or Comp.T.MUTED,
@@ -5115,7 +5222,7 @@ function Pages.buildServer()
         Comp.mk("TextLabel", {
                 Name = "ServerFinderNote", BackgroundTransparency = 1,
                 Position = UDim2.new(0, 0, 0, 28), Size = UDim2.new(1, 0, 0, 14),
-                Font = Enum.Font.Gotham, Text = "Public servers only · choose a population preset · Roblox confirms final teleport status",
+                Font = Enum.Font.Gotham, Text = "Public servers only · current server excluded · auto hop stops after a teleport request",
                 TextColor3 = Comp.T.FAINT, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
         }, statusCard)
@@ -5196,6 +5303,7 @@ function Pages.buildServer()
         end)
 end
 
+--]] PAGE 6 · SETTINGS ---------------------------------------------------------------
 function Pages.buildSettings()
         local scroll = Shell.PAGE_DEFS[6].scroll
         for _, c in ipairs(scroll:GetChildren()) do
@@ -5204,7 +5312,7 @@ function Pages.buildSettings()
 
         Comp.createSectionHeader(scroll, "Appearance", "Dark glass · charcoal · silver · signal orange", 1)
         local themeCard = Comp.createCard(scroll, 58, 2)
-        Comp.mk("TextLabel", {
+        local themeLabel = Comp.mk("TextLabel", {
                 BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18),
                 Font = Enum.Font.GothamMedium, Text = "Graphite and signal orange",
                 TextColor3 = Comp.T.TEXT, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
@@ -5285,6 +5393,7 @@ function Pages.buildSettings()
                 })
         end)
 
+        -- Data-source statuses use a fixed right column for clean alignment.
         Comp.createSectionHeader(scroll, "Data Sources & Limitations", "What is live, and what is not available client-side", 16)
         local srcCard = Comp.createCard(scroll, 210, 17)
         local sources = {}
@@ -5302,7 +5411,7 @@ function Pages.buildSettings()
                 value = HAS_WRITEFILE and "SAVED" or "SESSION ONLY", color = HAS_WRITEFILE and Comp.T.GOOD or Comp.T.WARN})
         table.insert(sources, {label = "Lifetime money earned/spent, cars bought",
                 value = "UNAVAILABLE — server analytics only", color = Comp.T.WARN})
-        Comp.mk("UIListLayout", {
+        local sourceLayout = Comp.mk("UIListLayout", {
                 Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
         }, srcCard)
         Pages.sourceStatusLabels = {}
@@ -5352,14 +5461,14 @@ function Pages.buildSettings()
         end
         Pages.refreshSourceStatuses()
 end
-
+--]] BACKPACK TOOL INTEGRATION ------------------------------------------------------
 Main.tool = nil
 
 function Main.ensureTool()
         pcall(function()
                 local backpack = LocalPlayer:FindFirstChild("Backpack")
                 if not backpack then return end
-
+                -- re-use our own tool if it already exists
                 local existing = backpack:FindFirstChild("Car Tracker")
                 if existing and existing:IsA("Tool") and existing:GetAttribute("ZCT_Marker") == true then
                         existing.TextureId = TOOL_TEXTURE_ID
@@ -5387,8 +5496,9 @@ function Main.ensureTool()
         end)
 end
 
+--]] EVENT WIRING (all tracked, event-driven) ----------------------------------------
 function Main.bindEvents()
-
+        -- live junkyard vehicles: the game's own tag lifecycle
         bind(CollectionService:GetInstanceAddedSignal("JunkVehicle"):Connect(function(model)
                 schedule(0.4, function()
                         if alive then LiveV.register(model, true) end
@@ -5398,11 +5508,13 @@ function Main.bindEvents()
                 LiveV.unregister(model)
         end))
 
+        -- respawn: keep GUI (ResetOnSpawn=false) and re-seat the tool
         bind(Players.LocalPlayer.CharacterAdded:Connect(function()
                 task.wait(0.5)
                 if alive then Main.ensureTool() end
         end))
 
+        -- keybinds
         bind(UserInputService.InputBegan:Connect(function(input, gameProcessed)
                 if gameProcessed then return end
                 if input.KeyCode == Enum.KeyCode.P or input.KeyCode == Enum.KeyCode.RightShift then
@@ -5412,6 +5524,7 @@ function Main.bindEvents()
                 end
         end))
 
+        -- responsiveness
         local cameraViewportConn = nil
         local function bindCameraViewport()
                 if cameraViewportConn then
@@ -5432,6 +5545,7 @@ function Main.bindEvents()
         bindCameraViewport()
 end
 
+--]] CONTROLLED REFRESH LOOP (single heartbeat driver) ---------------------------------
 Main.timers = {clock = 0, data = 0, scan = 0, esp = 0, tpStatus = 0}
 Main.dataDirty = false
 
@@ -5476,7 +5590,7 @@ function Main.heartbeat(dt)
 
         if T.clock >= 1 then
                 T.clock = 0
-
+                -- Reserved for future lightweight status refreshes; no clock clutter in the header.
         end
         if T.scan >= 1 then
                 T.scan = 0
@@ -5511,6 +5625,7 @@ function Main.heartbeat(dt)
         end
 end
 
+--]] UI REBUILD (accent change / reset) -----------------------------------------------
 function Main.rebuildUI()
         clearShellConnections()
         Shell.destroyMiniPill()
@@ -5519,12 +5634,14 @@ function Main.rebuildUI()
                 if Shell.toastGui then Shell.toastGui:Destroy() end
                 if Shell.notifGui then Shell.notifGui:Destroy() end
         end)
-
+        -- drop stale references so Shell.build() re-creates them cleanly
+        -- (a destroyed pill/toast stack would otherwise stay invisible)
         Shell.pill = nil
         Shell.miniGui = nil
         Shell.toastGui, Shell.toastLayer = nil, nil
         Shell.notifGui, Shell.notifStack = nil, nil
-
+        -- config-change callbacks registered by page builders point at the OLD
+        -- (now destroyed) UI: drop them so pages re-register fresh ones on build
         Comp.onChange = {}
         Comp.onChangeKeys = {}
         Comp._accentHooked = nil
@@ -5544,6 +5661,7 @@ function Main.rebuildUI()
         Shell.show()
 end
 
+--]] CLEANUP ----------------------------------------------------------------------------
 local function cleanup()
         ServerFinder.autoEnabled = false
         if ServerFinder.autoThread then
@@ -5592,14 +5710,16 @@ local function cleanup()
 end
 genv.__ZENX_CAR_TRACKER_CLEANUP = cleanup
 
+--]] BOOT -------------------------------------------------------------------------------
 local function boot()
         Conf.load()
-
+        -- restore UI filter preferences persisted by the dropdowns
         Pages.teleportFilter.tier = tostring(CONFIG.teleTier or "all")
         Pages.teleportFilter.sort = tostring(CONFIG.teleSort or "tier")
         local savedLoc = CONFIG.teleLocation
         if type(savedLoc) == "string" then Pages.teleportFilter.location = savedLoc end
 
+        -- register pages
         table.insert(Shell.PAGE_DEFS, {id = "dashboard", title = "Home", icon = "⌂", build = Pages.buildDashboard})
         table.insert(Shell.PAGE_DEFS, {id = "teleport", title = "Stock", icon = "↗", build = Pages.buildTeleport, rebuild = false})
         table.insert(Shell.PAGE_DEFS, {id = "tracker", title = "ESP", icon = "◎", build = Pages.buildTracker})
@@ -5607,8 +5727,11 @@ local function boot()
         table.insert(Shell.PAGE_DEFS, {id = "server", title = "Server", icon = "", build = Pages.buildServer})
         table.insert(Shell.PAGE_DEFS, {id = "settings", title = "Settings", icon = "⚙", build = Pages.buildSettings})
 
+        -- data layer first: profile replica binds fire immediately when already loaded
         Profile.connect()
 
+        -- baseline scan BEFORE the UI build so the live-stock teleport grid
+        -- has the real world set on first paint (no notifying on baseline)
         LiveV.rescan()
 
         Shell.build()
@@ -5631,3 +5754,6 @@ local function boot()
 end
 
 boot()
+
+-- Re-execute safety: if the executor reloads this file, the old copy cleans itself.
+-- (guard registered above as genv.__ZENX_CAR_TRACKER_CLEANUP)
